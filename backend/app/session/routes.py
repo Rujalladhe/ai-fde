@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -213,7 +213,8 @@ async def point(sid: str, body: PointIn):
         target = (step or {}).get("target_text") or "Settings"
     from ..llm.tools import point_at_core
     res = await point_at_core(sid, target, why="manual")
-    return {"target": target, "circled": res.get("found", False)}
+    return {"target": target, "circled": res.get("found", False),
+            "pointer_connected": hub.count(sid, "extension") > 0}
 
 
 @router.post("/api/sessions/{sid}/human-joined")
@@ -262,13 +263,18 @@ async def expert_answer(qid: str, body: AnswerIn):
 
 
 @router.websocket("/ws/sessions/{sid}")
-async def ws(sid: str, websocket: WebSocket):
-    await hub.connect(sid, websocket)
+async def ws(sid: str, websocket: WebSocket, client: str = "page"):
+    """client=page (meet/agent pages) or client=extension (the pointer extension)."""
+    kind = "extension" if client == "extension" else "page"
+    await hub.connect(sid, websocket, kind)
     sess = await state.get_session(sid)
     if sess:
-        await hub.publish(sid, "state", state.public(sess))
+        await hub.send_to(websocket, "state", state.public(sess))
+    await hub.send_to(websocket, "pointer", {"connected": hub.count(sid, "extension") > 0})
     try:
         while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        hub.disconnect(sid, websocket)
+            await websocket.receive_text()   # pages/extension only send keep-alive pings
+    except Exception:  # disconnect (any flavour)
+        pass
+    finally:
+        await hub.disconnect(sid, websocket)

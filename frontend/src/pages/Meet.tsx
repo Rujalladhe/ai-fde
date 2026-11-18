@@ -11,7 +11,7 @@ import { FloatingHelper, useFloatingWindow } from "../components/FloatingHelper"
 
 export default function Meet() {
   const { sid = "" } = useParams();
-  const { session, guide } = useSession(sid);
+  const { session, guide, pointerConnected } = useSession(sid);
   const call = useRef<Call | null>(null);
   const stopFrames = useRef<(() => void) | null>(null);
   const [joined, setJoined] = useState(false);
@@ -25,12 +25,19 @@ export default function Meet() {
   const [typed, setTyped] = useState("");
   const [showReport, setShowReport] = useState(true);
   const floating = useFloatingWindow();
-  const [extensionOn, setExtensionOn] = useState(false);
+  const [extensionVersion, setExtensionVersion] = useState<string | null>(null);
   useEffect(() => {
-    // Our Chrome extension marks the page when it pairs; without it, offer the floating window.
-    const t = window.setTimeout(() => setExtensionOn(document.documentElement.dataset.implementaiPointer === "paired"), 800);
-    return () => window.clearTimeout(t);
-  }, []);
+    // Tell our pointer extension which meeting this is (works without a page reload), and hear back from it.
+    const onMsg = (e: MessageEvent) => {
+      if (e.source === window && e.data?.source === "implementai-extension" && e.data.type === "paired" && e.data.sid === sid)
+        setExtensionVersion(e.data.version || "?");
+    };
+    window.addEventListener("message", onMsg);
+    const announce = () => window.postMessage({ source: "implementai-page", type: "pair", sid }, location.origin);
+    announce();
+    const t = window.setInterval(announce, 3000);
+    return () => { window.removeEventListener("message", onMsg); window.clearInterval(t); };
+  }, [sid]);
 
   useEffect(() => () => { stopFrames.current?.(); leaveCall(call.current); }, []);
 
@@ -104,7 +111,13 @@ export default function Meet() {
     <div className="meet">
       <header className="topbar">
         <div className="brand">ImplementAI <span className="muted">· help session</span></div>
-        <ModeBadge mode={session.mode} />
+        <div className="row">
+          <span className={`badge ${pointerConnected ? "pointer-on" : "pointer-off"}`}
+                title={pointerConnected ? "The pointer extension is listening to this meeting" : "Pointer extension not connected to this meeting"}>
+            🎯 Arrow {pointerConnected ? "on" : "off"}
+          </span>
+          <ModeBadge mode={session.mode} />
+        </div>
       </header>
 
       <main className="stage">
@@ -128,7 +141,9 @@ export default function Meet() {
                 ? <button className="primary" onClick={share}>🖥 Share screen</button>
                 : <button onClick={unshare}>Stop sharing</button>}
               <button onClick={toggleMute}>{muted ? "🔇 Unmute" : "🎙 Mute"}</button>
-              <button onClick={() => api(`/api/sessions/${sid}/point`, { method: "POST", json: {} }).then((r) => setInfo(`Arrow sent to "${r.target}". Switch to the product tab to see it.`)).catch((e) => setError(e.message))}>🎯 Test arrow</button>
+              <button onClick={() => api(`/api/sessions/${sid}/point`, { method: "POST", json: {} }).then((r) => setInfo(r.pointer_connected
+                ? `Arrow sent to "${r.target}". Switch to the product tab to see it.`
+                : `Arrow sent to "${r.target}", but the pointer extension is not connected to this meeting. Reload the extension and this page.`)).catch((e) => setError(e.message))}>🎯 Test arrow</button>
               {floating.supported && !floating.win && (
                 <button onClick={floating.open}>📌 Keep steps on top</button>
               )}
@@ -136,9 +151,11 @@ export default function Meet() {
               <button className="danger" onClick={leave}>Leave</button>
             </div>
             {!sharing && <div className="hint">Tip: click <b>Share screen</b> and pick the browser tab with the product.</div>}
-            <div className="hint">{extensionOn
-              ? "✅ Pointer extension is on: arrows will show you where to click."
-              : <>Arrows on your screen need the ImplementAI Pointer extension. Without it, use <b>📌 Keep steps on top</b>.</>}</div>
+            <div className="hint" role="status">{pointerConnected
+              ? "✅ Arrow pointer connected to this meeting: arrows will show you where to click."
+              : extensionVersion
+                ? "Arrow pointer found, connecting to this meeting…"
+                : <>Arrows on your screen need the ImplementAI Pointer extension. Without it, use <b>📌 Keep steps on top</b>.</>}</div>
             <form className="typed" onSubmit={sendTyped}>
               <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Or type a message to the AI…" aria-label="Message to the AI" />
               <button type="submit">Send</button>

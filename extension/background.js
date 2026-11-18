@@ -18,7 +18,8 @@ function connect(session) {
   clearInterval(pingTimer);
   current = session;
   if (!session) { badge(""); return; }
-  const url = session.origin.replace(/^http/, "ws") + "/ws/sessions/" + session.sid;
+  const url = session.origin.replace(/^http/, "ws") + "/ws/sessions/" + session.sid + "?client=extension";
+  chrome.action.setTitle({ title: "ImplementAI Pointer: meeting " + session.sid });
   ws = new WebSocket(url);
   ws.onopen = () => {
     badge("ON", "#16a34a");
@@ -86,6 +87,7 @@ chrome.alarms.onAlarm.addListener(wake);
 chrome.runtime.onStartup.addListener(wake);
 chrome.runtime.onInstalled.addListener(wake);
 chrome.storage.onChanged.addListener((changes) => {
-  if (changes.session) connect(changes.session.newValue);
+  const next = changes.session && changes.session.newValue;
+  if (next && (!current || current.sid !== next.sid)) { lastPoint = null; lastMode = null; connect(next); }
 });
 wake();

@@ -7,6 +7,7 @@ export function useSession(sid: string) {
   const [guide, setGuide] = useState<Guide | null>(null);
   const [frameTick, setFrameTick] = useState(0);
   const [connected, setConnected] = useState(false);
+  const [pointerConnected, setPointerConnected] = useState(false);   // the extension is listening to THIS session
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
@@ -25,6 +26,7 @@ export function useSession(sid: string) {
           setSession((s) => (s ? { ...s, transcript: [...s.transcript, data as Line] } : s));
         else if (event === "event") setSession((s) => (s ? { ...s, events: [...s.events, data as Ev] } : s));
         else if (event === "frame") setFrameTick(data.ts);
+        else if (event === "pointer") setPointerConnected(!!data.connected);
       };
     };
     connect();
@@ -37,5 +39,5 @@ export function useSession(sid: string) {
     }
   }, [session?.guide_id]);
 
-  return { session, guide, frameTick, connected };
+  return { session, guide, frameTick, connected, pointerConnected };
 }
