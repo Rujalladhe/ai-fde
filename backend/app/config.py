@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     murf_voice_id: str = "en-US-matthew"
     anthropic_api_key: str = ""
     claude_model: str = "claude-haiku-5-5"   # lightweight + cheap; vision-capable
+    # Interruptions (Agora turn detection). Raise these if background noise cuts the AI off.
+    vad_speech_threshold: float = 0.65          # 0-1, Agora default 0.5: higher = needs a clearer voice to count as speech
+    interrupt_while_speaking_ms: int = 500      # Agora default 160: how long the customer must talk to stop the AI
+    interrupt_ms: int = 200                     # same, while the AI is silent (start of the customer's turn)
+    end_of_speech_silence_ms: int = 700         # silence that ends the customer's turn (non-English languages)
     mongo_url: str = "mongodb://localhost:27017"
     mongo_db: str = "implementai"
     public_base_url: str = ""

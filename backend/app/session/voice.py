@@ -7,7 +7,8 @@ from . import state
 log = logging.getLogger("voice")
 
 
-async def say(sid: str, text: str, interrupt: bool = True) -> None:
+async def say(sid: str, text: str, interrupt: bool = False) -> None:
+    """Proactive line. Default: wait for the AI to finish its sentence (APPEND), never cut it off."""
     sess = await state.get_session(sid)
     if not sess:
         return
@@ -17,7 +18,7 @@ async def say(sid: str, text: str, interrupt: bool = True) -> None:
     await say_only(sid, text, interrupt, sess)
 
 
-async def say_only(sid: str, text: str, interrupt: bool = True, sess: dict | None = None) -> None:
+async def say_only(sid: str, text: str, interrupt: bool = False, sess: dict | None = None) -> None:
     """Speak via the agent without touching the transcript (caller already recorded it)."""
     sess = sess or await state.get_session(sid)
     if sess and sess.get("agent_id"):

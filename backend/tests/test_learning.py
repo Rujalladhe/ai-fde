@@ -196,3 +196,15 @@ async def test_language_switch_rejoins_agent(monkeypatch):
     assert joined[0] == ("left", "agent-1") and joined[1][0] == "ar"
     assert "Click Settings" in joined[1][1]                    # carries on with the current step
     assert (await language.switch(s["_id"], "xx"))["error"]
+
+
+def test_speak_text_fits_agora_limit_and_noise_settings():
+    from app.agora import agent as agora
+    hindi = "नमस्ते। " * 80 + "अब Settings पर क्लिक करें।"
+    parts = agora.split_for_speak(hindi)
+    assert len(parts) > 1 and all(len(p.encode()) <= 512 for p in parts)
+    assert "".join(parts).replace(" ", "") == hindi.replace(" ", "")
+    assert agora.split_for_speak("Click Settings.") == ["Click Settings."]
+    td = agora.turn_detection("en")["config"]
+    assert td["start_of_speech"]["vad_config"]["speaking_interrupt_duration_ms"] >= 400   # a cough can't stop the AI
+    assert agora.turn_detection("hi")["config"]["end_of_speech"]["mode"] == "vad"         # semantic is English/Chinese only

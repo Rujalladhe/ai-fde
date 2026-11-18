@@ -37,6 +37,10 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
             "agent_rtc_uid": str(AGENT_UID),
             "remote_rtc_uids": [str(CUSTOMER_UID)],
             "idle_timeout": 120,
+            "turn_detection": turn_detection(language),
+            # The customer can still stop the AI by talking ("wait, where?"), but only with real speech:
+            # a cough, a keyboard or a TV in the room lasts less than interrupt_while_speaking_ms.
+            "interruption": {"enable": True, "mode": "start_of_speech"},
             "asr": {"language": lang["asr"], "vendor": "ares", "params": {}},
             "llm": {
                 "url": f"{s.public_base_url.rstrip('/')}/llm/{session_id}/chat/completions",
@@ -62,6 +66,51 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
     }
 
 
+def turn_detection(language: str = "en") -> dict:
+    """Agora join `turn_detection` (docs: api-ref/conversational-ai/join.md, checked 2026-11-18)."""
+    s = get_settings()
+    code = language or "en"
+    semantic = code in ("en", "en-IN", "zh")       # Agora's semantic end-of-speech: English and Chinese only
+    return {
+        "mode": "default",
+        "config": {
+            "speech_threshold": s.vad_speech_threshold,
+            "start_of_speech": {"mode": "vad", "vad_config": {
+                "interrupt_duration_ms": s.interrupt_ms,
+                "speaking_interrupt_duration_ms": s.interrupt_while_speaking_ms,
+                "prefix_padding_ms": 800}},
+            "end_of_speech": ({"mode": "semantic", "semantic_config": {"silence_duration_ms": 320, "max_wait_ms": 3000}}
+                              if semantic else
+                              {"mode": "vad", "vad_config": {"silence_duration_ms": s.end_of_speech_silence_ms}}),
+        },
+    }
+
+
+SPEAK_MAX_BYTES = 480       # Agora's speak API rejects text over 512 bytes (Hindi/Arabic: ~3 bytes per letter)
+
+
+def split_for_speak(text: str, limit: int = SPEAK_MAX_BYTES) -> list[str]:
+    """Split at sentence ends (then at commas/spaces) so each piece fits the speak API."""
+    import re
+    parts, cur = [], ""
+    for sent in re.split(r"(?<=[.!?।؟。])\s+", text.strip()):
+        while len(sent.encode()) > limit:          # one very long sentence: cut at a space/comma
+            cut = sent.encode()[:limit].decode("utf-8", "ignore")
+            i = max(cut.rfind(" "), cut.rfind(","), cut.rfind("،"))
+            cut = cut[:i] if i > len(cut) // 2 else cut
+            parts.append(cut.strip())
+            sent = sent[len(cut):].strip()
+        joined = f"{cur} {sent}".strip()
+        if len(joined.encode()) <= limit:
+            cur = joined
+        else:
+            parts.append(cur)
+            cur = sent
+    if cur:
+        parts.append(cur)
+    return [p for p in parts if p]
+
+
 async def _post(path: str, channel: str, body: dict | None = None) -> dict:
     s = get_settings()
     url = BASE.format(app_id=s.agora_app_id) + path
@@ -82,10 +131,15 @@ async def stop_agent(agent_id: str, channel: str) -> None:
     await _post(f"/agents/{agent_id}/leave", channel)
 
 
-async def speak(agent_id: str, channel: str, text: str, interrupt: bool = True) -> None:
-    """Make the agent say text by itself (bypasses the LLM)."""
-    await _post(
-        f"/agents/{agent_id}/speak",
-        channel,
-        {"text": text, "priority": "INTERRUPT" if interrupt else "APPEND", "interruptable": True},
-    )
+async def speak(agent_id: str, channel: str, text: str, interrupt: bool = False) -> None:
+    """Make the agent say text by itself (bypasses the LLM).
+
+    interrupt=False (default) uses APPEND: wait until the AI finishes its current sentence, so proactive lines never
+    cut the AI off mid-sentence. interrupt=True (INTERRUPT) only for replies to something the customer just did.
+    """
+    for i, piece in enumerate(split_for_speak(text)):
+        await _post(
+            f"/agents/{agent_id}/speak",
+            channel,
+            {"text": piece, "priority": "INTERRUPT" if (interrupt and i == 0) else "APPEND", "interruptable": True},
+        )
