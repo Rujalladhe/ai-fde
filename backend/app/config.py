@@ -42,7 +42,7 @@ class Settings(BaseSettings):
             "public_url": bool(self.public_base_url),
             "jira": bool(self.jira_base_url and self.jira_email and self.jira_api_token and self.jira_project_key),
             "slack": bool(self.slack_bot_token and self.slack_channel_id),
-            "github": bool(self.github_repo),
+            "github": bool(self.github_token),
             "gmail": bool(self.gmail_address and self.gmail_app_password),
             "teams": bool(self.teams_webhook_url),
         }

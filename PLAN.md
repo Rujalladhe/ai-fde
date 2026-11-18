@@ -1,5 +1,7 @@
 # Build plan: AI Implementation Engineer (2 days, 1 builder)
 
+> Status 2026-11-18: all pieces 1-8 are built (see README.md and HANDOFF.md section 12). Storage is MongoDB in Docker, and OCR feeds every frame.
+
 Decisions behind this plan are in HANDOFF.md (sections 4, 5, 11).
 
 ## Build order and cut line (cut from the bottom)
@@ -31,7 +33,7 @@ backend/   Python 3.11 + FastAPI
   agora.py         start/stop agent (TTS vendor = murf), speak API for talking up unprompted
   tools/           read_screen, search_docs, read_settings, run_test, circle_on_screenshot,
                    create_jira, ask_expert_slack, call_human, write_report, (github_search, gmail, teams)
-  invoiceflow/     fake product API + SQLite, with a demo-reset script that plants the mistake
+  invoiceflow/     fake product API + MongoDB (Docker), with a demo-reset script that plants the mistake
 ```
 
 Planted demo mistake (proposal): the customer's invoice email sender is set to a wrong address,

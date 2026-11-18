@@ -74,7 +74,7 @@ async def on_frame(sid: str, frame: dict) -> None:
                 await voice.say(sid, m["say"])
             return
 
-    if step.get("success_text") and ocr.find_text(frame["items"], step["success_text"]):
+    if step.get("success_text") and ocr.find_text(frame["items"], step["success_text"], strict=True):
         _busy.add(sid)
         fire(_auto_advance(sid, sess["step_index"], guide))
 

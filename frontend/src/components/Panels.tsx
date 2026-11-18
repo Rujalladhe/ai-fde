@@ -33,7 +33,7 @@ export function Highlight({ session }: { session: Session }) {
 
 export function Transcript({ lines }: { lines: Line[] }) {
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [lines.length]);
+  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [lines.length]);
   return (
     <div className="transcript">
       {lines.length === 0 && <div className="muted">The conversation will appear here.</div>}
@@ -57,7 +57,7 @@ export function Events({ events }: { events: Ev[] }) {
   return (
     <ul className="events">
       {[...events].reverse().slice(0, 60).map((e, i) => (
-        <li key={i} className={`ev ${e.kind}`}>
+        <li key={i} className={`ev ev-${e.kind}`}>
           <span>{ICON[e.kind] || "•"}</span>
           <span>{e.text}</span>
           <time>{new Date(e.ts * 1000).toLocaleTimeString()}</time>

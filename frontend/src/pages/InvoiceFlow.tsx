@@ -156,7 +156,7 @@ function Settings({ d, acct, reload }: { d: Data; acct: string; reload: () => vo
   const [tab, setTab] = useState<"general" | "email">("general");
   const [f, setF] = useState({ email_sender: d.account.email_sender, sender_name: d.account.sender_name });
   const t = useToast();
-  useEffect(() => setF({ email_sender: d.account.email_sender, sender_name: d.account.sender_name }), [d.account.email_sender]);
+  useEffect(() => { setF({ email_sender: d.account.email_sender, sender_name: d.account.sender_name }); }, [d.account.email_sender]);
   return (
     <>
       <h1>Workspace settings</h1>

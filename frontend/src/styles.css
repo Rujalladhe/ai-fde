@@ -98,7 +98,7 @@ code { background: var(--accent-2); padding: 1px 6px; border-radius: 4px; }
 .events { list-style: none; padding: 0; margin: 0; max-height: 360px; overflow-y: auto; font-size: 13px; }
 .events li { display: grid; grid-template-columns: 22px 1fr auto; gap: 6px; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .events time { color: var(--muted); font-size: 11px; }
-.ev.error { color: var(--bad); }
+.ev-error { color: var(--bad); }
 blockquote { margin: 0 0 16px; padding: 12px 16px; border-left: 4px solid var(--accent); background: var(--accent-2); border-radius: 6px; font-size: 17px; }
 
 /* admin */

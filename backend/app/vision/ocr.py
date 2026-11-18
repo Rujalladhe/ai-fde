@@ -92,29 +92,32 @@ async def latest_frame(sid: str) -> dict | None:
     return frame
 
 
-def _norm(s: str) -> str:
-    return re.sub(r"[^a-z0-9@.]+", " ", s.lower()).strip()
+def _compact(s: str) -> str:
+    # OCR often drops spaces ("Savechanges"), so compare without them.
+    return re.sub(r"[^a-z0-9@.]", "", s.lower())
 
 
-def find_text(items: list[dict], target: str) -> dict | None:
-    """Best OCR item matching target text (exact substring first, then fuzzy)."""
-    t = _norm(target)
+def find_text(items: list[dict], target: str, strict: bool = False) -> dict | None:
+    """Best OCR item for target text. strict=True (used for 'is this step done?') allows no fuzzy guessing."""
+    t = _compact(target)
     if not t:
+        return None
+    exact = [it for it in items if _compact(it["text"]) == t]
+    if exact:
+        return exact[0]
+    contains = [it for it in items if t in _compact(it["text"])]
+    if contains:
+        return min(contains, key=lambda it: len(it["text"]))
+    if strict:
         return None
     best, best_score = None, 0.0
     for it in items:
-        s = _norm(it["text"])
-        if not s:
-            continue
-        if t == s:
-            return it
-        if t in s or s in t:
-            score = 0.9 * min(len(s), len(t)) / max(len(s), len(t)) + 0.1
-        else:
-            score = difflib.SequenceMatcher(None, t, s).ratio()
-        if score > best_score:
-            best, best_score = it, score
-    return best if best_score >= 0.6 else None
+        c = _compact(it["text"])
+        if c:
+            score = difflib.SequenceMatcher(None, t, c).ratio()
+            if score > best_score:
+                best, best_score = it, score
+    return best if best_score >= 0.8 else None
 
 
 def draw_circle(jpeg: bytes, box: list[int]) -> bytes:

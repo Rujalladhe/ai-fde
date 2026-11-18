@@ -14,6 +14,7 @@ export default function Meet() {
   const call = useRef<Call | null>(null);
   const stopFrames = useRef<(() => void) | null>(null);
   const [joined, setJoined] = useState(false);
+  const [joining, setJoining] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [aiSpeaking, setAiSpeaking] = useState(false);
   const [humanIn, setHumanIn] = useState(false);
@@ -32,12 +33,15 @@ export default function Meet() {
 
   async function join() {
     setError("");
+    setJoining(true);
     try {
       call.current = await joinCall(sid, "customer", onUser);
       setJoined(true);
       await api(`/api/sessions/${sid}/agent/start`, { method: "POST" }).catch((e) => setError(`AI could not join: ${e.message}`));
     } catch (e: any) {
       setError(e.message || String(e));
+    } finally {
+      setJoining(false);
     }
   }
 
@@ -100,7 +104,7 @@ export default function Meet() {
             <h1>Hi {session.customer_name} 👋</h1>
             <p>An AI implementation engineer will guide you by voice. You'll share your screen, and it will tell you
               exactly where to click. You stay in control: it never clicks for you.</p>
-            <button className="primary big" onClick={join}>Join the call</button>
+            <button className="primary big" onClick={join} disabled={joining}>{joining ? "Joining…" : "Join the call"}</button>
             <p className="muted small">Your browser will ask to use your microphone.</p>
           </div>
         ) : (

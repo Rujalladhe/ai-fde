@@ -98,7 +98,7 @@ def _success_visible(step: dict, frame: dict | None) -> bool | None:
         return None
     if not frame:
         return False
-    return ocr.find_text(frame["items"], step["success_text"]) is not None
+    return ocr.find_text(frame["items"], step["success_text"], strict=True) is not None
 
 
 async def run_tool(sid: str, name: str, args: dict) -> dict:

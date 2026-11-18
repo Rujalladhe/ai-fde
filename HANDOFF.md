@@ -178,3 +178,22 @@ touch Rujal's other work repos. Install only from the official sources named in 
 - Python: use `/opt/homebrew/bin/python3.11` (system python3 is 3.9).
 
 Final build order (cut from the bottom): see PLAN.md.
+
+## 12. Build status (2026-11-18, session 3)
+
+Built and pushed: the full stack (see README.md). MongoDB runs in Docker. OCR (RapidOCR) feeds every frame to the AI.
+
+Verified this session:
+- Agora: join (token auth with App ID + certificate, no Customer ID needed), speak, and leave all return 200.
+- Murf: the key is valid, and `en-US-matthew` exists for model falcon-2.1.
+- OCR reads the planted typo from a real InvoiceFlow screenshot. Circling works.
+- 14 backend tests pass: retry levels, screen evidence, test failure → human + ticket, expert answer and timeout, and the full scripted fix story.
+- UI pages render in Chrome: home, meet, agent, expert, admin, InvoiceFlow.
+
+NOT checked yet (needs Rujal in a real browser with a mic):
+- Hearing the Murf voice.
+- Agora calling our /llm endpoint from a live call.
+- Screen-share frame capture.
+
+Missing keys: OpenAI (scripted brain until then), Jira, Slack, GitHub token, Gmail app password, Teams webhook.
+The Agora Console and Murf pack steps are deliberately general; check them against the live consoles.

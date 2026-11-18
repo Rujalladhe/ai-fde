@@ -14,6 +14,12 @@ export type Call = {
 
 export async function joinCall(sid: string, role: "customer" | "human",
   onUser: (u: IAgoraRTCRemoteUser, kind: "audio" | "video", joined: boolean) => void): Promise<Call> {
+  let mic: IMicrophoneAudioTrack;
+  try {
+    mic = await AgoraRTC.createMicrophoneAudioTrack({ AEC: true, ANS: true, AGC: true });
+  } catch (e: any) {
+    throw new Error("Microphone blocked or missing. Allow microphone access in the browser and try again.");
+  }
   const info = await api<JoinInfo>(`/api/sessions/${sid}/join?role=${role}`);
   const client = AgoraRTC.createClient({ mode: "rtc", codec: "vp8" });
   client.on("user-published", async (user, kind) => {
@@ -24,7 +30,6 @@ export async function joinCall(sid: string, role: "customer" | "human",
   });
   client.on("user-unpublished", (user, kind) => { if (kind === "audio" || kind === "video") onUser(user, kind, false); });
   await client.join(info.app_id, info.channel, info.token, info.uid);
-  const mic = await AgoraRTC.createMicrophoneAudioTrack({ AEC: true, ANS: true, AGC: true });
   await client.publish(mic);
   return { client, mic, screen: null, info };
 }
