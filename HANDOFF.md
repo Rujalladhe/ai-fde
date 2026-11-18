@@ -75,9 +75,9 @@ no other meeting or voice tools. A GPT model is still needed as the brain, and J
   joining from a second browser window.** If nobody joins within about 2 minutes, the AI gives the
   customer the ticket number and says someone will contact them.
 
-## 6. Still OPEN: ask Rujal before building these parts
+## 6. Former open questions: ALL RESOLVED in session 2 (see section 11)
 
-My recommendations are below. They are **not confirmed**.
+Rujal answered "all yes" to the recommendations below on 2026-11-18.
 
 1. **Repeat limit.** Recommended: 3 tries, each one easier:
    (1) normal instruction, (2) simpler words plus where it is on screen ("the grey gear at the top right"),
@@ -151,3 +151,30 @@ touch Rujal's other work repos. Install only from the official sources named in 
 2. Close the open questions in section 6 (with your recommendations), then confirm section 5.
 3. Then write the build plan for day 1 and day 2, with a clear cut line. Don't start coding before
    Rujal says go.
+
+## 11. Session 2 decisions (2026-11-18, confirmed by Rujal)
+
+- All section 6 recommendations accepted: 3 tries each easier, then offer a human. Looking is free, testing is
+  announced first, the AI never changes anything. 4-step admin form with steps typed by hand. English only,
+  one customer per call.
+- Tools rule: GPT and Jira are allowed. "Agora and Murf only" means no other voice or meeting tools.
+- Jira ticket: problem summary, steps tried, test result, last screenshot, customer name. Assigned to Rujal.
+- End report: shown on screen and downloadable (no email sending).
+- The human who joins sees the live transcript, the current step and the latest screenshot.
+- **Ask-an-expert:** when the AI is unsure, it says "Let me check with my team, one moment", asks the expert
+  the admin picked for that topic (one expert per topic, set in the onboarding form; Rujal in the demo),
+  and waits up to about 60 seconds. With no answer, it calls a human or creates a ticket.
+  Slack first (Rujal creates a free workspace and app). Gmail and Teams only if time is left.
+- **GitHub (read-only):** the AI reads the product's code and issues to learn where things are in the
+  UI (pages, buttons, settings) and where the real fix lives, so its screen guidance is more exact.
+  It never writes code.
+- **Feature demo mode ("tour"):** a third guide type next to "setup" and "fix". When a feature ships,
+  real users get a live guided walkthrough on their own screen, and the AI answers their questions.
+- **Real products in screen-only mode:** the Agora console and the Murf dashboard (helping users set them up).
+- Keys: Rujal will provide them. They go in `.env` only, never in chat or code.
+- Public URL for Agora to reach the backend: Cloudflare Tunnel (`cloudflared` is already installed).
+- Git: commit and push each finished piece to Rujalladhe/implementai only (this replaces the
+  "never push" line in section 1).
+- Python: use `/opt/homebrew/bin/python3.11` (system python3 is 3.9).
+
+Final build order (cut from the bottom): see PLAN.md.
