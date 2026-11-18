@@ -1,0 +1,94 @@
+import { useEffect, useRef, useState } from "react";
+import { useParams } from "react-router-dom";
+import { IAgoraRTCRemoteUser } from "agora-rtc-sdk-ng";
+import { api } from "../lib/api";
+import { Call, joinCall, leaveCall } from "../lib/agora";
+import { useSession } from "../lib/useSession";
+import { Events, ModeBadge, Steps, Transcript } from "../components/Panels";
+import { Markdown } from "../components/Markdown";
+
+/** The human specialist's view: live screen, transcript, current step, everything the AI learned. */
+export default function Agent() {
+  const { sid = "" } = useParams();
+  const { session, guide, frameTick } = useSession(sid);
+  const call = useRef<Call | null>(null);
+  const videoEl = useRef<HTMLDivElement>(null);
+  const [joined, setJoined] = useState(false);
+  const [liveVideo, setLiveVideo] = useState(false);
+  const [error, setError] = useState("");
+  const [say, setSay] = useState("");
+
+  useEffect(() => () => { leaveCall(call.current); }, []);
+
+  const onUser = (u: IAgoraRTCRemoteUser, kind: string, on: boolean) => {
+    if (kind === "video" && u.uid === call.current?.info.customer_uid) {
+      setLiveVideo(on);
+      if (on && videoEl.current) u.videoTrack?.play(videoEl.current, { fit: "contain" });
+    }
+  };
+
+  async function join() {
+    setError("");
+    try {
+      call.current = await joinCall(sid, "human", onUser);
+      setJoined(true);
+      await api(`/api/sessions/${sid}/human-joined`, { method: "POST" });
+    } catch (e: any) { setError(e.message); }
+  }
+
+  if (!session) return <div className="page center muted">Loading…</div>;
+  const last = session.test_results[session.test_results.length - 1];
+
+  return (
+    <div className="agent">
+      <header className="topbar">
+        <div className="brand">ImplementAI <span className="muted">· specialist view</span></div>
+        <div className="row">
+          <ModeBadge mode={session.mode} />
+          {!joined
+            ? <button className="primary" onClick={join}>Join the call</button>
+            : <>
+                <button onClick={() => api(`/api/sessions/${sid}/agent/resume`, { method: "POST" }).catch((e) => setError(e.message))}>🤖 Hand back to AI</button>
+                <button className="danger" onClick={async () => { await leaveCall(call.current); call.current = null; setJoined(false); }}>Leave</button>
+              </>}
+        </div>
+      </header>
+      {error && <div className="error" role="alert">{error}</div>}
+      <div className="agent-grid">
+        <section className="card screen-view">
+          <h3>Customer's screen {liveVideo ? <span className="badge live">LIVE</span> : <span className="muted small">(latest snapshot)</span>}</h3>
+          <div ref={videoEl} className="video" style={{ display: liveVideo ? "block" : "none" }} />
+          {!liveVideo && (frameTick || session.screen_shared
+            ? <img className="snapshot" src={`/api/sessions/${sid}/frame.jpg?t=${frameTick}`} alt="Latest customer screen" />
+            : <div className="muted">Screen not shared yet.</div>)}
+        </section>
+        <section className="card">
+          <h3>Who & what</h3>
+          <dl className="facts">
+            <dt>Customer</dt><dd>{session.customer_name}</dd>
+            <dt>Product</dt><dd>{session.pack_id}</dd>
+            <dt>Guide</dt><dd>{guide?.title || "—"}</dd>
+            <dt>Last test</dt><dd>{last ? `${last.passed ? "✅" : "❌"} ${last.detail}` : "—"}</dd>
+            <dt>Ticket</dt><dd>{session.ticket ? (session.ticket.url ? <a href={session.ticket.url} target="_blank">{session.ticket.key}</a> : session.ticket.local_id) : "—"}</dd>
+            <dt>Expert</dt><dd>{session.expert ? `${session.expert.name}: ${session.expert.answer || session.expert.status}` : "—"}</dd>
+          </dl>
+          <h3>Steps</h3>
+          <Steps session={session} guide={guide} />
+        </section>
+        <section className="card">
+          <h3>Conversation</h3>
+          <Transcript lines={session.transcript} />
+          <form className="typed" onSubmit={async (e) => { e.preventDefault(); if (!say.trim()) return; await api(`/api/sessions/${sid}/say`, { method: "POST", json: { text: say } }).catch((er) => setError(er.message)); setSay(""); }}>
+            <input value={say} onChange={(e) => setSay(e.target.value)} placeholder="Make the AI say something…" aria-label="Make the AI say" />
+            <button type="submit">Say</button>
+          </form>
+        </section>
+        <section className="card">
+          <h3>What the AI did</h3>
+          <Events events={session.events} />
+        </section>
+        {session.report && <section className="card"><Markdown text={session.report} /></section>}
+      </div>
+    </div>
+  );
+}

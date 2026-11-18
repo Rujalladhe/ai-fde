@@ -35,6 +35,12 @@ async def _nag_loop(sid: str) -> None:
         sess = await state.get_session(sid)
         if not sess or sess["mode"] == "done" or (sess["mode"] == "handoff" and sess.get("human_joined")):
             return
+        if time.time() - sess["created_at"] > 3 * 3600:
+            return
+        if not sess.get("agent_id"):          # nobody to speak: AI is not in the call
+            last_ask = time.time()
+            await asyncio.sleep(4)
+            continue
         if sess["mode"] == "guiding" and not sess.get("screen_shared") and time.time() - last_ask > NAG_EVERY_S:
             n = sess.get("share_asks", 0)
             if n >= len(SHARE_ASKS):

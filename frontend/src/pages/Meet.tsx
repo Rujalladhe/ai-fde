@@ -1,0 +1,160 @@
+import { useEffect, useRef, useState } from "react";
+import { useParams } from "react-router-dom";
+import { IAgoraRTCRemoteUser } from "agora-rtc-sdk-ng";
+import { api } from "../lib/api";
+import { Call, joinCall, leaveCall, startScreen, stopScreen } from "../lib/agora";
+import { startFrameCapture } from "../lib/frames";
+import { useSession } from "../lib/useSession";
+import { Highlight, ModeBadge, Steps, Transcript } from "../components/Panels";
+import { Markdown, downloadText } from "../components/Markdown";
+
+export default function Meet() {
+  const { sid = "" } = useParams();
+  const { session, guide } = useSession(sid);
+  const call = useRef<Call | null>(null);
+  const stopFrames = useRef<(() => void) | null>(null);
+  const [joined, setJoined] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [aiSpeaking, setAiSpeaking] = useState(false);
+  const [humanIn, setHumanIn] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [error, setError] = useState("");
+  const [typed, setTyped] = useState("");
+  const [showReport, setShowReport] = useState(true);
+
+  useEffect(() => () => { stopFrames.current?.(); leaveCall(call.current); }, []);
+
+  const onUser = (u: IAgoraRTCRemoteUser, kind: string, on: boolean) => {
+    if (!call.current) return;
+    if (u.uid === call.current.info.agent_uid && kind === "audio") setAiSpeaking(on);
+    if (u.uid === call.current.info.human_uid && kind === "audio") setHumanIn(on);
+  };
+
+  async function join() {
+    setError("");
+    try {
+      call.current = await joinCall(sid, "customer", onUser);
+      setJoined(true);
+      await api(`/api/sessions/${sid}/agent/start`, { method: "POST" }).catch((e) => setError(`AI could not join: ${e.message}`));
+    } catch (e: any) {
+      setError(e.message || String(e));
+    }
+  }
+
+  async function share() {
+    if (!call.current) return;
+    try {
+      const track = await startScreen(call.current, () => unshare());
+      stopFrames.current = startFrameCapture(track.getMediaStreamTrack(), sid);
+      setSharing(true);
+      await api(`/api/sessions/${sid}/screen`, { method: "POST", json: { shared: true } });
+    } catch (e: any) {
+      if (!String(e?.message).includes("Permission denied")) setError(`Screen share failed: ${e.message}`);
+    }
+  }
+
+  async function unshare() {
+    stopFrames.current?.();
+    stopFrames.current = null;
+    if (call.current) await stopScreen(call.current);
+    setSharing(false);
+    await api(`/api/sessions/${sid}/screen`, { method: "POST", json: { shared: false } });
+  }
+
+  async function toggleMute() {
+    if (!call.current?.mic) return;
+    await call.current.mic.setEnabled(muted);
+    setMuted(!muted);
+  }
+
+  async function leave() {
+    stopFrames.current?.();
+    if (sharing) await api(`/api/sessions/${sid}/screen`, { method: "POST", json: { shared: false } });
+    await api(`/api/sessions/${sid}/agent/stop`, { method: "POST" }).catch(() => {});
+    await leaveCall(call.current);
+    call.current = null;
+    setJoined(false);
+    setSharing(false);
+  }
+
+  async function sendTyped(e: React.FormEvent) {
+    e.preventDefault();
+    if (!typed.trim()) return;
+    const t = typed;
+    setTyped("");
+    await api(`/api/sessions/${sid}/chat`, { method: "POST", json: { text: t } }).catch((err) => setError(err.message));
+  }
+
+  if (!session) return <div className="page center muted">Loading meeting…</div>;
+
+  return (
+    <div className="meet">
+      <header className="topbar">
+        <div className="brand">ImplementAI <span className="muted">· help session</span></div>
+        <ModeBadge mode={session.mode} />
+      </header>
+
+      <main className="stage">
+        {!joined ? (
+          <div className="lobby card">
+            <h1>Hi {session.customer_name} 👋</h1>
+            <p>An AI implementation engineer will guide you by voice. You'll share your screen, and it will tell you
+              exactly where to click. You stay in control: it never clicks for you.</p>
+            <button className="primary big" onClick={join}>Join the call</button>
+            <p className="muted small">Your browser will ask to use your microphone.</p>
+          </div>
+        ) : (
+          <div className="call-area">
+            <div className={`avatar ${aiSpeaking ? "speaking" : ""}`}>
+              <div className="orb" />
+              <div>{session.agent_id ? (aiSpeaking ? "AI is speaking…" : "AI is listening") : "AI not in the call"}</div>
+            </div>
+            {humanIn && <div className="human-in">🙋 A specialist joined the call</div>}
+            <div className="controls">
+              {!sharing
+                ? <button className="primary" onClick={share}>🖥 Share screen</button>
+                : <button onClick={unshare}>Stop sharing</button>}
+              <button onClick={toggleMute}>{muted ? "🔇 Unmute" : "🎙 Mute"}</button>
+              <button onClick={() => api(`/api/sessions/${sid}/call-human`, { method: "POST" })}>🙋 Talk to a person</button>
+              <button className="danger" onClick={leave}>Leave</button>
+            </div>
+            {!sharing && <div className="hint">Tip: click <b>Share screen</b> and pick the browser tab with the product.</div>}
+            <form className="typed" onSubmit={sendTyped}>
+              <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Or type a message to the AI…" aria-label="Message to the AI" />
+              <button type="submit">Send</button>
+            </form>
+          </div>
+        )}
+        {error && <div className="error" role="alert">{error}</div>}
+      </main>
+
+      <aside className="side">
+        <section>
+          <h3>{guide ? guide.title : "Your steps"}</h3>
+          <Steps session={session} guide={guide} />
+        </section>
+        <Highlight session={session} />
+        {session.ticket && (
+          <section className="ticket">🎫 Ticket <b>{session.ticket.key || session.ticket.local_id}</b> created</section>
+        )}
+        <section className="grow">
+          <h3>Conversation</h3>
+          <Transcript lines={session.transcript} />
+        </section>
+      </aside>
+
+      {session.report && showReport && (
+        <div className="modal" role="dialog" aria-label="Session report">
+          <div className="card report">
+            <Markdown text={session.report} />
+            <div className="row">
+              <button className="primary" onClick={() => downloadText(`report-${sid}.md`, session.report!)}>Download report</button>
+              <button onClick={() => window.print()}>Print / PDF</button>
+              <button onClick={() => setShowReport(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
