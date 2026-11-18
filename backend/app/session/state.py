@@ -16,7 +16,7 @@ PUBLIC_FIELDS = (
     "_id", "pack_id", "guide_id", "guide_type", "customer_name", "account_id", "channel", "agent_id",
     "step_index", "tries", "mode", "screen_shared", "share_asks", "unclear_count", "test_results",
     "events", "transcript", "highlight", "ticket", "report", "human_joined", "created_at", "expert", "usage",
-    "focus_target",
+    "focus_target", "kind", "language", "teach", "returning",
 )
 
 
@@ -24,7 +24,9 @@ def now() -> float:
     return time.time()
 
 
-async def create_session(pack_id: str, customer_name: str, guide_id: str | None, account_id: str | None) -> dict:
+async def create_session(pack_id: str, customer_name: str, guide_id: str | None, account_id: str | None,
+                         kind: str = "help", language: str | None = None, teach: dict | None = None) -> dict:
+    """kind: 'help' (AI guides a customer) or 'teach' (an expert shows the AI a task once, the AI learns it)."""
     db = get_db()
     guide = await db.guides.find_one({"_id": guide_id}) if guide_id else None
     sid = secrets.token_hex(4)
@@ -53,7 +55,22 @@ async def create_session(pack_id: str, customer_name: str, guide_id: str | None,
         "expert": None,
         "human_joined": False,
         "created_at": now(),
+        "kind": kind,
+        "language": language,
+        "teach": teach,
+        "returning": None,
     }
+    if kind == "help":
+        # Learning from past calls: a returning customer gets their language back and the AI knows their history.
+        from ..agents.reflect import remembered  # local import: avoid cycle
+        mem = await remembered(doc)
+        if mem:
+            last = (mem.get("history") or [{}])[-1]
+            doc["returning"] = {"calls": len(mem.get("history", [])), "last_topic": last.get("topic"),
+                                "last_outcome": last.get("outcome"), "note": last.get("note", ""),
+                                "language": mem.get("language")}
+            doc["language"] = doc["language"] or mem.get("language")
+    doc["language"] = doc["language"] or "en"
     await db.sessions.insert_one(doc)
     return doc
 

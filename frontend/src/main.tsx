@@ -8,6 +8,8 @@ import Agent from "./pages/Agent";
 import Expert from "./pages/Expert";
 import Admin from "./pages/Admin";
 import InvoiceFlow from "./pages/InvoiceFlow";
+import Teach, { TeachStart } from "./pages/Teach";
+import Learning from "./pages/Learning";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
@@ -19,6 +21,9 @@ createRoot(document.getElementById("root")!).render(
         <Route path="/expert/:qid" element={<Expert />} />
         <Route path="/admin" element={<Admin />} />
         <Route path="/app/*" element={<InvoiceFlow />} />
+        <Route path="/teach" element={<TeachStart />} />
+        <Route path="/teach/:sid" element={<Teach />} />
+        <Route path="/learning" element={<Learning />} />
       </Routes>
     </BrowserRouter>
   </StrictMode>

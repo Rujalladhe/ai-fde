@@ -45,6 +45,19 @@ async def build_parts(sid: str) -> tuple[str, str]:
         static += "\n\nPRODUCT KNOWLEDGE (trust the live screen if it differs):\n" + pack["context"]
     parts = []
 
+    from .. import i18n
+    lang = i18n.lang(sess.get("language"))
+    if not i18n.is_english(sess.get("language")):
+        parts.append(f"LANGUAGE: speak {lang['name']} ({lang['native']}) in every reply. Keep on-screen button and field "
+                     f"names exactly as written on screen (usually English), in quotes. The guide below is in English: "
+                     f"translate it as you speak. If the customer asks for another language, call switch_language.")
+    else:
+        parts.append("LANGUAGE: English. If the customer asks for another language (or speaks one), call switch_language.")
+    if sess.get("returning"):
+        r = sess["returning"]
+        parts.append(f"RETURNING CUSTOMER ({r.get('calls')} earlier call(s)). Last topic: {r.get('last_topic')}; outcome: "
+                     f"{r.get('last_outcome') or 'unknown'}. Note: {r.get('note') or '-'}. Use this naturally; don't recite it.")
+
     if pack.get("screen_only"):
         parts.append("This product is SCREEN-ONLY: you can't read account data or run tests. Guide from the screen only.")
 

@@ -1,0 +1,91 @@
+"""Switch the AI's language in the middle of a call.
+
+Agora can't change the speech recognizer or the voice of a running agent (its /update API covers only the LLM
+settings), so the agent leaves and re-joins with the new language and Murf voice. The customer stays in the call,
+and the session (current step, history) is in MongoDB, so the AI carries on exactly where it was.
+"""
+import asyncio
+import logging
+
+from .. import i18n
+from ..agora import agent as agora
+from ..db import get_db
+from ..ws import fire
+from . import state
+
+log = logging.getLogger("language")
+_switching: set[str] = set()
+
+
+async def greeting(sess: dict) -> str:
+    pack = await get_db().packs.find_one({"_id": sess["pack_id"]}) or {}
+    name = sess["customer_name"]
+    if sess.get("kind") == "teach":
+        text = (f"Hi {name}, I'm ready to learn. Share your screen, then do the task once, step by step, and say "
+                "out loud what you're doing and why. I'll watch, and ask if something isn't clear.")
+    elif sess.get("returning"):
+        r = sess["returning"]
+        text = (f"Welcome back, {name}! Last time we worked on {r.get('last_topic') or 'your account'}. "
+                "Please share your screen and tell me what you need today.")
+    else:
+        text = (f"Hi {name}, I'm the {pack.get('name', '')} assistant. "
+                "Please share your screen so I can see what you see, and tell me what you need help with.")
+    return await i18n.translate(text, sess.get("language"))
+
+
+async def start(sid: str, text: str | None = None) -> str:
+    """Start the AI in the call, in the session's language. Returns the agent id."""
+    sess = await state.get_session(sid)
+    text = text or await greeting(sess)
+    agent_id = await agora.start_agent(sid, sess["channel"], sess["llm_secret"], text, sess.get("language") or "en")
+    await state.update(sid, {"agent_id": agent_id})
+    await state.add_transcript(sid, "ai", text)
+    return agent_id
+
+
+async def switch(sid: str, code: str, delay_s: float = 0) -> dict:
+    """Change language now (or after delay_s, so the AI can finish saying 'switching to Hindi')."""
+    code = i18n.resolve(code) or ""
+    if not code:
+        return {"error": "Unknown language", "available": {c: l["name"] for c, l in i18n.LANGS.items()}}
+    sess = await state.get_session(sid)
+    if (sess.get("language") or "en") == code:
+        return {"language": code, "unchanged": True}
+    if sid in _switching:
+        return {"language": code, "busy": True}
+    name = i18n.lang(code)["name"]
+    if sess.get("agent_id"):
+        fire(_rejoin(sid, code, delay_s))
+        return {"language": code, "name": name, "note": f"The AI will continue in {name} in a few seconds."}
+    await state.update(sid, {"language": code})
+    await state.add_event(sid, "language", f"Language: {name}")
+    return {"language": code, "name": name}
+
+
+async def _rejoin(sid: str, code: str, delay_s: float) -> None:
+    _switching.add(sid)
+    try:
+        if delay_s:
+            await asyncio.sleep(delay_s)
+        sess = await state.get_session(sid)
+        old = sess.get("agent_id")
+        name = i18n.lang(code)["name"]
+        await state.update(sid, {"language": code})
+        await state.add_event(sid, "language", f"Switching to {name}: the AI re-joins with a {name} voice and ears")
+        if old:
+            try:
+                await agora.stop_agent(old, sess["channel"])
+            except agora.AgoraError as e:
+                log.warning("leave before switch failed: %s", e)
+            await state.update(sid, {"agent_id": None})
+        sess = await state.get_session(sid)
+        step = state.current_step(sess, await state.get_guide(sess))
+        line = f"I'm speaking {name} now. " + (f"Let's continue: {step['instruction']}" if step and sess["mode"] == "guiding"
+                                               else "How can I help?")
+        try:
+            await start(sid, await i18n.translate(line, code))
+            await state.add_event(sid, "agent", f"AI is back, speaking {name}")
+        except agora.AgoraError as e:
+            await state.add_event(sid, "error", f"Language switch failed: {str(e)[:200]}")
+    finally:
+        _switching.discard(sid)

@@ -5,8 +5,9 @@ let current = null;
 let pingTimer = null;
 let lastPoint = null;            // re-sent when the customer switches to another tab
 let lastMode = null;
+let recording = false;           // teach mode: the extension records the expert's clicks
 
-const isOurPage = (url = "") => /\/(meet|agent|expert)\//.test(url);
+const isOurPage = (url = "") => /\/(meet|agent|expert|teach)\//.test(url);
 
 function badge(text, color) {
   chrome.action.setBadgeText({ text });
@@ -43,6 +44,8 @@ function connect(session) {
         sendToActive({ type: "clear" });
       }
       lastMode = data.data.mode;
+      const rec = data.data.kind === "teach" && data.data.teach && data.data.teach.status === "recording";
+      if (rec !== recording) { recording = rec; sendToActive({ type: "record", on: recording }); }
     }
   };
 }
@@ -67,7 +70,12 @@ async function sendToActive(message) {
 }
 
 // The customer clicked the highlighted element: tell the server (the AI thanks them and moves forward).
+// In teach mode, every click / typed field the expert makes is forwarded too.
 chrome.runtime.onMessage.addListener((msg) => {
+  if (msg && msg.type === "recorded" && recording && ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ type: "recorded", action: msg.action }));
+    return;
+  }
   if (msg && msg.type === "clicked" && ws && ws.readyState === 1) {
     ws.send(JSON.stringify({ type: "clicked", target: msg.target }));
     lastPoint = null;   // done with that highlight; don't re-show it on tab switch
@@ -76,11 +84,14 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 // Customer switches to the product tab after the AI highlighted something: show it there.
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+  const t0 = await chrome.tabs.get(tabId).catch(() => null);
+  if (t0 && !isOurPage(t0.url)) deliver(tabId, { type: "record", on: recording });
   if (!lastPoint || Date.now() - lastPoint.at > 90000) return;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (tab && !isOurPage(tab.url)) deliver(tabId, lastPoint);
 });
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.status === "complete" && tab.active && !isOurPage(tab.url) && recording) deliver(tabId, { type: "record", on: true });
   if (info.status !== "complete" || !lastPoint || Date.now() - lastPoint.at > 90000) return;
   if (tab.active && !isOurPage(tab.url)) deliver(tabId, lastPoint);   // page navigated: re-point
 });
@@ -96,6 +107,6 @@ chrome.runtime.onStartup.addListener(wake);
 chrome.runtime.onInstalled.addListener(wake);
 chrome.storage.onChanged.addListener((changes) => {
   const next = changes.session && changes.session.newValue;
-  if (next && (!current || current.sid !== next.sid)) { lastPoint = null; lastMode = null; connect(next); }
+  if (next && (!current || current.sid !== next.sid)) { lastPoint = null; lastMode = null; recording = false; connect(next); }
 });
 wake();

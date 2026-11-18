@@ -26,3 +26,6 @@ async def ensure_indexes() -> None:
     await db.doc_chunks.create_index("pack_id")
     await db.guides.create_index("pack_id")
     await db.sessions.create_index("created_at")
+    await db.teach_actions.create_index([("session_id", 1), ("n", 1)])
+    await db.lessons.create_index("pack_id")
+    await db.agent_runs.create_index("session_id")

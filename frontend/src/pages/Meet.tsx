@@ -8,10 +8,12 @@ import { useSession } from "../lib/useSession";
 import { Highlight, ModeBadge, Steps, Transcript } from "../components/Panels";
 import { Markdown, downloadText } from "../components/Markdown";
 import { FloatingHelper, useFloatingWindow } from "../components/FloatingHelper";
+import { LangPicker } from "../components/LangPicker";
+import { AgentGraph } from "../components/AgentGraph";
 
 export default function Meet() {
   const { sid = "" } = useParams();
-  const { session, guide, pointerConnected } = useSession(sid);
+  const { session, guide, pointerConnected, runs } = useSession(sid);
   const call = useRef<Call | null>(null);
   const stopFrames = useRef<(() => void) | null>(null);
   const [joined, setJoined] = useState(false);
@@ -116,6 +118,7 @@ export default function Meet() {
                 title={pointerConnected ? "The pointer extension is listening to this meeting" : "Pointer extension not connected to this meeting"}>
             🎯 Highlighter {pointerConnected ? "on" : "off"}
           </span>
+          <LangPicker sid={sid} value={session.language} onError={setError} />
           <ModeBadge mode={session.mode} />
         </div>
       </header>
@@ -124,6 +127,7 @@ export default function Meet() {
         {!joined ? (
           <div className="lobby card">
             <h1>Hi {session.customer_name} 👋</h1>
+            {session.returning && <p className="badge">Welcome back! The AI remembers your last call ({session.returning.last_topic}).</p>}
             <p>An AI implementation engineer will guide you by voice. You'll share your screen, and it will tell you
               exactly where to click. You stay in control: it never clicks for you.</p>
             <button className="primary big" onClick={join} disabled={joining}>{joining ? "Joining…" : "Join the call"}</button>
@@ -187,6 +191,7 @@ export default function Meet() {
         <div className="modal" role="dialog" aria-label="Session report">
           <div className="card report">
             <Markdown text={session.report} />
+            {runs.find((r) => r.graph === "reflect") && <AgentGraph run={runs.find((r) => r.graph === "reflect")!} />}
             <div className="row">
               <button className="primary" onClick={() => downloadText(`report-${sid}.md`, session.report!)}>Download report</button>
               <button onClick={() => window.print()}>Print / PDF</button>

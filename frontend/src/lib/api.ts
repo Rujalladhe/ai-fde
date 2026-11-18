@@ -39,4 +39,21 @@ export type Session = {
   highlight: { target: string; ts: number; url: string } | null; ticket: any; report: string | null;
   human_joined: boolean; expert: any;
   usage?: { calls: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number };
+  kind?: "help" | "teach"; language?: string;
+  teach?: { title: string; status: "recording" | "drafting" | "draft" | "published" | "failed"; run_id: string | null; guide_id?: string; error?: string } | null;
+  returning?: { calls: number; last_topic: string; last_outcome: string; note: string; language: string } | null;
+};
+export type Lang = { code: string; name: string; native: string };
+export type RunNode = { id: string; label: string; role: string; ai: boolean };
+export type AgentRun = {
+  _id: string; graph: "learn" | "reflect"; session_id: string; subject: string; status: "running" | "done" | "failed";
+  layout: RunNode[]; nodes: Record<string, { status: "waiting" | "working" | "done" | "failed" | "skipped"; detail: string }>;
+  log: { ts: number; node: string; status: string; detail: string }[]; usage?: { calls?: number; input_tokens?: number; output_tokens?: number };
+  started_at: number; finished_at: number | null; result?: any;
+};
+export type TeachAction = { id: string; n: number; ts: number; kind: "click" | "input" | "mark"; label: string; value: string; field: string; has_screen: boolean; image: string | null };
+export type Lesson = {
+  _id: string; pack_id: string; guide_id: string | null; session_id: string; status: "pending" | "applied" | "dismissed";
+  kind: "hint" | "mistake" | "faq" | "product_note"; step_index: number | null; title: string; proposal: string;
+  question: string; pattern: string; say: string; evidence: string; created_at: number; applied_by?: string;
 };

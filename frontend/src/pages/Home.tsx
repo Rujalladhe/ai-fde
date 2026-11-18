@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, Pack } from "../lib/api";
+import { useLanguages } from "../components/LangPicker";
 
 type Status = { integrations: Record<string, boolean>; public_base_url: string; model: string };
 
@@ -10,6 +11,9 @@ export default function Home() {
   const [packId, setPackId] = useState("invoiceflow");
   const [guideId, setGuideId] = useState("");
   const [name, setName] = useState("Dana");
+  const [language, setLanguage] = useState("en");
+  const langs = useLanguages();
+  const [learned, setLearned] = useState<{ lessons_applied: number; calls_reviewed: number; guides_learned: number } | null>(null);
   const [created, setCreated] = useState<{ _id: string; account_id: string | null } | null>(null);
   const [error, setError] = useState("");
   const nav = useNavigate();
@@ -17,13 +21,14 @@ export default function Home() {
   useEffect(() => {
     api<Pack[]>("/api/packs").then(setPacks);
     api<Status>("/api/status").then(setStatus);
+    api("/api/learning/stats").then(setLearned).catch(() => {});
   }, []);
   const pack = packs.find((p) => p._id === packId);
 
   async function start() {
     setError("");
     try {
-      const s = await api("/api/sessions", { method: "POST", json: { pack_id: packId, guide_id: guideId || null, customer_name: name } });
+      const s = await api("/api/sessions", { method: "POST", json: { pack_id: packId, guide_id: guideId || null, customer_name: name, language } });
       setCreated(s);
     } catch (e: any) { setError(e.message); }
   }
@@ -43,6 +48,8 @@ export default function Home() {
           One engine, any SaaS: everything product-specific is a pack.</p>
         <nav className="row">
           <Link to="/admin" className="btn">Admin: product packs</Link>
+          <Link to="/teach" className="btn">🎓 Teach the AI a task</Link>
+          <Link to="/learning" className="btn">🧠 What the AI learned{learned ? ` (${learned.lessons_applied + learned.guides_learned})` : ""}</Link>
           <Link to="/app?acct=acme" className="btn" target="_blank">Open InvoiceFlow (demo product)</Link>
           <button onClick={reset}>Reset demo</button>
         </nav>
@@ -62,6 +69,11 @@ export default function Home() {
               <select value={guideId} onChange={(e) => { setGuideId(e.target.value); setCreated(null); }}>
                 <option value="">Let the AI find out</option>
                 {pack?.guides.map((g) => <option key={g._id} value={g._id}>[{g.type}] {g.title}</option>)}
+              </select>
+            </label>
+            <label>Language the AI starts in (the customer can switch any time)
+              <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                {langs.map((l) => <option key={l.code} value={l.code}>{l.native}{l.native !== l.name ? ` · ${l.name}` : ""}</option>)}
               </select>
             </label>
             <button className="primary" onClick={start}>Create meeting link</button>

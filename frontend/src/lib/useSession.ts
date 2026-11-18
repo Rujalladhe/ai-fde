@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, Ev, Guide, Line, Session } from "./api";
+import { AgentRun, api, Ev, Guide, Line, Session, TeachAction } from "./api";
 
 /** Live session state over WebSocket (state, transcript, events, frame ticks). */
 export function useSession(sid: string) {
@@ -8,11 +8,15 @@ export function useSession(sid: string) {
   const [frameTick, setFrameTick] = useState(0);
   const [connected, setConnected] = useState(false);
   const [pointerConnected, setPointerConnected] = useState(false);   // the extension is listening to THIS session
+  const [runs, setRuns] = useState<Record<string, AgentRun>>({});     // agent teams working on this session
+  const [actions, setActions] = useState<TeachAction[]>([]);           // teach mode: what the expert did
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     let stop = false;
     api<Session>(`/api/sessions/${sid}`).then(setSession).catch(() => {});
+    api<AgentRun[]>(`/api/learning/runs?session_id=${sid}`).then((rs) => setRuns(Object.fromEntries(rs.map((r) => [r._id, r])))).catch(() => {});
+    api<TeachAction[]>(`/api/teach/${sid}/actions`).then(setActions).catch(() => {});
     const connect = () => {
       const proto = location.protocol === "https:" ? "wss" : "ws";
       const ws = new WebSocket(`${proto}://${location.host}/ws/sessions/${sid}`);
@@ -27,6 +31,8 @@ export function useSession(sid: string) {
         else if (event === "event") setSession((s) => (s ? { ...s, events: [...s.events, data as Ev] } : s));
         else if (event === "frame") setFrameTick(data.ts);
         else if (event === "pointer") setPointerConnected(!!data.connected);
+        else if (event === "agent_run") setRuns((r) => ({ ...r, [data._id]: data as AgentRun }));
+        else if (event === "teach_action") setActions((a) => (a.some((x) => x.id === data.id) ? a : [...a, data as TeachAction]));
       };
     };
     connect();
@@ -39,5 +45,6 @@ export function useSession(sid: string) {
     }
   }, [session?.guide_id]);
 
-  return { session, guide, frameTick, connected, pointerConnected };
+  const runList = Object.values(runs).sort((a, b) => b.started_at - a.started_at);
+  return { session, guide, frameTick, connected, pointerConnected, runs: runList, actions };
 }

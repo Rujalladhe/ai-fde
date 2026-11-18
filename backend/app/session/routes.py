@@ -12,7 +12,9 @@ from ..db import get_db
 from ..llm import brain
 from ..vision import ocr
 from ..ws import fire, hub
-from . import escalation, pinpoint, state, voice, watcher
+from .. import i18n
+from ..learn import recorder
+from . import escalation, language, pinpoint, state, voice, watcher
 
 router = APIRouter(tags=["sessions"])
 log = logging.getLogger("sessions")
@@ -24,6 +26,11 @@ class SessionIn(BaseModel):
     customer_name: str = "Customer"
     guide_id: str | None = None
     account_id: str | None = None
+    language: str | None = None
+
+
+class LanguageIn(BaseModel):
+    language: str
 
 
 class SayIn(BaseModel):
@@ -65,7 +72,8 @@ async def create(body: SessionIn):
         g = await get_db().guides.find_one({"_id": body.guide_id})
         account = (g or {}).get("account_id")
     sess = await state.create_session(body.pack_id, body.customer_name, body.guide_id,
-                                      account or pack.get("default_account_id"))
+                                      account or pack.get("default_account_id"),
+                                      language=i18n.resolve(body.language or "") or None)
     await state.add_event(sess["_id"], "session", f"Session created for {sess['customer_name']}")
     return state.public(sess)
 
@@ -102,19 +110,31 @@ async def agent_start(sid: str):
         raise HTTPException(503, "PUBLIC_BASE_URL is not set (start the tunnel: scripts/tunnel.sh)")
     if sess.get("agent_id"):
         return {"agent_id": sess["agent_id"], "already": True}
-    pack = await get_db().packs.find_one({"_id": sess["pack_id"]}) or {}
-    greeting = (f"Hi {sess['customer_name']}, I'm the {pack.get('name', '')} assistant. "
-                "Please share your screen so I can see what you see, and tell me what you need help with.")
     try:
-        agent_id = await agora.start_agent(sid, sess["channel"], sess["llm_secret"], greeting)
+        agent_id = await language.start(sid)
     except agora.AgoraError as e:
         await state.add_event(sid, "error", str(e)[:300])
         raise HTTPException(502, str(e)[:500])
-    await state.update(sid, {"agent_id": agent_id})
-    await state.add_transcript(sid, "ai", greeting)
-    await state.add_event(sid, "agent", "AI joined the meeting")
-    watcher.start(sid)
+    lang = i18n.lang(sess.get("language"))["name"]
+    await state.add_event(sid, "agent", f"AI joined the meeting ({lang})")
+    if sess.get("kind") != "teach":
+        watcher.start(sid)
     return {"agent_id": agent_id}
+
+
+@router.get("/api/languages")
+async def languages():
+    return [{"code": c, "name": l["name"], "native": l["native"]} for c, l in i18n.LANGS.items()]
+
+
+@router.post("/api/sessions/{sid}/language")
+async def set_language(sid: str, body: LanguageIn):
+    """Switch the AI's language now, even in the middle of the call."""
+    await _sess(sid)
+    res = await language.switch(sid, body.language)
+    if res.get("error"):
+        raise HTTPException(400, res["error"])
+    return res
 
 
 @router.post("/api/sessions/{sid}/agent/stop")
@@ -186,11 +206,13 @@ async def chat(sid: str, body: SayIn):
     """Typed chat with the same brain (dev testing + fallback if voice fails)."""
     await _sess(sid)
     watcher_started = False
-    try:
-        watcher.start(sid)
-        watcher_started = True
-    except RuntimeError:
-        pass
+    sess = await state.get_session(sid)
+    if sess.get("kind") != "teach":
+        try:
+            watcher.start(sid)
+            watcher_started = True
+        except RuntimeError:
+            pass
     out = []
     async for t in brain.respond(sid, [{"role": "user", "content": body.text}]):
         out.append(t)
@@ -282,6 +304,8 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page"):
                     continue
                 if msg.get("type") == "clicked" and isinstance(msg.get("target"), str):
                     fire(pinpoint.on_click(sid, msg["target"][:200]))
+                elif msg.get("type") == "recorded" and isinstance(msg.get("action"), dict):
+                    fire(recorder.on_action(sid, msg["action"]))
     except Exception:  # disconnect (any flavour)
         pass
     finally:

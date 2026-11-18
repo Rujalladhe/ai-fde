@@ -204,3 +204,19 @@ Rujal gave an Anthropic key (in `.env` as ANTHROPIC_API_KEY) and asked for a lig
 Claude Haiku 5.5 (`CLAUDE_MODEL=claude-haiku-5-5`) at low effort. OpenAI is no longer used.
 Live check: on the real InvoiceFlow screenshot, Claude chose the right guide and quoted the typo.
 Two turns cost about 11k tokens in total, most of them cached (about $0.001).
+
+## 14. Agentic learning + languages (2026-11-18, session 4)
+
+Rujal asked for learn-by-watching, learning from past calls, and "all languages, switching on the go", built with an
+agent framework, keeping the Agora and Murf judges in mind. Built:
+- LangGraph 1.2 (two teams; nodes call Claude through the Anthropic SDK with structured outputs). See README.
+- Teach mode `/teach`, learning page `/learning`, language picker in the meeting, extension 0.6.0 records clicks.
+- Docs checked: Agora's `/update` API changes only `llm.params`, `llm.system_messages`, the token and `mllm.params`,
+  so a language switch re-joins the agent. Agora's join accepted every ASR code tried (even `xx-XX`), so it does not
+  validate them: **Hindi/Arabic speech recognition is NOT yet checked on a live call.** Murf voices checked via the
+  voices API with our key.
+- Live checks with real Claude Haiku 5.5: the learning team turned a 4-action demo into a correct guide in 4-8 s
+  (~6.5k tokens); the reflection team saved a hint and auto-added an expert's answer to the docs (~2.5k tokens);
+  typed chat switched to Hindi and kept button names in English. 24 backend tests pass.
+- NOT checked: voice in a real call in Hindi/Arabic; the extension recording clicks in a real Chrome (reload the
+  unpacked extension to get 0.6.0).

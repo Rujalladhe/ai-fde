@@ -48,6 +48,9 @@ SCHEMAS = [
         {"summary": {"type": "string"}, "reason": {"type": "string"}}, ["summary", "reason"]),
     _fn("call_human", "Bring a human from the company into this meeting. Tell the customer: 'I'm bringing in a "
         "specialist, please stay on the call.'", {"reason": {"type": "string"}}, ["reason"]),
+    _fn("switch_language", "Switch the language you speak and listen in (the call continues; takes a few seconds). "
+        "Use when the customer asks for another language, or clearly speaks one.",
+        {"language": {"type": "string", "description": "Language name or code, e.g. Hindi, ar, Spanish"}}, ["language"]),
     _fn("finish_and_report", "All done: write the end report for the customer.",
         {"outcome": {"type": "string"}}, ["outcome"]),
 ]
@@ -214,6 +217,13 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
 
     if name == "call_human":
         return await escalation.call_human(sid, args.get("reason", "Customer asked for a person"))
+
+    if name == "switch_language":
+        from ..session import language  # local import: avoid cycle
+        res = await language.switch(sid, args.get("language", ""), delay_s=5)
+        if res.get("language"):
+            res["say"] = "Say ONE short sentence, in the new language, that you'll continue in it."
+        return res
 
     if name == "finish_and_report":
         await escalation.finish(sid, args.get("outcome", "Resolved"))

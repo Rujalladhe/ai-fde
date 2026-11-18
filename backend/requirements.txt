@@ -12,3 +12,4 @@ pytest
 pytest-asyncio
 mongomock-motor
 anthropic
+langgraph==1.2.22

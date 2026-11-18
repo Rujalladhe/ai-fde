@@ -57,6 +57,27 @@ Other stories:
   docs. There are guided fixes for: inbound calls not arriving, no audio, outbound calls rejected (403), and an agent
   that won't connect.
 
+## The AI learns (agentic, LangGraph)
+
+- **Teach the AI a task (learn-by-watching):** open `/teach`, join the call, share the product tab and do the task
+  once while talking. The AI joins as an apprentice: it listens, watches, and asks short questions. The extension
+  records every click and typed field, with the screen before and after it. **Finish teaching** starts a LangGraph team:
+  Observer (lines up clicks, screens, narration) → Writer (Claude, sees the circled screenshots) → Checker (no AI:
+  checks every step against the real screen text) ⇄ Fixer (Claude, at most 2 rounds) → Librarian (saves a draft).
+  You review it, then **Approve and publish**: it's a live guide, with your screenshots.
+- **Learning from past calls:** when a help call ends, a second LangGraph team runs: Analyst (where did they get
+  stuck?) → Coach (Claude: lessons) → Reviewer (drops invalid or known lessons) → Librarian → Memory. An expert's
+  answer goes into the knowledge base at once (the AI never asks that again); better hints, new mistake checks and
+  product facts wait for approval on `/learning`. A perfect call skips the Coach and spends no tokens.
+- **Memory:** returning customers are greeted back in their language, and the AI knows how their last call ended.
+- **Any language, switched mid-call:** 17 languages (Hindi, Arabic, Tamil, Telugu, Marathi, Kannada, Bengali,
+  Spanish, French, German, Italian, Portuguese, Japanese, Korean, Chinese, English). Pick one in the meeting, or
+  just say "can you speak Hindi?". Agora can't change the recognizer or voice of a running agent, so the agent
+  re-joins with the new Agora ASR language and Murf Falcon voice in about 2 s; state is in MongoDB, so it carries
+  on from the same step. Murf's Samar voice speaks English, Hindi, Arabic, Tamil, Telugu, Marathi and Kannada, so
+  the voice stays the same person across those.
+- Both teams are drawn live in the UI (`agent_run` WebSocket events): you watch each agent light up.
+
 ## What works without which key
 
 | Missing | What happens |
@@ -81,6 +102,9 @@ backend/.venv/bin/python scripts/fake_agora.py <session_id> "my invoices are not
 - `backend/app/integrations/`: Jira, Slack, Gmail, Teams, GitHub (read-only)
 - `backend/app/packs/`: pack CRUD, doc upload and search, seed packs (InvoiceFlow, Agora Console, Murf)
 - `backend/app/invoiceflow/`: the fake SaaS (planted bug + real tests)
+- `backend/app/agents/`: LangGraph teams: `learn.py` (demo → guide), `reflect.py` (call → lessons + memory), `progress.py` (live node status)
+- `backend/app/learn/`: teach-mode recorder (clicks + before/after screens) and the teach / learning API
+- `backend/app/i18n.py`, `backend/app/session/language.py`: languages, Murf voices, mid-call switching
 - `frontend/src/pages/`: Home, Meet (customer), Agent (specialist), Expert, Admin (4-step onboarding), InvoiceFlow
 
 **Token saving:** Claude Haiku 5.5 at low effort, short replies, the last 6 messages, the screenshot only when the screen changed (OCR text otherwise, about 1000px wide), and a cached system prompt and tools. Per-session token counts show in the specialist view.

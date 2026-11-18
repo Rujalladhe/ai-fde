@@ -27,7 +27,7 @@
   setInterval(() => {
     if (location.pathname === lastPath) return;
     lastPath = location.pathname;
-    const m = lastPath.match(/^\/meet\/([a-z0-9]+)/i);
+    const m = lastPath.match(/^\/(?:meet|teach)\/([a-z0-9]+)/i);
     if (m) pair(m[1]);
   }, 500);
 })();

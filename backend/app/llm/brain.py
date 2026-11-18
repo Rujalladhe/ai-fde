@@ -18,6 +18,8 @@ from ..db import get_db
 from ..session import pinpoint, state
 from ..vision import ocr
 from . import prompt, tools
+from .. import i18n
+from ..session import language
 
 log = logging.getLogger("brain")
 MAX_ROUNDS = 4
@@ -109,8 +111,24 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
     """Yield spoken text chunks for one customer turn (or, with event=True, for a UI event like a click)."""
     sess = await state.get_session(sid)
     user_text = _last_user_text(messages)
+    if sess.get("kind") == "teach":
+        if not event:
+            await state.add_transcript(sid, "expert", user_text)
+        out = []
+        async for chunk in _apprentice(sid, sess, messages):
+            out.append(chunk)
+            yield chunk
+        await state.add_transcript(sid, "ai", "".join(out))
+        return
     if not event:
         await state.add_transcript(sid, "customer", user_text)
+        # "Can you speak Hindi?" -> switch voice + ears (the agent re-joins after this short reply is spoken).
+        want = i18n.requested_language(user_text)
+        if want and want != (sess.get("language") or "en"):
+            await language.switch(sid, want, delay_s=5)
+            messages = _append_note(messages, f"[The language is being switched to {i18n.lang(want)['name']} right now. "
+                                              f"Reply with ONE short sentence in {i18n.lang(want)['name']} saying you'll "
+                                              "continue in that language. Don't call switch_language.]")
         # "Where is X?" / "can you pinpoint it?": draw the border right now, before the model runs
         # (instant and free), and tell the model it's already shown so it skips a tool round.
         asked, phrase = pinpoint.pinpoint_request(user_text)
@@ -200,6 +218,35 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
                 results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": True, "content": str(e)[:300]})
         convo.append({"role": "user", "content": results})
     yield "Sorry, give me a second."
+
+
+# ---------------- Teach mode: the AI is an apprentice watching an expert ----------------
+
+APPRENTICE = """You are an AI apprentice on a call with {expert}, an expert who is showing you how to do a task in
+{product} by sharing their screen and talking you through it. You are LEARNING, not guiding.
+Reply in at most 12 spoken words: a short acknowledgement ("Got it, Settings then Email."), or, only when something
+important is unclear, ONE short question (why they chose a value, what a customer should do if it's different, what
+a common mistake is). Never give instructions. No markdown."""
+
+
+async def _apprentice(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:
+    if not get_settings().anthropic_api_key:
+        yield "Got it."
+        return
+    pack = await get_db().packs.find_one({"_id": sess["pack_id"]}) or {}
+    convo = await _with_screen(sid, _history(messages), sess.get("screen_shared"))
+    try:
+        async with _client().messages.stream(
+            model=get_settings().claude_model, max_tokens=300, output_config={"effort": "low"},
+            system=APPRENTICE.format(expert=sess["customer_name"], product=pack.get("name", "the product"))
+                   + f"\nSpeak {i18n.lang(sess.get('language'))['name']}.",
+            messages=convo,
+        ) as stream:
+            async for text in stream.text_stream:
+                yield text
+            await state.add_usage(sid, (await stream.get_final_message()).usage)
+    except anthropic.APIError:
+        yield "Got it."
 
 
 # ---------------- Scripted fallback (no OpenAI key): deterministic, uses OCR + state only ----------------

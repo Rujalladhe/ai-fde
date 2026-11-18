@@ -233,4 +233,7 @@ async def finish(sid: str, outcome: str) -> str:
     await get_db().reports.replace_one({"_id": sid}, {"_id": sid, "markdown": report, "created_at": time.time()}, upsert=True)
     await state.update(sid, {"mode": "done", "report": report})
     await state.add_event(sid, "report", "Report ready")
+    if sess.get("kind", "help") == "help":
+        from ..agents.reflect import run_reflection  # local import: avoid cycle
+        fire(run_reflection(sid))      # learn from this call (in the background)
     return report

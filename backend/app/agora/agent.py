@@ -1,9 +1,11 @@
 """Agora Conversational AI REST calls: start (join), stop (leave), speak."""
 import base64
+import secrets
 import logging
 
 import httpx
 
+from .. import i18n
 from ..config import get_settings
 from .token import AGENT_UID, CUSTOMER_UID, build_token
 
@@ -24,17 +26,18 @@ def _auth_header(channel: str) -> dict:
     return {"Authorization": f'agora token="{build_token(channel, AGENT_UID)}"'}
 
 
-def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: str) -> dict:
+def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: str, language: str = "en") -> dict:
     s = get_settings()
+    lang = i18n.lang(language)
     return {
-        "name": f"implementai-{session_id}",
+        "name": f"implementai-{session_id}-{secrets.token_hex(2)}",   # unique: a language switch re-joins
         "properties": {
             "channel": channel,
             "token": build_token(channel, AGENT_UID),
             "agent_rtc_uid": str(AGENT_UID),
             "remote_rtc_uids": [str(CUSTOMER_UID)],
             "idle_timeout": 120,
-            "asr": {"language": "en-US", "vendor": "ares", "params": {}},
+            "asr": {"language": lang["asr"], "vendor": "ares", "params": {}},
             "llm": {
                 "url": f"{s.public_base_url.rstrip('/')}/llm/{session_id}/chat/completions",
                 "api_key": llm_secret,
@@ -50,8 +53,7 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
                 "vendor": "murf",
                 "params": {
                     "api_key": s.murf_api_key,
-                    "voiceId": s.murf_voice_id,
-                    "locale": "en-US",
+                    **i18n.tts_params(language),
                     "model": "FALCON",
                     "sample_rate": 24000,
                 },
@@ -70,8 +72,8 @@ async def _post(path: str, channel: str, body: dict | None = None) -> dict:
     return r.json() if r.content else {}
 
 
-async def start_agent(session_id: str, channel: str, llm_secret: str, greeting: str) -> str:
-    data = await _post("/join", channel, build_join_body(session_id, channel, llm_secret, greeting))
+async def start_agent(session_id: str, channel: str, llm_secret: str, greeting: str, language: str = "en") -> str:
+    data = await _post("/join", channel, build_join_body(session_id, channel, llm_secret, greeting, language))
     log.info("agent started %s", data)
     return data["agent_id"]
 

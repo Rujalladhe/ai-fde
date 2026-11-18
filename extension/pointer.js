@@ -158,6 +158,48 @@
     targetEl = null; fallbackBox = null;
   }
 
+  // ---- Teach mode: record what the expert clicks and types, so the AI can learn the task ----
+  let recording = false;
+  const badgeEl = document.createElement("div");
+  badgeEl.className = "rec";
+  badgeEl.textContent = "● AI is learning: recording clicks";
+  root.appendChild(badgeEl);
+  const recStyle = document.createElement("style");
+  recStyle.textContent = `.rec { position: fixed; bottom: 12px; left: 12px; background: #dc2626; color: #fff; font: 600 12px/1 system-ui, sans-serif;
+    padding: 7px 10px; border-radius: 99px; display: none; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+    .rec.on { display: block; } .rec.flash { background: #16a34a; }`;
+  root.appendChild(recStyle);
+
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  function fieldLabel(el) {
+    if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) return clean(l.innerText); }
+    const wrap = el.closest("label"); if (wrap) return clean(wrap.innerText.replace(el.value || "", ""));
+    return clean(el.getAttribute("aria-label") || el.placeholder || el.name || "");
+  }
+  function send(action) {
+    if (!IS_TOP && !recording) return;
+    chrome.runtime.sendMessage({ type: "recorded", action: { ...action, url: location.href } }).catch(() => {});
+    badgeEl.classList.add("flash"); setTimeout(() => badgeEl.classList.remove("flash"), 400);
+  }
+  document.addEventListener("pointerdown", (e) => {
+    if (!recording || e.button !== 0) return;
+    const el = e.composedPath().find((n) => n instanceof Element && !n.closest?.("#implementai-pointer-host"));
+    if (!el) return;
+    const target = clickable(el);
+    if (target.matches("input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]),textarea,select")) return; // recorded on change
+    const label = clean(target.matches("input") ? (target.value || fieldLabel(target)) : (target.getAttribute("aria-label") || target.innerText || target.title));
+    if (label) send({ kind: "click", label: label.split(" · ")[0] });
+  }, true);
+  document.addEventListener("change", (e) => {
+    if (!recording) return;
+    const el = e.target;
+    if (!(el instanceof Element) || !el.matches("input,textarea,select")) return;
+    if (el.matches("[type=checkbox],[type=radio]")) return send({ kind: "click", label: fieldLabel(el) });
+    const secret = el.matches("[type=password]") || /password|secret|token|key/i.test(el.name || "");
+    const value = secret ? "(hidden)" : el.matches("select") ? clean(el.selectedOptions[0]?.text) : clean(el.value);
+    send({ kind: "input", label: fieldLabel(el), field: fieldLabel(el), value });
+  }, true);
+
   // The customer clicked the highlighted element: tell the AI (it thanks them and moves on), then remove the border.
   document.addEventListener("pointerdown", (e) => {
     if (targetEl && e.composedPath().includes(targetEl)) {
@@ -169,6 +211,7 @@
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg.type === "point") show(msg.target, msg.box);
     if (msg.type === "clear") { if (pending) { clearInterval(pending.timer); pending = null; } hide(); }
+    if (msg.type === "record") { recording = !!msg.on; badgeEl.classList.toggle("on", recording && IS_TOP); }
     reply({ ok: true });
   });
 })();
