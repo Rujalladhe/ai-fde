@@ -17,6 +17,7 @@ export default function Agent() {
   const [liveVideo, setLiveVideo] = useState(false);
   const [error, setError] = useState("");
   const [say, setSay] = useState("");
+  const [pointAt, setPointAt] = useState("");
 
   useEffect(() => () => { leaveCall(call.current); }, []);
 
@@ -73,6 +74,10 @@ export default function Agent() {
             <dt>Expert</dt><dd>{session.expert ? `${session.expert.name}: ${session.expert.answer || session.expert.status}` : "—"}</dd>
             <dt>AI tokens</dt><dd>{session.usage ? `${session.usage.calls} calls · ${session.usage.input_tokens + session.usage.cache_read_tokens + session.usage.cache_write_tokens} in (${session.usage.cache_read_tokens} cached) · ${session.usage.output_tokens} out` : "—"}</dd>
           </dl>
+          <form className="typed" onSubmit={async (e) => { e.preventDefault(); await api(`/api/sessions/${sid}/point`, { method: "POST", json: { target: pointAt } }).catch((er) => setError(er.message)); setPointAt(""); }}>
+            <input value={pointAt} onChange={(e) => setPointAt(e.target.value)} placeholder="Point at a button (its text)…" aria-label="Point the arrow at" />
+            <button type="submit">🎯 Point</button>
+          </form>
           <h3>Steps</h3>
           <Steps session={session} guide={guide} />
         </section>

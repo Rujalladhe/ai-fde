@@ -103,6 +103,7 @@ async def respond(sid: str, messages: list[dict]) -> AsyncIterator[str]:
         out.append(chunk)
         yield chunk
     await state.add_transcript(sid, "ai", "".join(out))
+    await state.repoint(sid)
 
 
 async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:

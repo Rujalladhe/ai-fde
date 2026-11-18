@@ -37,6 +37,10 @@ class AnswerIn(BaseModel):
     answer: str
 
 
+class PointIn(BaseModel):
+    target: str = ""
+
+
 async def _sess(sid: str) -> dict:
     s = await state.get_session(sid)
     if not s:
@@ -197,6 +201,19 @@ async def say(sid: str, body: SayIn):
     await _sess(sid)
     await voice.say(sid, body.text)
     return {"ok": True}
+
+
+@router.post("/api/sessions/{sid}/point")
+async def point(sid: str, body: PointIn):
+    """Show the arrow: on the given text, or on the current step's button. Used by 'Test arrow' and the specialist."""
+    sess = await _sess(sid)
+    target = body.target.strip()
+    if not target:
+        step = state.current_step(sess, await state.get_guide(sess))
+        target = (step or {}).get("target_text") or "Settings"
+    from ..llm.tools import point_at_core
+    res = await point_at_core(sid, target, why="manual")
+    return {"target": target, "circled": res.get("found", False)}
 
 
 @router.post("/api/sessions/{sid}/human-joined")

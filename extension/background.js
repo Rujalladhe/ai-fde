@@ -1,6 +1,11 @@
 // Holds one WebSocket to the ImplementAI session and relays "point here" messages to the tab the customer is using.
+// MV3 service workers sleep after ~30 s of quiet, so we ping the socket and use an alarm to wake back up.
 let ws = null;
 let current = null;
+let pingTimer = null;
+let lastPoint = null;            // re-sent when the customer switches to another tab
+
+const isOurPage = (url = "") => /\/(meet|agent|expert)\//.test(url);
 
 function badge(text, color) {
   chrome.action.setBadgeText({ text });
@@ -8,34 +13,74 @@ function badge(text, color) {
 }
 
 function connect(session) {
-  if (ws) { try { ws.close(); } catch {} }
+  if (ws) { try { ws.onclose = null; ws.close(); } catch {} }
+  clearInterval(pingTimer);
   current = session;
   if (!session) { badge(""); return; }
   const url = session.origin.replace(/^http/, "ws") + "/ws/sessions/" + session.sid;
   ws = new WebSocket(url);
-  ws.onopen = () => badge("ON", "#16a34a");
+  ws.onopen = () => {
+    badge("ON", "#16a34a");
+    pingTimer = setInterval(() => { try { ws.send("ping"); } catch {} }, 20000);   // keeps the worker awake
+  };
   ws.onclose = () => {
     badge("…", "#d97706");
+    clearInterval(pingTimer);
     if (current && current.sid === session.sid) setTimeout(() => connect(current), 2000);
   };
-  ws.onmessage = async (msg) => {
+  ws.onmessage = (msg) => {
     let data;
     try { data = JSON.parse(msg.data); } catch { return; }
-    if (data.event === "point") return send({ type: "point", ...data.data });
-    if (data.event === "state" && data.data && data.data.mode === "done") return send({ type: "clear" });
+    if (data.event === "point") {
+      lastPoint = { type: "point", ...data.data, at: Date.now() };
+      sendToActive(lastPoint);
+    } else if (data.event === "state" && data.data && data.data.mode === "done") {
+      lastPoint = null;
+      sendToActive({ type: "clear" });
+    }
   };
 }
 
-async function send(message) {
-  // The customer's product tab is the active tab of their window (the meeting tab sits in the background).
-  const tabs = await chrome.tabs.query({ active: true });
-  for (const t of tabs) {
-    if (!t.id || (t.url || "").includes("/meet/") || (t.url || "").includes("/agent/")) continue;
-    chrome.tabs.sendMessage(t.id, message).catch(() => {});
+async function deliver(tabId, message) {
+  try {
+    await chrome.tabs.sendMessage(tabId, message);
+  } catch {
+    // No pointer script in this tab yet (opened before install, or reloaded): inject it, then retry.
+    try {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ["pointer.js"] });
+      await chrome.tabs.sendMessage(tabId, message);
+    } catch { /* chrome:// pages etc. can't be scripted */ }
   }
 }
 
-chrome.storage.local.get("session").then(({ session }) => session && connect(session));
+async function sendToActive(message) {
+  const tabs = await chrome.tabs.query({ active: true });
+  for (const t of tabs) {
+    if (t.id && !isOurPage(t.url)) deliver(t.id, message);
+  }
+}
+
+// Customer switches to the product tab after the AI pointed: show the latest arrow there.
+chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+  if (!lastPoint || Date.now() - lastPoint.at > 90000) return;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (tab && !isOurPage(tab.url)) deliver(tabId, lastPoint);
+});
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.status !== "complete" || !lastPoint || Date.now() - lastPoint.at > 90000) return;
+  if (tab.active && !isOurPage(tab.url)) deliver(tabId, lastPoint);   // page navigated: re-point
+});
+
+function wake() {
+  chrome.storage.local.get("session").then(({ session }) => {
+    if (session && (!ws || ws.readyState > 1 || !current || current.sid !== session.sid)) connect(session);
+  });
+}
+chrome.alarms.create("keepalive", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener(wake);
+chrome.runtime.onStartup.addListener(wake);
+chrome.runtime.onInstalled.addListener(wake);
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.session) connect(changes.session.newValue);
 });
+wake();

@@ -21,6 +21,7 @@ export default function Meet() {
   const [humanIn, setHumanIn] = useState(false);
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
   const [typed, setTyped] = useState("");
   const [showReport, setShowReport] = useState(true);
   const floating = useFloatingWindow();
@@ -127,6 +128,7 @@ export default function Meet() {
                 ? <button className="primary" onClick={share}>🖥 Share screen</button>
                 : <button onClick={unshare}>Stop sharing</button>}
               <button onClick={toggleMute}>{muted ? "🔇 Unmute" : "🎙 Mute"}</button>
+              <button onClick={() => api(`/api/sessions/${sid}/point`, { method: "POST", json: {} }).then((r) => setInfo(`Arrow sent to "${r.target}". Switch to the product tab to see it.`)).catch((e) => setError(e.message))}>🎯 Test arrow</button>
               {floating.supported && !floating.win && (
                 <button onClick={floating.open}>📌 Keep steps on top</button>
               )}
@@ -144,6 +146,7 @@ export default function Meet() {
           </div>
         )}
         {error && <div className="error" role="alert">{error}</div>}
+        {info && <div className="hint" role="status">{info}</div>}
       </main>
 
       <aside className="side">

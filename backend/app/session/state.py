@@ -176,3 +176,19 @@ async def point_at_step(sid: str) -> None:
     if step and step.get("target_text"):
         from ..llm.tools import point_at_core  # local import: avoid cycle
         await point_at_core(sid, step["target_text"], why="step")
+
+
+_last_repoint: dict[str, float] = {}
+
+
+async def repoint(sid: str, every_s: float = 15) -> None:
+    """Re-show the arrow for the current step (after an AI reply). Throttled; no model call."""
+    if now() - _last_repoint.get(sid, 0) < every_s:
+        return
+    sess = await get_session(sid)
+    if not sess or sess["mode"] != "guiding":
+        return
+    step = current_step(sess, await get_guide(sess))
+    if step and step.get("target_text"):
+        _last_repoint[sid] = now()
+        await point(sid, step["target_text"], why="reminder")

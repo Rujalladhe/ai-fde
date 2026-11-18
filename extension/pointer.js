@@ -95,6 +95,7 @@
     clearTimeout(hideTimer);
     targetEl = find(target);
     fallbackBox = targetEl ? null : box;
+    console.info("[ImplementAI] point at", JSON.stringify(target), targetEl ? "found" : fallbackBox ? "using screen position" : "not on this page");
     if (!targetEl && !fallbackBox) return;
     if (targetEl) targetEl.scrollIntoView({ block: "center", behavior: "smooth", inline: "nearest" });
     // start from the previous position so the arrow (and its trail) travels to the new target
@@ -123,8 +124,9 @@
     if (targetEl && (targetEl === e.target || targetEl.contains(e.target))) setTimeout(hide, 300);
   }, true);
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg.type === "point") show(msg.target, msg.box);
     if (msg.type === "clear") hide();
+    reply({ ok: true });
   });
 })();
