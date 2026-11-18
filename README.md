@@ -91,13 +91,33 @@ username > RESTful API Keys) and `ESCALATION_PHONE` in `.env`, then run `backend
 It builds the trunk, imports the number into Agora, and writes the rest into `.env`. Restart the backend and click
 **📞 Test phone call** in the specialist view. Calls to India must come from a non-Indian number (Twilio's India rules).
 
+## Eyes, voice and root-cause search
+
+- **Fast eyes:** the browser checks the shared screen every 400 ms and uploads only real changes. Measured on real
+  InvoiceFlow pages: the server knows what's on screen 356 ms (median) / 467 ms (p90) after receiving a frame. The
+  Agent view shows the live figure. (Agora's server-side options were checked and are slower or Linux-only.)
+- **Privacy:** API keys, tokens, card numbers (Luhn), PAN/Aadhaar/IBAN and the value next to Password / Secret /
+  Token / API key are blurred in the image and replaced by `[hidden]` before the frame is stored or seen by
+  Claude, the specialist, reports or Jira (`vision/redact.py`).
+- **Proactive observer** (`session/observer.py`), at "natural" chattiness (≤1 remark per 6 s, never over anyone):
+  - spots errors ("I can see an error saying the sender domain isn't verified. Let's fix that first.")
+  - narrates page changes, catches the wrong page, asks to scroll when the button is below the fold
+  - skips steps already done, compares screen values with the real account
+  - offers a tour when a "New" badge appears, nudges a lost customer, and asks Claude to look closely when stuck
+- **Root-cause search before asking anyone** (`agents/investigate.py`): past solved cases, Jira tickets with comments,
+  Sentry errors and Grafana Loki logs for the account, all searched in parallel. A Claude analyst decides. If it's
+  found, the AI tells the customer and guides them; if not, Slack → phone after a minute → a human. After every
+  resolved call, a Case writer stores how it was solved.
+- **Feature tours follow the screen:** the tour step matches the page the customer is on, and each step says why it
+  matters. Teach mode's apprentice asks what each screen is for.
+
 ## What works without which key
 
 | Missing | What happens |
 |---|---|
 | `ANTHROPIC_API_KEY` | Scripted brain: it follows the guide steps using OCR and the state machine. No free-form answers. |
 | `PUBLIC_BASE_URL` | No voice agent (Agora can't reach the LLM). The typed chat box still works. |
-| Jira / Slack / Teams / Gmail / GitHub | The integration shows "not connected". Tickets are saved locally (`LOCAL-…`). Expert questions are answered at `/expert/<id>`. |
+| Jira / Sentry / Grafana / Slack / Teams / Gmail / GitHub | The integration shows "not connected". Tickets are saved locally (`LOCAL-…`). Expert questions are answered at `/expert/<id>`. |
 
 ## Tests
 

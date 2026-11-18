@@ -242,3 +242,16 @@ Next step (Rujal wants Claude to do it all):
    **📞 Test phone call**.
 Not yet verified live: the Agora Preview telephony session with our custom LLM URL (`vendor "openai"` + `url` +
 `byok`). If Agora rejects it, the error shows on the test call.
+
+## 15. Vision, conversation, investigation (2026-11-19, session 4)
+
+Built from Rujal's list (plan: ~/.claude/plans/ethereal-hatching-robin.md):
+- Privacy masking, 400 ms change capture, latency measurement, proactive observer, tours that follow the screen,
+  curious apprentice, root-cause investigator (cases, Jira, Sentry, Grafana Loki), Case writer. 49 tests pass.
+- Agora server-side frames checked in the docs: Cloud Recording screenshots ≥1 s interval, only to cloud storage;
+  the Server SDK is Linux-only with no latency figures. So the browser capture stays (Rujal agreed).
+- Measured: 50 real InvoiceFlow frames through the running server: median 356 ms, p90 467 ms, max 905 ms.
+- Live with real Claude: error phrasing from glued OCR text, page narration and the investigation (3.8 s, nothing
+  connected → short Slack question) all worked.
+- NOT checked: Jira/Sentry/Grafana with real keys (Rujal is creating the accounts); the observer on a live voice call.
+- The unfinished impact dashboard + Account Manager agent are in `git stash` ("WIP: impact dashboard ...").

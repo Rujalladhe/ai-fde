@@ -18,6 +18,7 @@ export function useSession(sid: string) {
     api<Session>(`/api/sessions/${sid}`).then(setSession).catch(() => {});
     api<AgentRun[]>(`/api/learning/runs?session_id=${sid}`).then((rs) => setRuns(Object.fromEntries(rs.map((r) => [r._id, r])))).catch(() => {});
     api<TeachAction[]>(`/api/teach/${sid}/actions`).then(setActions).catch(() => {});
+    api(`/api/sessions/${sid}/latency`).then(setLatency).catch(() => {});
     const connect = () => {
       const ws = new WebSocket(wsUrl(`/ws/sessions/${sid}`));
       wsRef.current = ws;
