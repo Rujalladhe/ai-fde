@@ -1,7 +1,11 @@
 # ImplementAI Pointer (Chrome extension)
 
-Draws an animated arrow on the real page at the button the AI is talking about. It works on **any website**.
-The SaaS product does not need to change anything.
+Draws a pulsing **border** on the real page around the button the AI is talking about. There is no arrow and
+no hover text. It works on **any website**, and the SaaS product does not need to change anything.
+
+- The border appears **only when the customer asks**: "where is it?", "can you pinpoint Settings?", "I can't find…".
+- When the customer clicks the bordered element, the AI says "Thanks for clicking! Let's move forward." and continues.
+- If the element isn't on the page yet (still loading, or a different screen), it keeps looking for 20 seconds.
 
 Install (developer mode):
 1. Open `chrome://extensions` and turn on **Developer mode**.
@@ -12,5 +16,5 @@ Install (developer mode):
 
 After updating the extension's files, click **reload ↻** in `chrome://extensions`, then reload the meeting tab.
 
-The arrow appears in the tab you are working in. It finds the element by its visible text, and it hides
-after you click the element or after 15 seconds.
+The border appears in the tab you are working in. It finds the element by its visible text, puts the border on the
+clickable element around that text, and hides after you click it or after 20 seconds.

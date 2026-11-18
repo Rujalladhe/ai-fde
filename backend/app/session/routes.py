@@ -1,3 +1,4 @@
+import json
 import logging
 
 from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket
@@ -10,8 +11,8 @@ from ..config import get_settings
 from ..db import get_db
 from ..llm import brain
 from ..vision import ocr
-from ..ws import hub
-from . import escalation, state, voice, watcher
+from ..ws import fire, hub
+from . import escalation, pinpoint, state, voice, watcher
 
 router = APIRouter(tags=["sessions"])
 log = logging.getLogger("sessions")
@@ -273,7 +274,14 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page"):
     await hub.send_to(websocket, "pointer", {"connected": hub.count(sid, "extension") > 0})
     try:
         while True:
-            await websocket.receive_text()   # pages/extension only send keep-alive pings
+            raw = await websocket.receive_text()   # pages: keep-alive pings; extension: pings + click events
+            if kind == "extension" and raw.startswith("{"):
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
+                if msg.get("type") == "clicked" and isinstance(msg.get("target"), str):
+                    fire(pinpoint.on_click(sid, msg["target"][:200]))
     except Exception:  # disconnect (any flavour)
         pass
     finally:

@@ -114,7 +114,7 @@ export default function Meet() {
         <div className="row">
           <span className={`badge ${pointerConnected ? "pointer-on" : "pointer-off"}`}
                 title={pointerConnected ? "The pointer extension is listening to this meeting" : "Pointer extension not connected to this meeting"}>
-            🎯 Arrow {pointerConnected ? "on" : "off"}
+            🎯 Highlighter {pointerConnected ? "on" : "off"}
           </span>
           <ModeBadge mode={session.mode} />
         </div>
@@ -142,8 +142,8 @@ export default function Meet() {
                 : <button onClick={unshare}>Stop sharing</button>}
               <button onClick={toggleMute}>{muted ? "🔇 Unmute" : "🎙 Mute"}</button>
               <button onClick={() => api(`/api/sessions/${sid}/point`, { method: "POST", json: {} }).then((r) => setInfo(r.pointer_connected
-                ? `Arrow sent to "${r.target}". Switch to the product tab to see it.`
-                : `Arrow sent to "${r.target}", but the pointer extension is not connected to this meeting. Reload the extension and this page.`)).catch((e) => setError(e.message))}>🎯 Test arrow</button>
+                ? `Highlight sent to "${r.target}". Switch to the product tab to see it.`
+                : `Highlight sent to "${r.target}", but the extension is not connected to this meeting. Reload the extension and this page.`)).catch((e) => setError(e.message))}>🎯 Test highlight</button>
               {floating.supported && !floating.win && (
                 <button onClick={floating.open}>📌 Keep steps on top</button>
               )}
@@ -152,10 +152,10 @@ export default function Meet() {
             </div>
             {!sharing && <div className="hint">Tip: click <b>Share screen</b> and pick the browser tab with the product.</div>}
             <div className="hint" role="status">{pointerConnected
-              ? "✅ Arrow pointer connected to this meeting: arrows will show you where to click."
+              ? "✅ Highlighter connected. Ask \"where is it?\" and the AI will put a border around it on your screen."
               : extensionVersion
-                ? "Arrow pointer found, connecting to this meeting…"
-                : <>Arrows on your screen need the ImplementAI Pointer extension. Without it, use <b>📌 Keep steps on top</b>.</>}</div>
+                ? "Highlighter found, connecting to this meeting…"
+                : <>Highlights on your screen need the ImplementAI Pointer extension. Without it, use <b>📌 Keep steps on top</b>.</>}</div>
             <form className="typed" onSubmit={sendTyped}>
               <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Or type a message to the AI…" aria-label="Message to the AI" />
               <button type="submit">Send</button>

@@ -66,7 +66,15 @@ async function sendToActive(message) {
   }
 }
 
-// Customer switches to the product tab after the AI pointed: show the latest arrow there.
+// The customer clicked the highlighted element: tell the server (the AI thanks them and moves forward).
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg && msg.type === "clicked" && ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ type: "clicked", target: msg.target }));
+    lastPoint = null;   // done with that highlight; don't re-show it on tab switch
+  }
+});
+
+// Customer switches to the product tab after the AI highlighted something: show it there.
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   if (!lastPoint || Date.now() - lastPoint.at > 90000) return;
   const tab = await chrome.tabs.get(tabId).catch(() => null);

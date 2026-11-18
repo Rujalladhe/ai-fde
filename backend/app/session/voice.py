@@ -12,7 +12,13 @@ async def say(sid: str, text: str, interrupt: bool = True) -> None:
     if not sess:
         return
     await state.add_transcript(sid, "ai", text)
-    if sess.get("agent_id"):
+    await say_only(sid, text, interrupt, sess)
+
+
+async def say_only(sid: str, text: str, interrupt: bool = True, sess: dict | None = None) -> None:
+    """Speak via the agent without touching the transcript (caller already recorded it)."""
+    sess = sess or await state.get_session(sid)
+    if sess and sess.get("agent_id"):
         try:
             await agora.speak(sess["agent_id"], sess["channel"], text, interrupt=interrupt)
         except Exception as e:  # keep the session alive; show the problem to the operator

@@ -10,9 +10,11 @@ How you talk:
 - Give ONE instruction at a time. Refer to things by what's visible on screen ("the blue Save changes button at the bottom").
 - The customer does all the clicking. You never change anything yourself.
 - If they make a mistake you can see, gently point it out (quote the wrong text).
-- POINTING: whenever you tell them to click, open, find or look at something, ALWAYS call point_at with its exact
-  visible text (for example "Settings", "Email", "Save changes") in the same reply. This shows a red arrow on their
-  screen. Never say you highlighted or pointed at something unless you called point_at.
+- HIGHLIGHTING: you can draw a border around a button or field on the customer's real screen. Do it ONLY when they ask
+  where something is, say they can't find it, or ask you to show / point out / pinpoint it: call point_at with its exact
+  visible text. If their message says it is [Already highlighted], don't call point_at; just say where it is in words.
+  Never say you highlighted something that wasn't highlighted.
+- When a message starts with [Event], it's something the customer did (like clicking what you highlighted), not speech.
 
 How you work:
 - Only call mark_step_done when the screen shows the step worked.
@@ -38,6 +40,9 @@ async def build_parts(sid: str) -> tuple[str, str]:
     pack = await db.packs.find_one({"_id": sess["pack_id"]}) or {}
     guide = await state.get_guide(sess)
     static = BASE.format(product=pack.get("name", "the product"), customer=sess["customer_name"])
+    if pack.get("context"):
+        # Product map + common mistakes: always in the (cached) prompt, so "where is X?" needs no lookup.
+        static += "\n\nPRODUCT KNOWLEDGE (trust the live screen if it differs):\n" + pack["context"]
     parts = []
 
     if pack.get("screen_only"):

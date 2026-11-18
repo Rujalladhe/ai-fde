@@ -46,13 +46,16 @@ Other stories:
 
 ## Pointing at the screen (no changes to the SaaS product)
 
-- **Arrow on the real page:** our Chrome extension in `extension/`. Load it unpacked from `chrome://extensions`.
-  It pairs itself when the customer opens the meeting link, finds the button by its visible text on any website,
-  and draws an animated trailing arrow with a pulsing ring.
+- **Border on the real page, on request:** our Chrome extension in `extension/`. Load it unpacked from `chrome://extensions`.
+  When the customer asks "where is it?", a border appears around that button on any website, about 0.3 s after they
+  stop speaking. Clicking it gets a spoken "Thanks for clicking! Let's move forward." and the next step.
 - **No-install fallback:** the **📌 Keep steps on top** button opens a floating always-on-top window
   (Chrome Document Picture-in-Picture) with the current step and the circled screenshot.
-- The AI points automatically at the start of each step, and again when the customer is stuck. Both run
-  locally, with no Claude tokens.
+- The "where is X?" request is understood locally before Claude runs, so the border appears instantly and costs no
+  tokens. The AI also remembers what "it" refers to.
+- **Agora knowledge pack:** a console map, SIP trunk setup and troubleshooting, and error codes, all taken from Agora's
+  docs. There are guided fixes for: inbound calls not arriving, no audio, outbound calls rejected (403), and an agent
+  that won't connect.
 
 ## What works without which key
 

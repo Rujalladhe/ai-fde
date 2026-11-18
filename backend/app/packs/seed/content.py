@@ -9,6 +9,11 @@ INVOICEFLOW = {
         "product_url": "/app",
         "screen_only": False,
         "default_account_id": "acme",
+        "context": "InvoiceFlow left menu, top to bottom: Dashboard, Customers, Invoices, Recurring (badge New); Settings is "
+                   "the last item at the bottom. Settings page title Workspace settings, tabs General and Email. Email tab: "
+                   "Sender email, Sender name, Save changes (shows Settings saved). Invoices: New invoice -> Customer, Amount, "
+                   "Create and send. Customers: Add customer -> Name, Email, Save customer. Recurring: New schedule -> "
+                   "Customer, Amount, Repeat every, Create schedule. Verified sender domain: acme-invoices.com.",
         "tests": ["send_test_invoice", "first_invoice_sent", "recurring_created"],
         "experts": [
             {"topic": "email delivery", "name": "Rujal", "channel": "slack", "handle": ""},
@@ -190,33 +195,104 @@ AGORA_CONSOLE = {
     "pack": {
         "_id": "agora-console",
         "name": "Agora Console",
-        "description": "Agora's developer console (console.agora.io).",
+        "description": "Agora Console, Agent Studio and SIP trunk setup for Conversational AI (console.agora.io).",
         "logo_url": "",
         "product_url": "https://console.agora.io",
         "screen_only": True,
         "tests": [],
-        "experts": [{"topic": "agora setup", "name": "Rujal", "channel": "slack", "handle": ""}],
+        "experts": [{"topic": "agora setup sip trunk", "name": "Rujal", "channel": "slack", "handle": ""}],
         "human": {"name": "Rujal", "email": "", "slack_id": ""},
         "jira_assignee_email": "",
         "github_repo": "",
         "docs": [],
+        # Always in the (cached) system prompt: where things are + what usually goes wrong.
+        # Source: Agora docs read 2026-11-18 (introduction/console-setup, introduction/projects, ai/studio,
+        # ai/studio/deploy/sip-trunk, import, inbound, ai/studio/build/test-agent, conversational-ai status codes).
+        "context": """WHERE THINGS ARE IN AGORA CONSOLE
+- Sign-in page: "Enter email", "Enter password", "Sign in" button, "Google", "GitHub", "Sign up", "Forgot password?".
+- Sidebar (project pages): "Home", "RTC Services", "Webhooks", "Agora Analytics". Sidebar (account pages): "Usage", "Projects", "Billing".
+  Switch project with the "Project" dropdown at the top of the page.
+- Username at the bottom of the sidebar opens: "Profile", "Subscriptions", "Extensions", "RESTful API Keys", "Settings",
+  "Get Support", "Theme", "Back to classic console", "Sign out". The bell icon is notifications.
+- Home: project card with "Manage credentials" -> "Project credentials" panel: "App ID" (copy icon), "Primary certificate"
+  (copy), "Secondary certificate" ("Enable Secondary"), "Project ID" (this is NOT the App ID), "Generate Temp Token", .env download.
+- Projects page: search, "Create project", and an "Actions" menu per project that opens "Credentials".
+- RTC Services: an on/off toggle per product. Under "Intelligence": "Conversational AI Engine", "Real-Time Speech-to-Text".
+- RESTful API Keys: "Create API Key" gives "Customer ID" and "Customer Secret" (secret downloadable only once; max 10 keys).
+- Webhooks: "New Webhook" -> "Product", "Signing secret", "Region", "Receiving URL", "Subscribe to events", "IP whitelist", "Run health check", "Save".
+- Settings tabs: "Account", "Teams and Members" ("Invite Member", "Create Role"), "SSO Management", "Notification Preferences".
+- Agent Studio (Conversational AI workspace) areas: "Concierge", "Build", "Deploy", "Insights". Agents: select agent -> "Action" menu
+  -> "Edit Agent"; editor tabs "Prompt", "Models", "Advanced", "Actions"; right panel "Test" tab with "Start Call"
+  ("Ready to Connect" -> "Connecting" -> "Connected") and "Hang Up". Insights: "Agent analytics", "Call History".
+- Phone Numbers -> "Add Phone Number": "Phone Number" (E.164, like +1234567890), "Vendor" = "SIP Trunk", "Display Name",
+  "SIP Trunk Address", "Transport Protocol", "SIP Trunk Username", "SIP Trunk Password". After import, an Origination URI is shown.
+  Inbound: "Associated Agent" column -> "Associate Agent" -> "Inbound Settings" -> "Assign to Agent" -> "Save changes".
+- Twilio (Elastic SIP Trunk): "Elastic SIP Trunking" -> "Manage" -> "Trunks" -> "Create a new SIP Trunk". "General Settings" ->
+  "Secure Trunking" (on = TLS, off = TCP or UDP). Outbound: "Termination" -> "Termination SIP URI"; "Authentication" ->
+  "IP Access Control Lists" (all Agora SIP IPs) and optional "Credential Lists". Inbound: "Origination" -> "Add new Origination URI"
+  (Priority 10, Weight 10). Number: "Phone Numbers" -> "Manage" -> "Active Numbers" -> configure with "SIP Trunk" -> save.
+COMMON MISTAKES TO LOOK FOR ON THE SCREEN (say exactly what's wrong and where)
+- Transport Protocol doesn't match Twilio Secure Trunking (TLS vs TCP/UDP): calls connect but there's no audio. TLS URIs use port 5061, TCP/UDP use 5060.
+- Origination URI missing in Twilio, or different from the one Agora showed after import: inbound calls never reach the agent.
+- IP Access Control List missing some Agora SIP IPs: outbound calls are rejected. "403 Forbidden" in trunk logs = Credential List or IP ACL wrong.
+- Phone number not in E.164 format (needs + and country code).
+- Number imported but no agent associated, or the agent not published.
+- Copying the "Project ID" instead of the "App ID".
+- "Conversational AI Engine" toggle off, or error "ServiceNotEnabled": the agent can't start.
+- Calls drop after about 30 seconds: SIP session timer; check the trunk's timeout settings.
+For full details (IP lists, error codes) use search_docs.""",
     },
-    # Labels below come from Agora's docs (docs.agora.io/en/introduction/console-setup, /projects, /account),
-    # read 2026-11-18. Where the docs word a button two ways, target_text lists both: "A|B".
     "docs": [
         ("Agora Console: projects, App ID and certificate", """
-Sign in at console.agora.io. The sign-in page has an email box (Enter email), a password box (Enter password), a Sign in button, and Google or GitHub sign-in. New users click Sign up.
+Sign in at console.agora.io (the sign-in page is on sso2.agora.io): Enter email, Enter password, Sign in; or Google / GitHub. New users click Sign up.
 
-Projects: open Projects from the sidebar (some console versions show a Projects dropdown at the top of the page). To create a project click Create project (the docs also call it Create New), enter a Project Name and use case, choose App ID + Token (Recommended) if asked, then click Create Project (or Submit).
+Home shows the selected project's card. Click Manage credentials to open the Project credentials panel: App ID (copy icon), Primary certificate (copy icon), Secondary certificate (Enable Secondary, Disable Secondary, Delete Secondary, Make Primary), Project ID (not the App ID), Status (Disable project), Generate Temp Token, and a .env file download. Switch projects with the Project dropdown at the top.
 
-App ID: on the project, click Manage credentials. The Project credentials panel shows the App ID with a copy icon. The Projects list also has an Actions menu that opens the project's Credentials.
-
-App Certificate: in the same credentials panel, the Primary certificate has a copy icon. Keep it secret; it is used to create tokens. The panel also has Enable Secondary and Generate Temp Token, which are not needed for setup.
+Projects (sidebar): search, Create project (some docs say Create New), and an Actions menu per project that opens Credentials. When creating: Project Name, use case, App ID + Token (Recommended), then Create Project (or Submit). New projects have Conversational AI with Signaling (RTM) enabled by default.
 """),
-        ("Agora Console: Conversational AI and REST API keys", """
-New projects have Conversational AI with Signaling (RTM) enabled by default. To check or enable it: click RTC Services in the sidebar, find Conversational AI Engine under Intelligence, and switch its toggle on.
+        ("Agora Console: RTC Services, Conversational AI Engine, REST keys, webhooks", """
+RTC Services (sidebar) lists products with an on/off toggle and a settings icon each, grouped as Intelligence (Conversational AI Engine, Real-Time Speech-to-Text), Media, Messaging and Signaling, Collaboration, Infrastructure. If Conversational AI Engine is off, agents can't start (API reason ServiceNotEnabled).
 
-RESTful API keys (Customer ID and Customer Secret) are optional when you use token authentication. To create them: click your username at the bottom of the sidebar, choose RESTful API Keys, then Create API Key. The Customer Secret can be downloaded only once, so save it right away.
+RESTful API Keys: click your username at the bottom of the sidebar, then RESTful API Keys, then Create API Key. Each key has a Customer ID and a Customer Secret; the secret can be downloaded only once. Maximum 10 keys. Not needed if you use token authentication.
+
+Webhooks (sidebar): New Webhook, then Product, Signing secret, Region, Receiving URL, Subscribe to events, IP whitelist, Run health check, Save.
+
+Usage: Total Usage (RTC minutes, agent minutes, Signaling messages) and Detailed Usage (View Breakdown). Billing: Account Balance, Reserved Balance, Your Invoices, Transactions, Payment Methods, Billing Information.
+"""),
+        ("Agent Studio: build, test, deploy", """
+Agent Studio is the visual workspace in Agora Console for conversational AI voice agents. Areas: Concierge, Build, Deploy, Insights.
+Build: Integrations (credentials, knowledge bases, MCP servers, Custom Tools, connectors). Edit an agent from Agents: select the agent, open the Action menu, choose Edit Agent. Editor tabs: Prompt, Models, Advanced, Actions. Models should use an Agora Managed Key or your own valid credentials.
+Test: the Test tab in the right panel. Click Start Call; status goes Ready to Connect, Connecting, Connected. Hang Up ends the call. Publishing is a separate step.
+Deploy: SIP trunk, import a phone number, inbound routing, publish, campaigns (outbound). Insights: Agent analytics, Call History.
+"""),
+        ("Agent test troubleshooting (Agora docs)", """
+If you cannot connect to the agent: make sure the selected Agora project has Conversational AI enabled; check your internet connection; refresh the page and try again; if it persists, verify that all provider API keys are valid.
+If the agent doesn't respond after you speak: check the microphone is enabled and the browser has permission; check the selected models use an Agora Managed Key or valid credentials; make sure your API keys are active and have quota.
+If the agent misunderstands speech: reduce background noise; check the ASR language matches your language; adjust ASR settings or try another ASR provider.
+If responses are irrelevant: refine the system prompt in the LLM configuration; check the LLM model; check the greeting message sets context.
+If the voice sounds distorted: check the audio output device; try another TTS voice; adjust TTS parameters such as sample rate; try another TTS provider.
+Debugging: the agent error event (110 agent error) has errors[].module (for example llm, tts, sip), errors[].code (vendor code) and errors[].message. Event 102 agent left gives the reason (for example idle timeout or connection failure).
+"""),
+        ("Conversational AI API status codes (Agora docs)", """
+200 OK. 400 invalid request parameters: check the detail field. 401 authentication failed: a token must start with 007 and be generated with your App ID and App Certificate; for Basic auth check the Authorization header (Customer ID and Customer Secret). 403 unauthorized: resolve account or billing issues, or ask support to activate the service. 404 agent not found or already exited. 409 agent conflict: an agent with the same name exists; use a different name. 422 access limit exceeded: ask support to raise your quota. 429 rate limit: retry with backoff. 500/502 server or gateway error: contact support if it persists. 503 agent startup failure and 504 timeout: retry with backoff.
+Reasons: ServiceNotEnabled (service not enabled for this project: turn on Conversational AI Engine in RTC Services), AccountSuspended, InvalidPermission (service not activated), InvalidRequestBody (not valid JSON), MissingRequiredField, InvalidFieldValue, ResourceQuotaLimitExceeded / ConcurrencyLimitExceeded (too many concurrent agents), ServiceUnavailable, ResourceAllocationFailed, TaskConflict (same agent name already running), TaskNotFound (agent didn't start, was aborted, or is gone).
+"""),
+        ("SIP trunk setup: Twilio Elastic SIP Trunk + Agora (Agora docs)", """
+Prerequisites: an active SIP trunk account, a phone number that supports SIP Trunking, a deployed/published agent, and Conversational AI enabled.
+Twilio: 1) Phone Numbers > Manage > Active Numbers: check the number is active and supports SIP Trunking (or Buy a number). 2) Elastic SIP Trunking > Manage > Trunks > Create a new SIP Trunk. 3) Configure the number to use the trunk (Voice Configuration > Configure with > SIP Trunk, choose the trunk, Save configuration). 4) SIP Trunk > General Settings > Secure Trunking: enabled means TLS, disabled means TCP or UDP. 5) Outbound: Termination > Termination SIP URI (for example yourcompany.pstn.twilio.com). 6) Outbound: Elastic SIP Trunking > Manage > IP Access Control Lists > Create new Access Control List, add all Agora IPs, then Termination > Authentication > IP Access Control Lists, select it, Save. Optional Credential Lists (username and password). 7) Inbound: Origination > Add new Origination URI, Priority 10, Weight 10, Add.
+Agora: Phone Numbers > Add Phone Number: Phone Number in E.164 (+1234567890), Vendor SIP Trunk, Display Name, SIP Trunk Address (your Termination SIP URI), Transport Protocol (TLS if Secure Trunking is on, else TCP or UDP), SIP Trunk Username and Password (leave blank if you use no credential list), then Add Phone Number. For inbound, copy the Origination URI shown after import into Twilio, then Associated Agent > Associate Agent > Inbound Settings > Assign to Agent, set Hang-up Configuration (Max Call Duration, Silence Timeout), Save changes.
+"""),
+        ("SIP trunk: Origination URIs and Agora IPs by region (Agora docs)", """
+Origination URIs (inbound, Agora to your trunk). US (+1): TLS sip:sbc-us-west-1.viblinx.com:5061, TCP/UDP sip:sbc-us-west-1.viblinx.com:5060. Americas, Europe, Oceania, Brazil (+52 +54 +55 +56 +51 +44 +33 +49 +39 +34 +61 +64): TLS sip:sbc-sa-east-1.viblinx.com:5061, TCP/UDP sip:sbc-sa-east-1.viblinx.com:5060. APAC, India, Africa (+82 +65 +81 +91 +886 +27 +20 +254): TLS sip:sbc-ap-south.viblinx.com:5061, TCP/UDP sip:sbc-ap-south.viblinx.com:5060.
+Agora outgoing IPs for the IP Access Control List (outbound). +1: 49.51.250.59, 49.51.250.76. +52 +54 +55 +56 +51 +44 +33 +49 +39 +34 +61 +64: 43.157.157.7, 43.157.180.46, 43.157.154.150, 43.157.147.39, 43.157.160.149, 43.157.170.160, 43.157.176.50, 43.157.182.24, 43.157.150.207, 43.157.146.198, 43.157.186.243, 43.157.149.172. +82 +65 +81 +91 +886 +27 +20 +254: 3.111.249.176, 15.207.132.164, 13.205.109.117, 13.127.230.35, 13.200.127.200, 13.205.242.117, 13.232.246.98, 13.235.159.216, 43.204.61.200, 52.66.173.52, 65.1.195.82, 65.1.38.21.
+"""),
+        ("SIP trunk troubleshooting (Agora docs)", """
+Inbound calls don't reach the agent: the Origination URI is missing or wrong; make the trunk's Origination URI match the one Agora shows after import.
+Outbound calls rejected by the SIP trunk: the IP Access Control List is missing or incomplete; add all Agora SIP IPs to the trunk's ACL.
+Calls connect but no audio: TLS vs TCP/UDP mismatch; make Secure Trunking and Transport Protocol match.
+One-way audio: firewall or NAT; whitelist the Agora IPs on both sides.
+403 Forbidden in the trunk logs: authentication failed; check the Credential List or IP ACL.
+Call drops after about 30 seconds: SIP session timer; check the trunk timeout settings.
 """),
     ],
     "guides": [
@@ -225,31 +301,135 @@ RESTful API keys (Customer ID and Customer Secret) are optional when you use tok
             "pack_id": "agora-console",
             "type": "setup",
             "title": "Get your App ID and turn on Conversational AI",
-            "keywords": "agora app id certificate project conversational ai enable setup console",
+            "keywords": "agora app id certificate project conversational ai enable setup console credentials",
             "steps": [
-                {"title": "Sign in", "instruction": "Open console dot agora dot io and sign in with your email, or with Google or GitHub.",
-                 "simpler_hint": "Type your email in the Enter email box, your password below it, then click the Sign in button.",
-                 "where": "the middle of the sign-in page", "target_text": "Enter email|Sign in", "success_text": "Projects", "mistakes": []},
-                {"title": "Open Projects", "instruction": "Click Projects in the sidebar.",
-                 "simpler_hint": "Look at the menu on the left for the word Projects. Some versions show a Projects menu at the top instead.",
-                 "where": "left sidebar, or the top of the page", "target_text": "Projects", "success_text": "", "mistakes": []},
-                {"title": "Create a project (if you don't have one)", "instruction": "Click Create project. Type a project name, pick App ID plus Token if asked, then click Create Project.",
-                 "simpler_hint": "If you already have a project, just tell me and we'll skip this. Otherwise look for a button that says Create project or Create New.",
-                 "where": "top of the Projects page", "target_text": "Create project|Create New", "success_text": "", "mistakes": []},
-                {"title": "Copy the App ID", "instruction": "On your project, click Manage credentials, then click the copy icon next to App ID.",
-                 "simpler_hint": "Find your project, then the words Manage credentials. A panel opens: the App ID has a small copy icon beside it.",
-                 "where": "on the project card or row", "target_text": "Manage credentials|App ID", "success_text": "", "mistakes": []},
-                {"title": "Copy the Primary certificate", "instruction": "In the same panel, click the copy icon next to Primary certificate. Keep it secret.",
-                 "simpler_hint": "It's right under the App ID in the credentials panel, labelled Primary certificate.",
-                 "where": "credentials panel, under the App ID", "target_text": "Primary certificate", "success_text": "", "mistakes": []},
-                {"title": "Check Conversational AI is on", "instruction": "New projects have it on already. To check, click RTC Services in the sidebar, find Conversational AI Engine, and make sure its toggle is on.",
-                 "simpler_hint": "In the left menu click RTC Services. Under Intelligence you'll see Conversational AI Engine with an on-off switch.",
-                 "where": "RTC Services page, Intelligence section", "target_text": "RTC Services|Conversational AI Engine", "success_text": "", "mistakes": []},
+                {"title": "Sign in", "instruction": "Sign in with your email and password, or with Google or GitHub.",
+                 "simpler_hint": "Type your email in the Enter email box, your password below it, then click Sign in.",
+                 "where": "middle of the sign-in page", "target_text": "Enter email|Sign in", "success_text": "Manage credentials", "mistakes": []},
+                {"title": "Open your project's credentials", "instruction": "On Home, click Manage credentials on your project card.",
+                 "simpler_hint": "Make sure the right project is picked in the Project dropdown at the top, then click Manage credentials on the card.",
+                 "where": "project card on Home", "target_text": "Manage credentials", "success_text": "Primary certificate", "mistakes": []},
+                {"title": "Copy the App ID", "instruction": "Click the copy icon next to App ID. Careful: Project ID is a different number.",
+                 "simpler_hint": "In the Project credentials panel, find the line that says App ID, not Project ID, and click the small copy icon beside it.",
+                 "where": "Project credentials panel", "target_text": "App ID", "success_text": "", "mistakes": []},
+                {"title": "Copy the Primary certificate", "instruction": "Click the copy icon next to Primary certificate, and keep it secret.",
+                 "simpler_hint": "It's in the same panel, labelled Primary certificate.",
+                 "where": "Project credentials panel", "target_text": "Primary certificate", "success_text": "", "mistakes": []},
+                {"title": "Check Conversational AI is on", "instruction": "Click RTC Services in the sidebar and make sure Conversational AI Engine is switched on.",
+                 "simpler_hint": "In the left menu click RTC Services. Under Intelligence, Conversational AI Engine has an on-off switch.",
+                 "where": "RTC Services, Intelligence section", "target_text": "RTC Services|Conversational AI Engine", "success_text": "", "mistakes": []},
             ],
-            "done_message": "You have your App ID and certificate, and Conversational AI is on. You're ready to build.",
-        }
+            "done_message": "You have your App ID and certificate, and Conversational AI is on.",
+        },
+        {
+            "_id": "agora-sip-setup",
+            "pack_id": "agora-console",
+            "type": "setup",
+            "title": "Set up a SIP trunk (Twilio) for your Agora agent",
+            "keywords": "sip trunk twilio phone number elastic import inbound outbound setup telephony call",
+            "steps": [
+                {"title": "Create the trunk in Twilio", "instruction": "In the Twilio Console open Elastic SIP Trunking, then Trunks, and click Create a new SIP Trunk.",
+                 "simpler_hint": "In Twilio's left menu: Elastic SIP Trunking, then Manage, then Trunks.", "where": "Twilio left menu",
+                 "target_text": "Create a new SIP Trunk|Trunks|Elastic SIP Trunking", "success_text": "", "mistakes": []},
+                {"title": "Choose secure trunking", "instruction": "In the trunk's General Settings, note Secure Trunking: on means TLS, off means TCP or UDP. We'll need this later.",
+                 "simpler_hint": "Open General Settings on your trunk and look at the Secure Trunking switch.", "where": "trunk General Settings",
+                 "target_text": "Secure Trunking", "success_text": "", "mistakes": []},
+                {"title": "Point your number at the trunk", "instruction": "Open Phone Numbers, Active Numbers, pick your number, configure it with SIP Trunk and your trunk, then save.",
+                 "simpler_hint": "Phone Numbers, Manage, Active Numbers. Click your number, set Configure with to SIP Trunk.", "where": "Twilio Phone Numbers",
+                 "target_text": "Active Numbers|Configure with", "success_text": "", "mistakes": []},
+                {"title": "Import the number into Agora", "instruction": "In Agora, open Phone Numbers and click Add Phone Number. Use + and the country code, Vendor SIP Trunk, and a Transport Protocol that matches Secure Trunking.",
+                 "simpler_hint": "TLS if Secure Trunking is on, TCP or UDP if it's off. The SIP Trunk Address is your Termination SIP URI.", "where": "Agora Phone Numbers",
+                 "target_text": "Add Phone Number|Phone Numbers", "success_text": "", "mistakes": []},
+                {"title": "Inbound: add the Origination URI in Twilio", "instruction": "Copy the Origination URI Agora shows, then in Twilio open Origination and click Add new Origination URI. Priority 10, Weight 10.",
+                 "simpler_hint": "It must be exactly the URI Agora showed, including the port: 5061 for TLS, 5060 for TCP or UDP.", "where": "trunk Origination page",
+                 "target_text": "Add new Origination URI|Origination", "success_text": "", "mistakes": []},
+                {"title": "Outbound: allow Agora's IPs", "instruction": "In Twilio, set the Termination SIP URI, then under Authentication add an IP Access Control List with all of Agora's SIP IPs for your region.",
+                 "simpler_hint": "Missing even one IP can make outbound calls fail. I can read the list for your region.", "where": "trunk Termination page",
+                 "target_text": "IP Access Control Lists|Termination", "success_text": "", "mistakes": []},
+                {"title": "Connect the number to your agent", "instruction": "Back in Agora Phone Numbers, click Associate Agent on your number, choose the agent in Inbound Settings, and Save changes.",
+                 "simpler_hint": "Look in the Associated Agent column for Associate Agent.", "where": "Agora Phone Numbers list",
+                 "target_text": "Associate Agent|Assign to Agent", "success_text": "", "mistakes": []},
+            ],
+            "done_message": "Your SIP trunk is connected. Try calling the number to test it.",
+        },
+        {
+            "_id": "agora-sip-fix-inbound",
+            "pack_id": "agora-console",
+            "type": "fix",
+            "title": "Inbound calls don't reach my agent",
+            "keywords": "inbound call not reaching agent ring nothing sip trunk origination not working phone",
+            "steps": [
+                {"title": "Check the number is connected to the agent", "instruction": "Open Phone Numbers in Agora and check your number has an agent in the Associated Agent column, and that the agent is published.",
+                 "simpler_hint": "If it says Associate Agent, no agent is connected yet: click it and pick your agent.", "where": "Agora Phone Numbers list",
+                 "target_text": "Associated Agent|Associate Agent|Phone Numbers", "success_text": "", "mistakes": []},
+                {"title": "Compare the Origination URI", "instruction": "In Twilio, open your trunk's Origination page and compare the URI with the one Agora showed. It must match exactly, including the port.",
+                 "simpler_hint": "Port 5061 is for TLS, 5060 for TCP or UDP. A wrong region or port means calls never arrive.", "where": "trunk Origination page",
+                 "target_text": "Origination", "success_text": "", "mistakes": []},
+                {"title": "Check the number uses the trunk", "instruction": "In Twilio Active Numbers, open your number and check it's configured with SIP Trunk and the right trunk.",
+                 "simpler_hint": "Configure with should say SIP Trunk.", "where": "Twilio Active Numbers",
+                 "target_text": "Configure with|Active Numbers", "success_text": "", "mistakes": []},
+            ],
+            "done_message": "That should fix it. Try calling your number again.",
+        },
+        {
+            "_id": "agora-sip-fix-audio",
+            "pack_id": "agora-console",
+            "type": "fix",
+            "title": "Calls connect but there's no audio (or one-way audio)",
+            "keywords": "no audio silent one way audio call connects but cannot hear sip tls tcp udp transport",
+            "steps": [
+                {"title": "Check Secure Trunking in Twilio", "instruction": "In Twilio, open the trunk's General Settings and tell me if Secure Trunking is on or off.",
+                 "simpler_hint": "On means TLS, off means TCP or UDP.", "where": "trunk General Settings",
+                 "target_text": "Secure Trunking", "success_text": "", "mistakes": []},
+                {"title": "Match the Transport Protocol in Agora", "instruction": "In Agora Phone Numbers, edit your number and make Transport Protocol match: TLS if Secure Trunking is on, TCP or UDP if it's off.",
+                 "simpler_hint": "Open the Action menu on your number, choose Edit, change Transport Protocol, then Save.", "where": "Agora Phone Numbers",
+                 "target_text": "Transport Protocol|Edit", "success_text": "", "mistakes": []},
+                {"title": "One-way audio: check the firewall", "instruction": "If you hear only one side, allow Agora's SIP IPs through your firewall or NAT on both sides.",
+                 "simpler_hint": "I can read you the IP list for your region.", "where": "", "target_text": "", "success_text": "", "mistakes": []},
+            ],
+            "done_message": "Audio should work now. Make a test call.",
+        },
+        {
+            "_id": "agora-sip-fix-outbound",
+            "pack_id": "agora-console",
+            "type": "fix",
+            "title": "Outbound calls are rejected (403 Forbidden)",
+            "keywords": "outbound call rejected failed 403 forbidden campaign sip termination acl credential",
+            "steps": [
+                {"title": "Check the IP Access Control List", "instruction": "In Twilio, open the trunk's Termination page, then Authentication, and check an IP Access Control List with all of Agora's SIP IPs is selected.",
+                 "simpler_hint": "If no list is selected, or IPs are missing, outbound calls are rejected.", "where": "trunk Termination page",
+                 "target_text": "IP Access Control Lists|Termination", "success_text": "", "mistakes": []},
+                {"title": "Check credentials", "instruction": "If you use a Credential List, make sure the same username and password are in Agora's SIP Trunk Username and Password.",
+                 "simpler_hint": "A 403 Forbidden in the trunk logs usually means these don't match.", "where": "trunk Authentication",
+                 "target_text": "Credential Lists", "success_text": "", "mistakes": []},
+                {"title": "Check the Termination SIP URI", "instruction": "Make sure Agora's SIP Trunk Address is your trunk's Termination SIP URI.",
+                 "simpler_hint": "It looks like yourcompany.pstn.twilio.com.", "where": "trunk Termination page",
+                 "target_text": "Termination SIP URI", "success_text": "", "mistakes": []},
+            ],
+            "done_message": "Outbound calls should go through now. Try one.",
+        },
+        {
+            "_id": "agora-agent-fix-connect",
+            "pack_id": "agora-console",
+            "type": "fix",
+            "title": "My agent won't connect or doesn't respond",
+            "keywords": "agent not connecting won't connect start call test no response not responding error servicenotenabled",
+            "steps": [
+                {"title": "Check Conversational AI is on", "instruction": "Click RTC Services and check Conversational AI Engine is switched on for this project.",
+                 "simpler_hint": "Make sure the right project is picked in the Project dropdown first.", "where": "RTC Services, Intelligence",
+                 "target_text": "Conversational AI Engine|RTC Services", "success_text": "", "mistakes": []},
+                {"title": "Check the model keys", "instruction": "Edit your agent and open the Models tab. Each model should use an Agora Managed Key or a valid key of your own.",
+                 "simpler_hint": "Agents, then the Action menu, then Edit Agent, then the Models tab.", "where": "agent editor",
+                 "target_text": "Models|Edit Agent", "success_text": "", "mistakes": []},
+                {"title": "Test again", "instruction": "Open the Test tab and click Start Call. It should go from Ready to Connect, to Connecting, to Connected.",
+                 "simpler_hint": "Allow the microphone if the browser asks.", "where": "right panel of the agent editor",
+                 "target_text": "Start Call|Test", "success_text": "Connected", "mistakes": []},
+            ],
+            "done_message": "Your agent is connecting now.",
+        },
     ],
 }
+
 
 MURF = {
     "pack": {

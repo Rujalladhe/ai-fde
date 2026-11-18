@@ -36,8 +36,8 @@ SCHEMAS = [
         {"evidence": {"type": "string", "description": "What on the screen shows it worked"}}, ["evidence"]),
     _fn("retry_step", "The customer didn't follow the current instruction or got stuck. Returns how to explain it "
         "next (each retry is easier).", {"reason": {"type": "string"}}, ["reason"]),
-    _fn("point_at", "Point at a button or field: an animated arrow appears on it in the product, and it is circled "
-        "on the screenshot in the side panel.",
+    _fn("point_at", "Draw a border around a button or field on the customer's real screen (and circle it in the side "
+        "panel). ONLY when the customer asks where something is, can't find it, or asks you to show/pinpoint it.",
         {"target_text": {"type": "string", "description": "The visible text of the button or field"}}, ["target_text"]),
     _fn("report_unclear", "You can't understand the screen or can't find the answer.",
         {"what": {"type": "string"}}, ["what"]),
@@ -82,7 +82,8 @@ async def run_test_core(sid: str, test_id: str) -> dict:
     return res
 
 
-async def point_at_core(sid: str, target_text: str, why: str = "stuck") -> dict:
+async def point_at_core(sid: str, target_text: str, why: str = "stuck", live: bool = True) -> dict:
+    """Circle the target on the side-panel screenshot; with live=True also draw the border on the real screen."""
     frame = await ocr.latest_frame(sid)
     item = None
     if frame:
@@ -94,8 +95,9 @@ async def point_at_core(sid: str, target_text: str, why: str = "stuck") -> dict:
     if item and frame:
         x, y, w, h = item["box"]
         box = [x / frame["w"], y / frame["h"], w / frame["w"], h / frame["h"]]
-    # The arrow in the product page (ai-pointer.js) finds the element by text itself; box is a fallback.
-    await state.point(sid, target_text, box, why=why)
+    # The border in the product page (extension) finds the element by its text; box is a fallback.
+    if live:
+        await state.point(sid, target_text, box, why=why)
     if not frame:
         return {"found": False, "note": "No screen frame yet. An arrow was sent to the product page if it supports it."}
     if not item:
@@ -184,13 +186,15 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
         if n == 1:
             return {"level": 2, "say_simpler": step.get("simpler_hint") or step["instruction"], "where": step.get("where", "")}
         if n == 2:
-            circ = await point_at_core(sid, step.get("target_text") or step["title"])
+            circ = await point_at_core(sid, step.get("target_text") or step["title"], live=False)
             return {"level": 3, "say_simpler": step.get("simpler_hint") or step["instruction"], "circled": circ,
-                    "note": "Tell them to look at the circled spot in the side panel."}
+                    "note": "It's circled on the screenshot in their side panel. Offer to highlight it on their screen "
+                            "if they want (only do it if they ask)."}
         return {"level": 4, "note": "Three tries done. Offer to bring in a person. If they agree, call call_human."}
 
     if name == "point_at":
-        return await point_at_core(sid, args.get("target_text", ""))
+        await state.update(sid, {"focus_target": args.get("target_text", "")}, publish=False)
+        return await point_at_core(sid, args.get("target_text", ""), why="asked", live=True)
 
     if name == "report_unclear":
         n = sess.get("unclear_count", 0) + 1

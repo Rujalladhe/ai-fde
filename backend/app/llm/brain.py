@@ -15,7 +15,7 @@ from PIL import Image
 
 from ..config import get_settings
 from ..db import get_db
-from ..session import state
+from ..session import pinpoint, state
 from ..vision import ocr
 from . import prompt, tools
 
@@ -92,18 +92,51 @@ async def _with_screen(sid: str, msgs: list[dict], screen_shared: bool) -> list[
     return msgs[:-1] + [{"role": "user", "content": content}]
 
 
-async def respond(sid: str, messages: list[dict]) -> AsyncIterator[str]:
-    """Yield spoken text chunks for one customer turn."""
+def _append_note(messages: list[dict], note: str) -> list[dict]:
+    msgs = [dict(m) for m in messages]
+    for m in reversed(msgs):
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, list):
+                m["content"] = c + [{"type": "text", "text": note}]
+            else:
+                m["content"] = f"{c or ''}\n{note}"
+            break
+    return msgs
+
+
+async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncIterator[str]:
+    """Yield spoken text chunks for one customer turn (or, with event=True, for a UI event like a click)."""
     sess = await state.get_session(sid)
     user_text = _last_user_text(messages)
-    await state.add_transcript(sid, "customer", user_text)
+    if not event:
+        await state.add_transcript(sid, "customer", user_text)
+        # "Where is X?" / "can you pinpoint it?": draw the border right now, before the model runs
+        # (instant and free), and tell the model it's already shown so it skips a tool round.
+        asked, phrase = pinpoint.pinpoint_request(user_text)
+        if asked and sess["mode"] != "done":
+            label, on_screen = await pinpoint.resolve_label(sid, phrase)
+            if label and on_screen:
+                await pinpoint.show(sid, label, "asked")
+                messages = _append_note(messages, f"[Already highlighted on their screen with a border: '{label}'. "
+                                                  "Tell them where it is in a few words; don't call point_at for it.]")
+            elif label:
+                messages = _append_note(messages, f"[They asked where '{label}' is. It is NOT on their current screen: "
+                                                  "tell them how to get to it. Call point_at only once it's visible.]")
     out = []
-    gen = _claude(sid, sess, messages) if get_settings().anthropic_api_key else _scripted(sid, user_text)
+    gen = _claude(sid, sess, messages) if get_settings().anthropic_api_key else _scripted(sid, user_text, event)
     async for chunk in gen:
         out.append(chunk)
         yield chunk
-    await state.add_transcript(sid, "ai", "".join(out))
-    await state.repoint(sid)
+    reply = "".join(out)
+    await state.add_transcript(sid, "ai", reply)
+    # Remember what the AI just talked about, so "where is it?" next turn means that.
+    frame = await ocr.latest_frame(sid)
+    sess = await state.get_session(sid)
+    step = state.current_step(sess, await state.get_guide(sess))
+    focus = pinpoint.focus_from_reply(reply, frame["items"] if frame else [], (step or {}).get("target_text", ""))
+    if focus:
+        await state.update(sid, {"focus_target": focus}, publish=False)
 
 
 async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:
@@ -175,9 +208,17 @@ DONE_WORDS = re.compile(r"\b(done|did it|next|ok(ay)?|finished|ready|yes|saved|c
 HUMAN_WORDS = re.compile(r"\b(human|person|agent|someone|real people|specialist)\b", re.I)
 
 
-async def _scripted(sid: str, user_text: str) -> AsyncIterator[str]:
+async def _scripted(sid: str, user_text: str, event: bool = False) -> AsyncIterator[str]:
     sess = await state.get_session(sid)
     db = get_db()
+    if event:
+        step = state.current_step(sess, await state.get_guide(sess))
+        if step:
+            yield f"Next: {step['instruction']}"
+        return
+    if pinpoint.pinpoint_request(user_text)[0] and sess.get("focus_target"):
+        yield "I've put a border around it on your screen. Click it when you're ready."
+        return
     if HUMAN_WORDS.search(user_text or ""):
         yield "Of course. I'm bringing in a specialist, please stay on the call."
         await tools.run_tool(sid, "call_human", {"reason": "Customer asked for a person"})

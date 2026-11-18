@@ -79,12 +79,26 @@ async def on_frame(sid: str, frame: dict) -> None:
         fire(_auto_advance(sid, sess["step_index"], guide))
 
 
+def _after_click(sid: str) -> bool:
+    """True if we just said 'thanks for clicking': then queue the next line instead of talking over it."""
+    from .pinpoint import last_ack_at
+    return time.time() - last_ack_at.get(sid, 0) < 8
+
+
+async def _say_next(sid: str, text: str) -> None:
+    if _after_click(sid):
+        text = re.sub(r"^(Nice, that worked\.|Great, that's saved\.|That looks right\.)\s*", "", text)
+        await voice.say(sid, text, interrupt=False)
+    else:
+        await voice.say(sid, text)
+
+
 async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
     from ..llm import tools  # local import: avoid cycle
     try:
         step = guide["steps"][idx]
         if step.get("test_id"):
-            await voice.say(sid, "That looks right. Wait, I'll test it.")
+            await _say_next(sid, "That looks right. Wait, I'll test it.")
             res = await tools.run_test_core(sid, step["test_id"])
             if not res.get("passed"):
                 await voice.say(sid, "The test didn't pass, so I'm bringing in a specialist. Please stay on the call.")
@@ -97,12 +111,12 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
             return
         nxt_i = idx + 1
         if nxt_i >= len(guide["steps"]):
-            await voice.say(sid, f"Nice work! {guide.get('done_message', '')}")
+            await _say_next(sid, f"Nice work! {guide.get('done_message', '')}")
             await escalation.finish(sid, "Resolved")
             return
         nxt = guide["steps"][nxt_i]
         if nxt.get("test_id") and not nxt.get("success_text"):
-            await voice.say(sid, "Great, that's saved. Wait, I'll test it.")
+            await _say_next(sid, "Great, that's saved. Wait, I'll test it.")
             res = await tools.run_test_core(sid, nxt["test_id"])
             if res.get("passed"):
                 await state.advance_if(sid, nxt_i)
@@ -111,7 +125,7 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
             else:
                 await voice.say(sid, "The test didn't pass, so I'm bringing in a specialist. Please stay on the call.")
             return
-        await voice.say(sid, f"Nice, that worked. Next: {nxt['instruction']}")
+        await _say_next(sid, f"Nice, that worked. Next: {nxt['instruction']}")
     except Exception:
         log.exception("auto advance failed")
     finally:

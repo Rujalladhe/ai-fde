@@ -16,6 +16,7 @@ PUBLIC_FIELDS = (
     "_id", "pack_id", "guide_id", "guide_type", "customer_name", "account_id", "channel", "agent_id",
     "step_index", "tries", "mode", "screen_shared", "share_asks", "unclear_count", "test_results",
     "events", "transcript", "highlight", "ticket", "report", "human_joined", "created_at", "expert", "usage",
+    "focus_target",
 )
 
 
@@ -170,25 +171,14 @@ async def point(sid: str, target_text: str, box: list[float] | None = None, why:
 
 
 async def point_at_step(sid: str) -> None:
-    """New step: arrow (extension) + circled screenshot (side panel / floating window). Local only, no model call."""
+    """New step: remember its button as the focus ('where is it?') and circle it in the side panel.
+    No border on the real screen: that only appears when the customer asks."""
     sess = await get_session(sid)
     step = current_step(sess, await get_guide(sess))
     if step and step.get("target_text"):
+        await get_db().sessions.update_one({"_id": sid}, {"$set": {"focus_target": step["target_text"]}})
         from ..llm.tools import point_at_core  # local import: avoid cycle
-        await point_at_core(sid, step["target_text"], why="step")
+        await point_at_core(sid, step["target_text"], why="step", live=False)
 
 
-_last_repoint: dict[str, float] = {}
 
-
-async def repoint(sid: str, every_s: float = 15) -> None:
-    """Re-show the arrow for the current step (after an AI reply). Throttled; no model call."""
-    if now() - _last_repoint.get(sid, 0) < every_s:
-        return
-    sess = await get_session(sid)
-    if not sess or sess["mode"] != "guiding":
-        return
-    step = current_step(sess, await get_guide(sess))
-    if step and step.get("target_text"):
-        _last_repoint[sid] = now()
-        await point(sid, step["target_text"], why="reminder")
