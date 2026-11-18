@@ -71,16 +71,6 @@ async def list_sessions():
     return rows
 
 
-@router.get("/api/pointer/session")
-async def pointer_session(account: str):
-    """ai-pointer.js in the product page asks: is there a live AI session for this account?"""
-    import time as _t
-    sess = await get_db().sessions.find_one(
-        {"account_id": account, "mode": {"$ne": "done"}, "created_at": {"$gt": _t.time() - 3 * 3600}},
-        sort=[("created_at", -1)])
-    return {"session_id": sess["_id"] if sess else None}
-
-
 @router.get("/api/sessions/{sid}")
 async def get(sid: str):
     return state.public(await _sess(sid))
