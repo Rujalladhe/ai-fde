@@ -38,4 +38,5 @@ export type Session = {
   test_results: { test_id: string; passed: boolean; detail: string }[]; events: Ev[]; transcript: Line[];
   highlight: { target: string; ts: number; url: string } | null; ticket: any; report: string | null;
   human_joined: boolean; expert: any;
+  usage?: { calls: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number };
 };

@@ -85,7 +85,7 @@ export default function Home() {
             ))}
           </ul>
           {status && !status.integrations.public_url && <p className="small muted">Voice needs a public URL: run <code>scripts/tunnel.sh</code>.</p>}
-          {status && !status.integrations.openai && <p className="small muted">No OpenAI key: the AI runs in scripted mode (OCR + steps).</p>}
+          {status && !status.integrations.claude && <p className="small muted">No Claude key: the AI runs in scripted mode (OCR + steps).</p>}
         </section>
       </div>
     </div>

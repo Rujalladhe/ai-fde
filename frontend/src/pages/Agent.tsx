@@ -71,6 +71,7 @@ export default function Agent() {
             <dt>Last test</dt><dd>{last ? `${last.passed ? "✅" : "❌"} ${last.detail}` : "—"}</dd>
             <dt>Ticket</dt><dd>{session.ticket ? (session.ticket.url ? <a href={session.ticket.url} target="_blank">{session.ticket.key}</a> : session.ticket.local_id) : "—"}</dd>
             <dt>Expert</dt><dd>{session.expert ? `${session.expert.name}: ${session.expert.answer || session.expert.status}` : "—"}</dd>
+            <dt>AI tokens</dt><dd>{session.usage ? `${session.usage.calls} calls · ${session.usage.input_tokens + session.usage.cache_read_tokens + session.usage.cache_write_tokens} in (${session.usage.cache_read_tokens} cached) · ${session.usage.output_tokens} out` : "—"}</dd>
           </dl>
           <h3>Steps</h3>
           <Steps session={session} guide={guide} />

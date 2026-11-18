@@ -15,7 +15,7 @@ MODES = ("guiding", "waiting_expert", "handoff", "done")
 PUBLIC_FIELDS = (
     "_id", "pack_id", "guide_id", "guide_type", "customer_name", "account_id", "channel", "agent_id",
     "step_index", "tries", "mode", "screen_shared", "share_asks", "unclear_count", "test_results",
-    "events", "transcript", "highlight", "ticket", "report", "human_joined", "created_at", "expert",
+    "events", "transcript", "highlight", "ticket", "report", "human_joined", "created_at", "expert", "usage",
 )
 
 
@@ -145,3 +145,15 @@ async def advance_if(sid: str, idx: int) -> bool:
         await add_event(sid, "step_done", f"Step {idx + 1} done: {step['title']}")
     await hub.publish(sid, "state", public(await get_session(sid)))
     return True
+
+
+async def add_usage(sid: str, usage) -> None:
+    """Count Claude tokens per session so the spend is visible."""
+    inc = {
+        "usage.calls": 1,
+        "usage.input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
+        "usage.output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+        "usage.cache_read_tokens": int(getattr(usage, "cache_read_input_tokens", 0) or 0),
+        "usage.cache_write_tokens": int(getattr(usage, "cache_creation_input_tokens", 0) or 0),
+    }
+    await get_db().sessions.update_one({"_id": sid}, {"$inc": inc})

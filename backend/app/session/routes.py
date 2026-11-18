@@ -47,7 +47,7 @@ async def _sess(sid: str) -> dict:
 @router.get("/api/status")
 async def status():
     s = get_settings()
-    return {"integrations": s.integrations(), "public_base_url": s.public_base_url, "model": s.openai_model}
+    return {"integrations": s.integrations(), "public_base_url": s.public_base_url, "model": s.claude_model}
 
 
 @router.post("/api/sessions")

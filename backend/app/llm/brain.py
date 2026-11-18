@@ -1,9 +1,17 @@
-"""The brain: GPT (vision) + OCR text + tools, with a scripted fallback when no OpenAI key is set."""
+"""The brain: Claude Haiku (vision) + OCR text + tools, with a scripted fallback when no Claude key is set.
+
+Token budget is deliberately small: low effort, short replies, last 6 messages only, and the screenshot is
+sent only when the screen text changed since Claude last saw it (OCR text otherwise).
+"""
+import asyncio
 import base64
-import json
+import io
 import logging
 import re
 from collections.abc import AsyncIterator
+
+import anthropic
+from PIL import Image
 
 from ..config import get_settings
 from ..db import get_db
@@ -12,13 +20,21 @@ from ..vision import ocr
 from . import prompt, tools
 
 log = logging.getLogger("brain")
-MAX_ROUNDS = 5
+MAX_ROUNDS = 4
+MAX_TOKENS = 1024          # spoken replies are 1-2 sentences; leaves room for brief thinking + a tool call
+HISTORY = 6                # messages of conversation sent per turn
+IMAGE_MAX_W = 1024         # ~800 image tokens instead of ~1600+
+OCR_CHARS = 1500
+
+_client_obj: anthropic.AsyncAnthropic | None = None
+_last_image_text: dict[str, str] = {}   # session -> OCR text of the last screenshot Claude saw
 
 
-def _client():
-    from openai import AsyncOpenAI
-
-    return AsyncOpenAI(api_key=get_settings().openai_api_key)
+def _client() -> anthropic.AsyncAnthropic:
+    global _client_obj
+    if _client_obj is None:
+        _client_obj = anthropic.AsyncAnthropic(api_key=get_settings().anthropic_api_key, max_retries=2, timeout=30.0)
+    return _client_obj
 
 
 def _last_user_text(messages: list[dict]) -> str:
@@ -32,23 +48,48 @@ def _last_user_text(messages: list[dict]) -> str:
     return ""
 
 
-async def _with_screen(sid: str, messages: list[dict], screen_shared: bool) -> list[dict]:
-    """Attach the latest screen frame + OCR text to the last user message."""
-    msgs = [m for m in messages if m.get("role") in ("user", "assistant")][-16:]
+def _shrink(jpeg: bytes) -> bytes:
+    img = Image.open(io.BytesIO(jpeg)).convert("RGB")
+    if img.width > IMAGE_MAX_W:
+        img = img.resize((IMAGE_MAX_W, int(img.height * IMAGE_MAX_W / img.width)))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=70)
+    return out.getvalue()
+
+
+def _history(messages: list[dict]) -> list[dict]:
+    """Agora's history -> last few plain-text turns, starting with a user turn."""
+    out = []
+    for m in messages:
+        if m.get("role") not in ("user", "assistant"):
+            continue
+        c = m.get("content")
+        text = c if isinstance(c, str) else _last_user_text([{"role": "user", "content": c}])
+        if text and text.strip():
+            out.append({"role": m["role"], "content": text.strip()})
+    out = out[-HISTORY:]
+    while out and out[0]["role"] != "user":
+        out.pop(0)
+    if not out or out[-1]["role"] != "user":
+        out.append({"role": "user", "content": "(customer is silent)"})
+    return out
+
+
+async def _with_screen(sid: str, msgs: list[dict], screen_shared: bool) -> list[dict]:
+    """Attach OCR text always; attach the screenshot only when the screen changed since Claude last saw it."""
     frame = await ocr.latest_frame(sid) if screen_shared else None
-    if not msgs or msgs[-1].get("role") != "user":
-        msgs.append({"role": "user", "content": "(customer is silent)"})
     last = msgs[-1]
-    text = last["content"] if isinstance(last["content"], str) else _last_user_text([last])
-    if frame:
-        b64 = base64.b64encode(frame["jpeg"]).decode()
-        last = {"role": "user", "content": [
-            {"type": "text", "text": f"{text}\n\n[Screen OCR text]\n{frame['text'][:2500]}"},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "auto"}},
-        ]}
+    if not frame:
+        return msgs[:-1] + [{"role": "user", "content": f"{last['content']}\n\n[No screen shared]"}]
+    content = [{"type": "text", "text": f"{last['content']}\n\n[Screen OCR text]\n{frame['text'][:OCR_CHARS]}"}]
+    if _last_image_text.get(sid) != frame["text"]:
+        small = await asyncio.to_thread(_shrink, frame["jpeg"])
+        content.insert(0, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                       "data": base64.standard_b64encode(small).decode()}})
+        _last_image_text[sid] = frame["text"]
     else:
-        last = {"role": "user", "content": f"{text}\n\n[No screen shared]"}
-    return msgs[:-1] + [last]
+        content[0]["text"] += "\n(Screen unchanged since the last screenshot you saw.)"
+    return msgs[:-1] + [{"role": "user", "content": content}]
 
 
 async def respond(sid: str, messages: list[dict]) -> AsyncIterator[str]:
@@ -57,55 +98,73 @@ async def respond(sid: str, messages: list[dict]) -> AsyncIterator[str]:
     user_text = _last_user_text(messages)
     await state.add_transcript(sid, "customer", user_text)
     out = []
-    gen = _gpt(sid, sess, messages) if get_settings().openai_api_key else _scripted(sid, user_text)
+    gen = _claude(sid, sess, messages) if get_settings().anthropic_api_key else _scripted(sid, user_text)
     async for chunk in gen:
         out.append(chunk)
         yield chunk
     await state.add_transcript(sid, "ai", "".join(out))
 
 
-async def _gpt(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:
+async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:
     client = _client()
-    system = await prompt.build(sid)
-    convo = [{"role": "system", "content": system}] + await _with_screen(sid, messages, sess.get("screen_shared"))
-    for _ in range(MAX_ROUNDS):
-        stream = await client.chat.completions.create(
-            model=get_settings().openai_model, messages=convo, tools=tools.SCHEMAS, stream=True, temperature=0.3)
-        text, calls = "", {}
-        async for chunk in stream:
-            if not chunk.choices:
-                continue
-            d = chunk.choices[0].delta
-            if d.content:
-                text += d.content
-                yield d.content
-            for tc in d.tool_calls or []:
-                c = calls.setdefault(tc.index, {"id": "", "name": "", "args": ""})
-                c["id"] = tc.id or c["id"]
-                if tc.function:
-                    c["name"] += tc.function.name or ""
-                    c["args"] += tc.function.arguments or ""
-        if not calls:
+    static, dynamic = await prompt.build_parts(sid)
+    # Stable instructions first (cached), live state after. Kept fixed for the whole turn.
+    system = [{"type": "text", "text": static, "cache_control": {"type": "ephemeral"}},
+              {"type": "text", "text": dynamic}]
+    convo = await _with_screen(sid, _history(messages), sess.get("screen_shared"))
+    json_retries = 0
+    rounds = 0
+    while rounds < MAX_ROUNDS:
+        try:
+            async with client.messages.stream(
+                model=get_settings().claude_model, max_tokens=MAX_TOKENS, system=system,
+                tools=tools.SCHEMAS, messages=convo, output_config={"effort": "low"},
+            ) as stream:
+                async for event in stream:
+                    if event.type == "text":
+                        yield event.text
+                final = await stream.get_final_message()
+        except ValueError:
+            # Tool input JSON the SDK could not parse: re-issue the turn (bounded).
+            json_retries += 1
+            if json_retries > 1:
+                yield "Sorry, give me a second."
+                return
+            continue
+        except anthropic.APIStatusError as e:
+            log.warning("Claude error %s: %s", e.status_code, e.message)
+            await state.add_event(sid, "error", f"Claude error {e.status_code}")
+            yield "Sorry, I had a hiccup. Could you say that again?"
             return
-        if text and not text.endswith((" ", ".", "!", "?")):
-            yield " "
-        convo.append({"role": "assistant", "content": text or None, "tool_calls": [
-            {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"] or "{}"}}
-            for c in calls.values()]})
-        for c in calls.values():
+        except anthropic.APIConnectionError:
+            await state.add_event(sid, "error", "Claude unreachable")
+            yield "Sorry, I lost my connection for a moment. Could you say that again?"
+            return
+        rounds += 1
+        await state.add_usage(sid, final.usage)
+
+        if final.stop_reason == "refusal":
+            yield "I can't help with that one, so let me bring in a person from the team."
+            await tools.run_tool(sid, "call_human", {"reason": "AI declined the request"})
+            return
+        tool_uses = [b for b in final.content if b.type == "tool_use"]
+        if not tool_uses:
+            return
+        if final.stop_reason == "max_tokens":
+            return   # a truncated tool input must not run
+        yield " "
+        convo.append({"role": "assistant", "content": final.content})
+        results = []
+        for b in tool_uses:
+            args = b.input if isinstance(b.input, dict) else {}
+            await state.add_event(sid, "tool", f"AI used {b.name}", {"args": args})
             try:
-                args = json.loads(c["args"] or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            await state.add_event(sid, "tool", f"AI used {c['name']}", {"args": args})
-            try:
-                result = await tools.run_tool(sid, c["name"], args)
-            except Exception as e:  # tool failure must not kill the call
-                log.exception("tool %s failed", c["name"])
-                result = {"error": str(e)[:300]}
-            convo.append({"role": "tool", "tool_call_id": c["id"], "content": tools.dumps(result)})
-        # refresh the system prompt so the next round sees the new state
-        convo[0] = {"role": "system", "content": await prompt.build(sid)}
+                result = await tools.run_tool(sid, b.name, args)
+                results.append({"type": "tool_result", "tool_use_id": b.id, "content": tools.dumps(result)})
+            except Exception as e:  # a tool failure must not kill the call
+                log.exception("tool %s failed", b.name)
+                results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": True, "content": str(e)[:300]})
+        convo.append({"role": "user", "content": results})
     yield "Sorry, give me a second."
 
 
@@ -174,13 +233,18 @@ async def _scripted(sid: str, user_text: str) -> AsyncIterator[str]:
 async def phrase_expert_answer(sid: str, question: str, answer: str) -> str:
     sess = await state.get_session(sid)
     name = (sess.get("expert") or {}).get("name", "my colleague")
-    if not get_settings().openai_api_key:
-        return f"Good news, I heard back from {name}. They say: {answer}"
+    plain = f"Good news, I heard back from {name}. They say: {answer}"
+    if not get_settings().anthropic_api_key:
+        return plain
     try:
-        r = await _client().chat.completions.create(model=get_settings().openai_model, temperature=0.3, messages=[
-            {"role": "system", "content": "Rephrase an expert's answer for a non-technical customer on a voice call. "
-                                          "1-2 short spoken sentences. Start with 'Good news, I heard back from my team.'"},
-            {"role": "user", "content": f"Question: {question}\nExpert answer: {answer}"}])
-        return r.choices[0].message.content or answer
-    except Exception:
-        return f"Good news, I heard back from {name}. They say: {answer}"
+        r = await _client().messages.create(
+            model=get_settings().claude_model, max_tokens=300, output_config={"effort": "low"},
+            system="Rephrase an expert's answer for a non-technical customer on a voice call. 1-2 short spoken "
+                   "sentences, no markdown. Start with 'Good news, I heard back from my team.'",
+            messages=[{"role": "user", "content": f"Question: {question}\nExpert answer: {answer}"}])
+        await state.add_usage(sid, r.usage)
+        if r.stop_reason == "refusal":
+            return plain
+        return next((b.text for b in r.content if b.type == "text"), plain) or plain
+    except anthropic.APIError:
+        return plain

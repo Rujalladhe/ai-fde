@@ -197,3 +197,10 @@ NOT checked yet (needs Rujal in a real browser with a mic):
 
 Missing keys: OpenAI (scripted brain until then), Jira, Slack, GitHub token, Gmail app password, Teams webhook.
 The Agora Console and Murf pack steps are deliberately general; check them against the live consoles.
+
+## 13. Brain switched to Claude (2026-11-18)
+
+Rujal gave an Anthropic key (in `.env` as ANTHROPIC_API_KEY) and asked for a lightweight, low-token model:
+Claude Haiku 5.5 (`CLAUDE_MODEL=claude-haiku-5-5`) at low effort. OpenAI is no longer used.
+Live check: on the real InvoiceFlow screenshot, Claude chose the right guide and quoted the typo.
+Two turns cost about 11k tokens in total, most of them cached (about $0.001).

@@ -11,3 +11,4 @@ rapidocr-onnxruntime
 pytest
 pytest-asyncio
 mongomock-motor
+anthropic

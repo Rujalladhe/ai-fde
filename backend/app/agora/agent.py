@@ -41,7 +41,7 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
                 "vendor": "custom",
                 "style": "openai",
                 "system_messages": [{"role": "system", "content": "Server-side prompt is applied."}],
-                "params": {"model": s.openai_model},
+                "params": {"model": s.claude_model},
                 "max_history": 20,
                 "greeting_message": greeting,
                 "failure_message": "Sorry, I had a hiccup. Could you say that again?",

@@ -15,8 +15,8 @@ class Settings(BaseSettings):
     agora_customer_secret: str = ""
     murf_api_key: str = ""
     murf_voice_id: str = "en-US-matthew"
-    openai_api_key: str = ""
-    openai_model: str = "gpt-4o"
+    anthropic_api_key: str = ""
+    claude_model: str = "claude-haiku-5-5"   # lightweight + cheap; vision-capable
     mongo_url: str = "mongodb://localhost:27017"
     mongo_db: str = "implementai"
     public_base_url: str = ""
@@ -38,7 +38,7 @@ class Settings(BaseSettings):
         return {
             "agora": bool(self.agora_app_id and self.agora_app_certificate),
             "murf": bool(self.murf_api_key),
-            "openai": bool(self.openai_api_key),
+            "claude": bool(self.anthropic_api_key),
             "public_url": bool(self.public_base_url),
             "jira": bool(self.jira_base_url and self.jira_email and self.jira_api_token and self.jira_project_key),
             "slack": bool(self.slack_bot_token and self.slack_channel_id),

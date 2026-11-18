@@ -17,8 +17,9 @@ CONNECTORS = {"invoiceflow": invoiceflow}
 
 
 def _fn(name, desc, props=None, required=None):
-    return {"type": "function", "function": {"name": name, "description": desc, "parameters": {
-        "type": "object", "properties": props or {}, "required": required or []}}}
+    """Claude tool definition. Inputs are tiny; run_tool reads them tolerantly with defaults."""
+    return {"name": name, "description": desc, "eager_input_streaming": True,
+            "input_schema": {"type": "object", "properties": props or {}, "required": required or []}}
 
 
 SCHEMAS = [
@@ -49,6 +50,7 @@ SCHEMAS = [
     _fn("finish_and_report", "All done: write the end report for the customer.",
         {"outcome": {"type": "string"}}, ["outcome"]),
 ]
+SCHEMAS[-1] = {**SCHEMAS[-1], "cache_control": {"type": "ephemeral"}}   # cache the (stable) tool list
 
 
 async def _connector(sess: dict):

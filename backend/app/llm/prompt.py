@@ -24,11 +24,18 @@ How you work:
 
 
 async def build(sid: str) -> str:
+    static, dynamic = await build_parts(sid)
+    return static + "\n\n" + dynamic
+
+
+async def build_parts(sid: str) -> tuple[str, str]:
+    """(stable instructions -> cacheable, live session state -> changes every turn)."""
     sess = await state.get_session(sid)
     db = get_db()
     pack = await db.packs.find_one({"_id": sess["pack_id"]}) or {}
     guide = await state.get_guide(sess)
-    parts = [BASE.format(product=pack.get("name", "the product"), customer=sess["customer_name"])]
+    static = BASE.format(product=pack.get("name", "the product"), customer=sess["customer_name"])
+    parts = []
 
     if pack.get("screen_only"):
         parts.append("This product is SCREEN-ONLY: you can't read account data or run tests. Guide from the screen only.")
@@ -82,4 +89,4 @@ async def build(sid: str) -> str:
     if sess.get("ticket"):
         from ..session.escalation import ticket_label
         parts.append(f"Ticket created: {ticket_label(sess['ticket'])}")
-    return "\n\n".join(parts)
+    return static, "\n\n".join(parts)

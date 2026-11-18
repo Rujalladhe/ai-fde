@@ -48,7 +48,7 @@ Other stories:
 
 | Missing | What happens |
 |---|---|
-| `OPENAI_API_KEY` | Scripted brain: it follows the guide steps using OCR and the state machine. No free-form answers. |
+| `ANTHROPIC_API_KEY` | Scripted brain: it follows the guide steps using OCR and the state machine. No free-form answers. |
 | `PUBLIC_BASE_URL` | No voice agent (Agora can't reach the LLM). The typed chat box still works. |
 | Jira / Slack / Teams / Gmail / GitHub | The integration shows "not connected". Tickets are saved locally (`LOCAL-…`). Expert questions are answered at `/expert/<id>`. |
 
@@ -61,7 +61,7 @@ backend/.venv/bin/python scripts/fake_agora.py <session_id> "my invoices are not
 
 ## Layout
 
-- `backend/app/llm/`: Agora-facing endpoint (OpenAI-style SSE), brain (GPT tool loop + scripted fallback), prompt, tools
+- `backend/app/llm/`: Agora-facing endpoint (OpenAI-style SSE, the format Agora sends), brain (Claude Haiku 5.5 tool loop + scripted fallback), prompt, tools
 - `backend/app/session/`: state machine (MongoDB), watcher (screen-share nags, typo catching, auto-advance), escalation, voice
 - `backend/app/vision/ocr.py`: RapidOCR (offline), frame store, circle-on-screenshot
 - `backend/app/agora/`: token (official AccessToken2 code, vendored), join / leave / speak
@@ -69,5 +69,7 @@ backend/.venv/bin/python scripts/fake_agora.py <session_id> "my invoices are not
 - `backend/app/packs/`: pack CRUD, doc upload and search, seed packs (InvoiceFlow, Agora Console, Murf)
 - `backend/app/invoiceflow/`: the fake SaaS (planted bug + real tests)
 - `frontend/src/pages/`: Home, Meet (customer), Agent (specialist), Expert, Admin (4-step onboarding), InvoiceFlow
+
+**Token saving:** Claude Haiku 5.5 at low effort, short replies, the last 6 messages, the screenshot only when the screen changed (OCR text otherwise, about 1000px wide), and a cached system prompt and tools. Per-session token counts show in the specialist view.
 
 Security: the public tunnel only serves `/llm/*`, and each session's LLM URL needs its own secret.
