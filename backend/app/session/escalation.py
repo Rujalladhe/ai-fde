@@ -240,15 +240,16 @@ async def finish(sid: str, outcome: str) -> str:
     return report
 
 
-# ---------------- Phone escalation: ring the specialist (Murf voice over a real phone call) ----------------
+# ---------------- Phone escalation: the AGORA agent phones the specialist (Murf voice) ----------------
 
 def _human_phone(pack: dict) -> str:
     return ((pack.get("human") or {}).get("phone") or get_settings().escalation_phone or "").strip()
 
 
 async def phone_specialist(sid: str, reason: str, test: bool = False) -> dict:
-    """Call the specialist: 'I've sent you the details, please look within 5 minutes. Press 1 to join.'"""
-    from ..integrations import phone  # local import: keeps tests light
+    """Agora's agent calls the specialist: 'I've sent you the details, please join within 5 minutes.'
+    The specialist can answer by voice; phone_brain hears it and tells the customer."""
+    from ..agora import telephony  # local import: keeps tests light
     sess = await state.get_session(sid)
     if not test and (sess.get("phone_call") or {}).get("ok"):
         return sess["phone_call"]                       # one call per session is enough
@@ -258,59 +259,53 @@ async def phone_specialist(sid: str, reason: str, test: bool = False) -> dict:
     channels = [c for c, on in (("email", get_settings().integrations()["gmail"]),
                                 ("Slack", get_settings().integrations()["slack"])) if on]
     where = f"on {' and '.join(channels)}" if channels else "in the ticket"
-    ticket = ticket_label(sess.get("ticket"))
     short = reason if len(reason) <= 140 else reason[:137] + "..."
-    message = (f"Hi {name}. This is the {pack.get('name', '')} AI assistant. I'm on a live call with "
-               f"{sess['customer_name']}, and I couldn't solve their issue: {short}. "
-               f"I've sent you the details {where}{f', ticket {ticket}' if ticket else ''}. "
-               "Could you please look at it within 5 minutes? It would really help. "
-               "Press 1 to join the call now, or press 2 if you can't.")
+    greeting = (f"Hi {name}, this is the {pack.get('name', '')} AI assistant. I'm on a live call with "
+                f"{sess['customer_name']}, and I couldn't solve their issue: {short}. I've sent you the details "
+                f"{where}. Could you please join the call within 5 minutes? It would really help.")
+    call = {"reason": short, "where": where, "to": to, "at": time.time(), "secret": secrets.token_urlsafe(24),
+            "greeting": greeting}
+    await state.update(sid, {"phone_call": call}, publish=False)   # the phone LLM endpoint checks this secret
     if not to:
-        res = {"ok": False, "error": "No phone number for the specialist (set it in Admin > People, or ESCALATION_PHONE)."}
+        res = {"ok": False, "error": "No phone number for the specialist (Admin > People, or ESCALATION_PHONE)."}
     elif not get_settings().integrations()["phone"]:
-        res = {"ok": False, "not_connected": True, "would_call": to, "message": message}
+        res = {"ok": False, "not_connected": True, "would_call": to}
     else:
+        base = get_settings().public_base_url.rstrip("/")
         try:
-            msg_mp3, yes_mp3, no_mp3, none_mp3 = await asyncio.gather(
-                phone.murf_mp3(message),
-                phone.murf_mp3("Thank you! I'll tell the customer you're joining. The join link is in your messages."),
-                phone.murf_mp3("No problem. I'll keep the ticket open, and the team will follow up. Goodbye."),
-                phone.murf_mp3("I didn't catch a key press. The details are in your messages. Goodbye."))
-            nonce = secrets.token_urlsafe(12)
-            urls = {k: await phone.store_audio(v) for k, v in
-                    (("msg", msg_mp3), ("yes", yes_mp3), ("no", no_mp3), ("none", none_mp3))}
-            base = get_settings().public_base_url.rstrip("/")
-            twiml = phone.twiml_call(urls["msg"], urls["none"], f"{base}/twilio/gather/{sid}/{nonce}")
-            res = await phone.place_call(to, twiml)
-            res.update({"nonce": nonce, "yes_url": urls["yes"], "no_url": urls["no"], "to": to})
-        except Exception as e:
-            log.exception("phone escalation failed")
-            res = {"ok": False, "error": str(e)[:300]}
-    res["at"] = time.time()
-    await state.update(sid, {"phone_call": res})
+            r = await telephony.start_call(
+                idem=f"{sid}-{int(call['at'])}", to=to, greeting=greeting,
+                instructions="You are calling a specialist to join a live customer call. Be brief and polite.",
+                llm_url=f"{base}/llm/{sid}/phone/chat/completions", llm_key=call["secret"])
+            res = {"ok": True, "agent_session_id": r.get("agent_session_id"), "status": r.get("status")}
+        except telephony.TelephonyError as e:
+            res = {"ok": False, "error": str(e)[:400]}
+    call.update(res)
+    await state.update(sid, {"phone_call": call})
     if res.get("ok"):
-        text = f"Phoning {name} at {to}: 'please look within 5 minutes'"
+        text = f"Agora agent is calling {name} at {to}"
     elif res.get("not_connected"):
-        text = f"Phone call not connected (would call {to or 'no number'})"
+        text = f"Phone call not connected (would call {to})"
     else:
         text = f"Phone call failed: {res.get('error', '')}"
-    await state.add_event(sid, "phone", text, {k: v for k, v in res.items() if k not in ("yes_url", "no_url")})
-    return res
+    await state.add_event(sid, "phone", text, {k: v for k, v in res.items() if k != "secret"})
+    return {k: v for k, v in call.items() if k != "secret"}
 
 
-async def on_phone_answer(sid: str, digit: str) -> str | None:
-    """The specialist pressed a key. Returns the audio URL to play back to them."""
+async def specialist_joining(sid: str, eta_minutes=None) -> None:
     sess = await state.get_session(sid)
-    call = (sess or {}).get("phone_call") or {}
     pack = await _pack(sess)
     name = ((pack.get("human") or {}).get("name") or "My colleague").split()[0]
-    if digit == "1":
-        await state.add_event(sid, "phone", f"{name} answered the phone and is joining")
-        await voice.say(sid, f"Good news: {name} just picked up the phone and is joining the call in a moment. "
-                             "Please stay with me.")
-        return call.get("yes_url")
-    await state.add_event(sid, "phone", f"{name} can't join right now (pressed {digit or 'nothing'})")
+    when = f"in about {eta_minutes} minutes" if eta_minutes else "in a moment"
+    await state.add_event(sid, "phone", f"{name} answered and is joining {when}")
+    await voice.say(sid, f"Good news: {name} just answered my call and is joining {when}. Please stay with me.")
+
+
+async def specialist_cannot_join(sid: str, note: str = "") -> None:
+    sess = await state.get_session(sid)
+    pack = await _pack(sess)
+    name = ((pack.get("human") or {}).get("name") or "My colleague").split()[0]
     t = ticket_label(sess.get("ticket"))
+    await state.add_event(sid, "phone", f"{name} can't join right now: {note}")
     await voice.say(sid, f"{name} can't join right this minute, but they have all the details"
                          f"{f' in ticket {t}' if t else ''}, and they'll follow up with you soon.")
-    return call.get("no_url")

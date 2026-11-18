@@ -78,17 +78,18 @@ Other stories:
   the voice stays the same person across those.
 - Both teams are drawn live in the UI (`agent_run` WebSocket events): you watch each agent light up.
 
-## Phone escalation (the AI rings the specialist)
+## Phone escalation: Agora's agent phones the specialist
 
-When the AI can't solve an issue and calls a human in, it also **phones the specialist**. The message is spoken in the
-Murf Falcon voice: "I'm on a live call with Dana and couldn't solve their issue… I've sent you the details… please
-look within 5 minutes. Press 1 to join now, or 2 if you can't." If they press 1, the AI tells the customer live that
-help is joining. Carrier: Twilio Programmable Voice. The free trial needs no card, includes 75 voice minutes for 30
-days, and can call verified numbers in your sign-up country.
+When the AI can't solve an issue and calls a human in, **Agora's Conversational AI agent places a phone call** to the
+specialist, using the Agora Platform API with a telephony transport. It speaks in the Murf Falcon voice: "I'm on a live
+call with Dana and couldn't solve their issue… I've sent you the details… could you join within 5 minutes?" The
+specialist answers by voice ("yes, 2 minutes"). Our phone brain (Claude) understands the answer and tells the customer
+in the meeting. Twilio is only the carrier (an Elastic SIP Trunk). It does not place the call.
 
-Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and the specialist's phone (Admin > People, or
-`ESCALATION_PHONE`). Then use **📞 Test phone call** in the specialist view. The public tunnel only serves `/llm`,
-`/audio` (unguessable ids) and `/twilio` (requests must carry Twilio's signature).
+Setup: put `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `AGORA_CUSTOMER_ID`, `AGORA_CUSTOMER_SECRET` (Agora Console >
+username > RESTful API Keys) and `ESCALATION_PHONE` in `.env`, then run `backend/.venv/bin/python scripts/setup_phone.py`.
+It builds the trunk, imports the number into Agora, and writes the rest into `.env`. Restart the backend and click
+**📞 Test phone call** in the specialist view. Calls to India must come from a non-Indian number (Twilio's India rules).
 
 ## What works without which key
 

@@ -1,7 +1,7 @@
 import json
 import logging
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile, WebSocket
+from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -244,35 +244,7 @@ async def point(sid: str, body: PointIn):
 async def test_call(sid: str):
     """Ring the specialist now (to check the phone setup) without changing the session."""
     await _sess(sid)
-    res = await escalation.phone_specialist(sid, "this is a test of the escalation phone call", test=True)
-    return {k: v for k, v in res.items() if k not in ("yes_url", "no_url", "nonce")}
-
-
-@router.get("/audio/{aid}.mp3")
-async def audio(aid: str):
-    """Murf-rendered phone audio, fetched by Twilio through the public tunnel (unguessable id)."""
-    doc = await get_db().audio.find_one({"_id": aid})
-    if not doc:
-        raise HTTPException(404)
-    return Response(bytes(doc["data"]), media_type="audio/mpeg")
-
-
-@router.post("/twilio/gather/{sid}/{nonce}")
-async def twilio_gather(sid: str, nonce: str, request: Request):
-    """Twilio tells us which key the specialist pressed."""
-    from ..integrations import phone
-    sess = await state.get_session(sid)
-    call = (sess or {}).get("phone_call") or {}
-    if not sess or not call.get("nonce") or call["nonce"] != nonce:
-        raise HTTPException(404)
-    form = {k: str(v) for k, v in (await request.form()).items()}
-    public_url = f"{get_settings().public_base_url.rstrip('/')}{request.url.path}"
-    if not phone.valid_signature(public_url, form, request.headers.get("x-twilio-signature", "")):
-        log.warning("bad Twilio signature for %s", sid)
-        raise HTTPException(403)
-    url = await escalation.on_phone_answer(sid, form.get("Digits", ""))
-    xml = phone.twiml_play(url) if url else "<Response/>"
-    return Response(xml, media_type="application/xml")
+    return await escalation.phone_specialist(sid, "this is a test of the escalation phone call", test=True)
 
 
 @router.post("/api/sessions/{sid}/human-joined")

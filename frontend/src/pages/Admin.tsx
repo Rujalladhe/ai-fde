@@ -155,7 +155,7 @@ export default function Admin() {
                 <input placeholder="Slack user id" value={human.slack_id} onChange={(e) => setHuman({ ...human, slack_id: e.target.value })} />
                 <input placeholder="Phone, e.g. +919812345678" value={human.phone} onChange={(e) => setHuman({ ...human, phone: e.target.value })} />
               </div>
-              <p className="small muted">If the AI can't solve an issue, it phones this number (Murf voice): "please look within 5 minutes, press 1 to join".</p>
+              <p className="small muted">If the AI can't solve an issue, Agora's agent phones this number in the Murf voice ("please join within 5 minutes"). The person can simply answer by voice.</p>
               <label>Jira tickets go to (email)<input value={jiraEmail} onChange={(e) => setJiraEmail(e.target.value)} /></label>
               <label>GitHub repo (read-only, optional)<input placeholder="owner/repo" value={repo} onChange={(e) => setRepo(e.target.value)} /></label>
               <button className="primary" onClick={savePeople}>Finish</button>
