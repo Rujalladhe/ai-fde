@@ -1,8 +1,35 @@
+/** Team key for use through the public link (phones). Read once from ?key= and remembered on this device. */
+export function teamKey(): string {
+  try {
+    const k = new URLSearchParams(location.search).get("key");
+    if (k) localStorage.setItem("teamKey", k);
+    return k || localStorage.getItem("teamKey") || "";
+  } catch {
+    return "";
+  }
+}
+
+/** Add the team key to URLs the browser fetches by itself (images, websockets). */
+export function withKey(url: string): string {
+  const k = teamKey();
+  return k ? `${url}${url.includes("?") ? "&" : "?"}key=${encodeURIComponent(k)}` : url;
+}
+
+export function wsUrl(path: string): string {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  return withKey(`${proto}://${location.host}${path}`);
+}
+
 export async function api<T = any>(path: string, opts: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...rest } = opts;
+  const key = teamKey();
   const res = await fetch(path, {
     ...rest,
-    headers: json !== undefined ? { "Content-Type": "application/json", ...(rest.headers || {}) } : rest.headers,
+    headers: {
+      ...(json !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(key ? { "X-Team-Key": key } : {}),
+      ...((rest.headers as Record<string, string>) || {}),
+    },
     body: json !== undefined ? JSON.stringify(json) : rest.body,
   });
   if (!res.ok) {

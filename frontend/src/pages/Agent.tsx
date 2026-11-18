@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { IAgoraRTCRemoteUser } from "agora-rtc-sdk-ng";
-import { api } from "../lib/api";
+import { api, withKey } from "../lib/api";
 import { Call, joinCall, leaveCall } from "../lib/agora";
 import { useSession } from "../lib/useSession";
 import { Events, ModeBadge, Steps, Transcript } from "../components/Panels";
@@ -20,6 +20,10 @@ export default function Agent() {
   const [pointAt, setPointAt] = useState("");
 
   useEffect(() => () => { leaveCall(call.current); }, []);
+  useEffect(() => {
+    // Came from "Accept" on the On-call page: join the live call straight away.
+    if (new URLSearchParams(location.search).get("autojoin") === "1") join();
+  }, []);
 
   const onUser = (u: IAgoraRTCRemoteUser, kind: string, on: boolean) => {
     if (kind === "video" && u.uid === call.current?.info.customer_uid) {
@@ -63,7 +67,7 @@ export default function Agent() {
           <h3>Customer's screen {liveVideo ? <span className="badge live">LIVE</span> : <span className="muted small">(latest snapshot)</span>}</h3>
           <div ref={videoEl} className="video" style={{ display: liveVideo ? "block" : "none" }} />
           {!liveVideo && (frameTick || session.screen_shared
-            ? <img className="snapshot" src={`/api/sessions/${sid}/frame.jpg?t=${frameTick}`} alt="Latest customer screen" />
+            ? <img className="snapshot" src={withKey(`/api/sessions/${sid}/frame.jpg?t=${frameTick}`)} alt="Latest customer screen" />
             : <div className="muted">Screen not shared yet.</div>)}
         </section>
         <section className="card">

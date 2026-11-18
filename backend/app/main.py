@@ -31,10 +31,9 @@ app.add_middleware(CORSMiddleware, allow_origins=[get_settings().frontend_base_u
 
 @app.middleware("http")
 async def tunnel_guard(request, call_next):
-    """The public tunnel exists only so Agora can reach /llm (meeting agent and phone agent). Everything else stays local."""
-    host = request.headers.get("host", "")
-    public = get_settings().public_base_url
-    if (host.endswith(".trycloudflare.com") or (public and host and host in public)) and not request.url.path.startswith("/llm/"):
+    """Public tunnels: Agora may reach /llm; team phones (On-call page) need the team key. Local is open."""
+    from .publicaccess import allowed
+    if not allowed(request.headers, request.url.path, request.query_params.get("key")):
         from fastapi.responses import JSONResponse
         return JSONResponse({"detail": "not found"}, status_code=404)
     return await call_next(request)

@@ -1,3 +1,5 @@
+import { teamKey } from "./api";
+
 /** Grab frames from the shared screen, send to the backend (OCR + vision) when the screen changes. */
 export function startFrameCapture(track: MediaStreamTrack, sid: string, everyMs = 1500) {
   const video = document.createElement("video");
@@ -32,7 +34,8 @@ export function startFrameCapture(track: MediaStreamTrack, sid: string, everyMs 
     try {
       const fd = new FormData();
       fd.append("file", blob, "frame.jpg");
-      await fetch(`/api/sessions/${sid}/frame`, { method: "POST", body: fd });
+      const key = teamKey();
+      await fetch(`/api/sessions/${sid}/frame`, { method: "POST", body: fd, headers: key ? { "X-Team-Key": key } : {} });
       lastSent = Date.now();
     } catch {} finally { busy = false; }
   };

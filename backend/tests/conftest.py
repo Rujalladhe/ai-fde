@@ -10,8 +10,10 @@ from app.packs.seed import seed
 async def test_db():
     # Never spend real tokens or hit real services from tests.
     s = get_settings()
-    s.anthropic_api_key = ""
-    s.public_base_url = ""
+    for field in ("anthropic_api_key", "public_base_url", "slack_bot_token", "slack_channel_id", "jira_base_url",
+                  "jira_api_token", "gmail_address", "gmail_app_password", "teams_webhook_url", "github_token",
+                  "agora_phone_number_id", "frontend_public_url"):
+        setattr(s, field, "")
     client = AsyncIOMotorClient("mongodb://localhost:27017")
     name = "implementai_test"
     await client.drop_database(name)

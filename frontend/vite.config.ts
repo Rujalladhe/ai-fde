@@ -5,6 +5,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    allowedHosts: [".trycloudflare.com"],   // the public link used by phones (On-call page)
     proxy: {
       "/api": "http://localhost:8000",
       "/invoiceflow": "http://localhost:8000",

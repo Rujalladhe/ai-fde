@@ -52,7 +52,8 @@ async def test_human_join_stops_waiting(monkeypatch):
     await escalation.call_human(sid, "x")
     await escalation.human_joined(sid)
     s = await state.get_session(sid)
-    assert s["human_joined"] and "colleague" in s["transcript"][-1]["text"]
+    assert s["human_joined"] and "has just joined" in s["transcript"][-1]["text"]
+    assert "Quick summary for you" in s["transcript"][-1]["text"]      # the handover brief
 
 
 _real_sleep = asyncio.sleep

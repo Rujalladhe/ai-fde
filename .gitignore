@@ -8,3 +8,4 @@ __pycache__/
 *.pyc
 dist/
 .pytest_cache/
+.campaign_contacts.csv

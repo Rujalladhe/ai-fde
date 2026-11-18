@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     twilio_from_number: str = ""
     phone_llm_vendor: str = "anthropic"   # Agora's vendor name for Claude in the Platform API
     agora_platform_auth: str = "token"    # "token" (ConvoAI token) or "basic" (Customer ID/Secret)
+    # How the AI reaches the specialist when it escalates: "app" (free: rings the On-call page over Agora),
+    # "phone" (Agora phone call via SIP; needs a paid carrier), or "both".
+    escalation_mode: str = "app"
+    team_key: str = ""                 # required for anything reached through a public tunnel except /llm
+    frontend_public_url: str = ""      # public HTTPS link to the app (for phones), set by scripts/tunnel_frontend.sh
     sip_username: str = ""
     sip_password: str = ""
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AgentRun, api, Ev, Guide, Line, Session, TeachAction } from "./api";
+import { AgentRun, api, Ev, Guide, Line, Session, TeachAction, wsUrl } from "./api";
 
 /** Live session state over WebSocket (state, transcript, events, frame ticks). */
 export function useSession(sid: string) {
@@ -18,8 +18,7 @@ export function useSession(sid: string) {
     api<AgentRun[]>(`/api/learning/runs?session_id=${sid}`).then((rs) => setRuns(Object.fromEntries(rs.map((r) => [r._id, r])))).catch(() => {});
     api<TeachAction[]>(`/api/teach/${sid}/actions`).then(setActions).catch(() => {});
     const connect = () => {
-      const proto = location.protocol === "https:" ? "wss" : "ws";
-      const ws = new WebSocket(`${proto}://${location.host}/ws/sessions/${sid}`);
+      const ws = new WebSocket(wsUrl(`/ws/sessions/${sid}`));
       wsRef.current = ws;
       ws.onopen = () => setConnected(true);
       ws.onclose = () => { setConnected(false); if (!stop) setTimeout(connect, 1500); };

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Ev, Guide, Line, Session } from "../lib/api";
+import { Ev, Guide, Line, Session, withKey } from "../lib/api";
 
 export function Steps({ session, guide }: { session: Session; guide: Guide | null }) {
   if (!guide) return <div className="muted">Tell the assistant what you need help with.</div>;
@@ -26,7 +26,7 @@ export function Highlight({ session }: { session: Session }) {
   return (
     <div className="highlight">
       <div className="label">Look here: <b>{session.highlight.target}</b></div>
-      <img src={`${session.highlight.url}?t=${session.highlight.ts}`} alt={`Circled: ${session.highlight.target}`} />
+      <img src={withKey(`${session.highlight.url}?t=${session.highlight.ts}`)} alt={`Circled: ${session.highlight.target}`} />
     </div>
   );
 }

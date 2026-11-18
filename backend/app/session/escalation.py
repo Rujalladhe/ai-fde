@@ -158,7 +158,11 @@ async def call_human(sid: str, reason: str) -> dict:
         results["gmail"] = await gmail.send(human["email"], title, f"{text}\nJoin: {link}")
     await state.update(sid, {"mode": "handoff", "handoff_started": time.time()})
     await state.add_event(sid, "human", f"Calling {human.get('name') or 'a human'} into the meeting", {"link": link, "results": results})
-    fire(phone_specialist(sid, reason))
+    mode = get_settings().escalation_mode
+    if mode in ("app", "both"):
+        await ring_oncall(sid, reason, ticket_label(ticket), human.get("name") or "")
+    if mode in ("phone", "both"):
+        fire(phone_specialist(sid, reason))
     fire(_wait_for_human(sid))
     return {"ticket": ticket_label(ticket), "notified": results, "join_link": link}
 
@@ -183,7 +187,10 @@ async def human_joined(sid: str) -> None:
         return
     await state.update(sid, {"human_joined": True})
     await state.add_event(sid, "human", "A human joined the meeting")
-    await voice.say(sid, "My colleague has just joined. I'll hand you over now. Thanks for your patience!")
+    pack = await _pack(sess)
+    name = ((pack.get("human") or {}).get("name") or "my colleague").split()[0]
+    await voice.say(sid, f"{name} has just joined. {await _handover_summary(sid, name)} "
+                         "I'll hand you over now. Thanks for your patience!")
     sess = await state.get_session(sid)
     if sess.get("agent_id"):
         async def _leave():
@@ -316,3 +323,47 @@ async def specialist_cannot_join(sid: str, note: str = "") -> None:
     await state.add_event(sid, "phone", f"{name} can't join right now: {note}")
     await voice.say(sid, f"{name} can't join right this minute, but they have all the details"
                          f"{f' in ticket {t}' if t else ''}, and they'll follow up with you soon.")
+
+
+# ---------------- Free "app call": ring the specialist's On-call page (Agora voice once they accept) ----------------
+
+async def ring_oncall(sid: str, reason: str, ticket: str, human_name: str) -> int:
+    from ..ws import hub
+    sess = await state.get_session(sid)
+    pack = await _pack(sess)
+    channel = f"oncall:{sess['pack_id']}"
+    devices = hub.count(channel, "oncall")
+    await hub.publish(channel, "incoming", {
+        "sid": sid, "customer": sess["customer_name"], "product": pack.get("name", ""), "reason": reason[:200],
+        "ticket": ticket, "at": time.time()})
+    who = (human_name or "the specialist").split()[0]
+    await state.add_event(sid, "phone", f"Ringing {who}'s On-call page ({devices} device{'s' if devices != 1 else ''} online)"
+                          if devices else f"No On-call device online for {who} (link: Admin or /api/oncall/link)")
+    return devices
+
+
+async def oncall_accepted(sid: str) -> None:
+    from ..ws import hub
+    sess = await state.get_session(sid)
+    pack = await _pack(sess)
+    name = ((pack.get("human") or {}).get("name") or "My colleague").split()[0]
+    await hub.publish(f"oncall:{sess['pack_id']}", "cancel", {"sid": sid})   # stop ringing on other devices
+    await state.add_event(sid, "phone", f"{name} accepted the call on the On-call page")
+    await voice.say(sid, f"Good news: {name} just accepted and is joining the call now. Please stay with me.")
+
+
+async def _handover_summary(sid: str, name: str) -> str:
+    """One or two sentences so the specialist knows the situation without asking the customer again."""
+    sess = await state.get_session(sid)
+    guide = await state.get_guide(sess)
+    parts = [f"Quick summary for you, {name}:"]
+    if guide:
+        done = sess.get("step_index", 0)
+        parts.append(f"{sess['customer_name']}'s issue: {guide['title'][0].lower() + guide['title'][1:]}. "
+                     f"We finished {done} of {len(guide['steps'])} steps.")
+    if sess.get("test_results"):
+        t = sess["test_results"][-1]
+        parts.append(f"The last test {'passed' if t['passed'] else 'failed'}: {t['detail']}")
+    elif sess.get("ticket"):
+        parts.append(f"The details are in ticket {ticket_label(sess['ticket'])}.")
+    return " ".join(parts)

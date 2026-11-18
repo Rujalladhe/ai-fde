@@ -293,8 +293,12 @@ async def expert_answer(qid: str, body: AnswerIn):
 
 
 @router.websocket("/ws/sessions/{sid}")
-async def ws(sid: str, websocket: WebSocket, client: str = "page"):
+async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""):
     """client=page (meet/agent pages) or client=extension (the pointer extension)."""
+    from ..publicaccess import allowed
+    if not allowed(websocket.headers, websocket.url.path, key):
+        await websocket.close(code=4403)
+        return
     kind = "extension" if client == "extension" else "page"
     await hub.connect(sid, websocket, kind)
     sess = await state.get_session(sid)
@@ -317,3 +321,48 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page"):
         pass
     finally:
         await hub.disconnect(sid, websocket)
+
+
+# ---------------- On-call: the free "app call" to the specialist (rings their On-call page) ----------------
+
+@router.websocket("/ws/oncall/{pack_id}")
+async def oncall_ws(pack_id: str, websocket: WebSocket, key: str = "", name: str = ""):
+    from ..publicaccess import allowed
+    if not allowed(websocket.headers, websocket.url.path, key):
+        await websocket.close(code=4403)
+        return
+    channel = f"oncall:{pack_id}"
+    await hub.connect(channel, websocket, "oncall")
+    pack = await get_db().packs.find_one({"_id": pack_id}) or {}
+    await hub.send_to(websocket, "hello", {"product": pack.get("name", pack_id), "devices": hub.count(channel, "oncall")})
+    try:
+        while True:
+            await websocket.receive_text()   # keep-alive pings
+    except Exception:
+        pass
+    finally:
+        await hub.disconnect(channel, websocket)
+
+
+@router.post("/api/oncall/{sid}/accept")
+async def oncall_accept(sid: str):
+    await _sess(sid)
+    await escalation.oncall_accepted(sid)
+    return {"ok": True, "agent_url": f"/agent/{sid}?autojoin=1"}
+
+
+@router.post("/api/oncall/{sid}/decline")
+async def oncall_decline(sid: str):
+    await _sess(sid)
+    await escalation.specialist_cannot_join(sid, "declined on the On-call page")
+    await hub.publish(f"oncall:{(await state.get_session(sid))['pack_id']}", "cancel", {"sid": sid})
+    return {"ok": True}
+
+
+@router.get("/api/oncall/link")
+async def oncall_link(pack_id: str = "invoiceflow"):
+    """The link to open on the specialist's phone (local only: it contains the team key)."""
+    s = get_settings()
+    base = s.frontend_public_url or s.frontend_base_url
+    return {"url": f"{base.rstrip('/')}/oncall?pack={pack_id}&key={s.team_key}", "public": bool(s.frontend_public_url),
+            "devices": hub.count(f"oncall:{pack_id}", "oncall")}
