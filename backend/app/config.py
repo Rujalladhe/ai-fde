@@ -16,7 +16,10 @@ class Settings(BaseSettings):
     murf_api_key: str = ""
     murf_voice_id: str = "en-US-matthew"
     anthropic_api_key: str = ""
-    claude_model: str = "claude-haiku-5-5"   # lightweight + cheap; vision-capable
+    claude_model: str = "claude-haiku-5-5"
+    # Claude Haiku 5.5 list price per million tokens (prompts up to 100K), for the impact dashboard's AI cost.
+    claude_input_usd_per_mtok: float = 0.10
+    claude_output_usd_per_mtok: float = 0.50   # lightweight + cheap; vision-capable
     # Interruptions (Agora turn detection). Raise these if background noise cuts the AI off.
     vad_speech_threshold: float = 0.65          # 0-1, Agora default 0.5: higher = needs a clearer voice to count as speech
     interrupt_while_speaking_ms: int = 500      # Agora default 160: how long the customer must talk to stop the AI
@@ -45,6 +48,7 @@ class Settings(BaseSettings):
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
     twilio_from_number: str = ""
+    phone_llm_vendor: str = "anthropic"   # Agora's vendor name for Claude in the Platform API
     sip_username: str = ""
     sip_password: str = ""
 

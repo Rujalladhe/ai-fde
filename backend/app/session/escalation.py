@@ -232,7 +232,7 @@ async def finish(sid: str, outcome: str) -> str:
     guide = await state.get_guide(sess)
     report = build_report(sess, pack, guide, outcome)
     await get_db().reports.replace_one({"_id": sid}, {"_id": sid, "markdown": report, "created_at": time.time()}, upsert=True)
-    await state.update(sid, {"mode": "done", "report": report})
+    await state.update(sid, {"mode": "done", "report": report, "outcome": outcome, "finished_at": time.time()})
     await state.add_event(sid, "report", "Report ready")
     if sess.get("kind", "help") == "help":
         from ..agents.reflect import run_reflection  # local import: avoid cycle
@@ -272,11 +272,18 @@ async def phone_specialist(sid: str, reason: str, test: bool = False) -> dict:
         res = {"ok": False, "not_connected": True, "would_call": to}
     else:
         base = get_settings().public_base_url.rstrip("/")
+        t = ticket_label(sess.get("ticket"))
+        instructions = (
+            f"You are {pack.get('name', '')}'s AI assistant, speaking on a PHONE call with {name}, a specialist on the team. "
+            f"You are on a live support call with the customer {sess['customer_name']} and couldn't solve their issue: {short}. "
+            f"Details were sent {where}{f', ticket {t}' if t else ''}. Your goal: get {name} to join the live call within 5 minutes. "
+            "Speak like a polite colleague: one or two short sentences, no lists. If they agree to join, call the confirmjoining "
+            "tool (with the minutes they said), then thank them and say goodbye. If they can't, call the cannotjoin tool with what "
+            "they said, then thank them and say goodbye. If they ask what the problem is, explain it briefly.")
         try:
             r = await telephony.start_call(
-                idem=f"{sid}-{int(call['at'])}", to=to, greeting=greeting,
-                instructions="You are calling a specialist to join a live customer call. Be brief and polite.",
-                llm_url=f"{base}/llm/{sid}/phone/chat/completions", llm_key=call["secret"])
+                idem=f"{sid}-{int(call['at'])}", to=to, greeting=greeting, instructions=instructions,
+                tool_base=f"{base}/llm/{sid}/phone/tool", tool_secret=call["secret"])
             res = {"ok": True, "agent_session_id": r.get("agent_session_id"), "status": r.get("status")}
         except telephony.TelephonyError as e:
             res = {"ok": False, "error": str(e)[:400]}

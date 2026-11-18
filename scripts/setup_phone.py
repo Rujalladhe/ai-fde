@@ -60,7 +60,7 @@ def main() -> int:
     ap.add_argument("--transport", default="tls", choices=["tls", "tcp", "udp"])
     args = ap.parse_args()
     env = read_env()
-    need = ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "AGORA_CUSTOMER_ID", "AGORA_CUSTOMER_SECRET", "ESCALATION_PHONE"]
+    need = ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "ESCALATION_PHONE"]
     missing = [k for k in need if not env.get(k)]
     if missing:
         print("Missing in .env:", ", ".join(missing))
@@ -83,8 +83,11 @@ def main() -> int:
     a.raise_for_status()
     step(f"Twilio account: {a.json().get('friendly_name')} ({a.json().get('type')})")
     if a.json().get("type") == "Trial":
-        print("Twilio says this account is a Trial. Elastic SIP Trunking needs an upgraded account.")
-        return 1
+        step("Trial account: calls can only go to verified numbers (checking yours below)")
+        ids = tw.get(f"{api}/OutgoingCallerIds.json").json().get("outgoing_caller_ids", [])
+        if not any(x["phone_number"] == to for x in ids):
+            print(f"STOP: {to} is not a Verified Caller ID on this trial. Add it in Twilio > Phone Numbers > Verified Caller IDs.")
+            return 1
     nums = [n for n in tw.get(f"{api}/IncomingPhoneNumbers.json", params={"PageSize": 50}).json().get("incoming_phone_numbers", [])
             if (n.get("capabilities") or {}).get("voice")]
     if not nums:
@@ -152,6 +155,10 @@ def main() -> int:
             step(f"Voice calls to {iso}: allowed")
 
     # 4) import the number into Agora
+    if not (env.get("AGORA_CUSTOMER_ID") and env.get("AGORA_CUSTOMER_SECRET")):
+        print("\nTwilio side done. Add AGORA_CUSTOMER_ID / AGORA_CUSTOMER_SECRET to .env and run this again to import "
+              "the number into Agora.")
+        return 0
     from app.agora import telephony  # noqa: E402 (uses .env via app.config)
     async def agora_import() -> str:
         existing = next((n for n in await telephony.list_numbers() if n.get("number") == num["phone_number"]), None)

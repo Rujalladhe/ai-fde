@@ -80,7 +80,7 @@ async def create(body: SessionIn):
 
 @router.get("/api/sessions")
 async def list_sessions():
-    rows = await get_db().sessions.find({}, {"llm_secret": 0, "transcript": 0, "events": 0}).sort("created_at", -1).to_list(30)
+    rows = await get_db().sessions.find({"sample": {"$ne": True}}, {"llm_secret": 0, "transcript": 0, "events": 0}).sort("created_at", -1).to_list(30)
     return rows
 
 

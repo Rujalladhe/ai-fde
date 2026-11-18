@@ -63,3 +63,33 @@ async def phone_chat_completions(sid: str, request: Request):
     body = await request.json()
     return StreamingResponse(sse(sid, body.get("messages", []), body.get("model", "implementai"), phone=True),
                              media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@router.post("/llm/{sid}/phone/tool/{name}")
+async def phone_tool(sid: str, name: str, request: Request):
+    """Tools of the Agora phone agent (Agora calls these while Claude talks to the specialist)."""
+    from ..session import escalation
+    sess = await state.get_session(sid)
+    secret = ((sess or {}).get("phone_call") or {}).get("secret")
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    if not sess or not secret or not isinstance(body, dict) or body.get("secret") != secret:
+        log.warning("phone tool auth failed for %s", sid)
+        raise HTTPException(401, "unauthorized")
+    args = body.get("arguments") or body.get("args") or body.get("parameters") or body
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            args = {}
+    log.info("phone tool %s for %s: %s", name, sid, {k: v for k, v in body.items() if k != "secret"})
+    if name == "confirmjoining":
+        eta = args.get("eta_minutes") if isinstance(args, dict) else None
+        await escalation.specialist_joining(sid, eta if isinstance(eta, int) else None)
+        return {"result": "Done: the customer has been told you're joining. Thank them and say goodbye."}
+    if name == "cannotjoin":
+        await escalation.specialist_cannot_join(sid, str((args or {}).get("note", ""))[:300] if isinstance(args, dict) else "")
+        return {"result": "Done: the customer has been told the team will follow up. Thank them and say goodbye."}
+    raise HTTPException(404, "unknown tool")

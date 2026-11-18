@@ -43,7 +43,8 @@ async def _req(method: str, path: str, body: dict | None = None, idem: str | Non
 
 
 async def list_numbers() -> list[dict]:
-    return (await _req("GET", "/numbers")).get("data", [])
+    data = (await _req("GET", "/numbers")).get("data", [])
+    return data.get("list", []) if isinstance(data, dict) else data   # live API nests the list: data.list
 
 
 async def import_number(number: str, hostname: str, transport: str, username: str, password: str) -> dict:
@@ -55,40 +56,50 @@ async def import_number(number: str, hostname: str, transport: str, username: st
     })
 
 
-def call_body(to: str, greeting: str, instructions: str, llm_url: str, llm_key: str) -> dict:
+def call_body(to: str, greeting: str, instructions: str, tool_base: str, tool_secret: str) -> dict:
+    """Agora runs Claude itself (approved Anthropic endpoint; Agora rejects custom LLM URLs in this API) and
+    speaks with Murf Falcon. The specialist's answer reaches us through the agent's tools (Agora calls tool_base)."""
     s = get_settings()
+
+    def tool(name: str, desc: str, props: dict) -> dict:
+        return {"type": "function", "name": name, "description": desc,
+                "parameters": {"type": "object", "properties": props, "required": []},
+                "execution": {"mode": "sync"},
+                "server": {"method": "POST", "url": f"{tool_base}/{name}", "body": {"secret": tool_secret},
+                           "timeout_ms": 8000}}
+
     return {
         "agent": {
             "instructions": instructions,
             "greeting": {"mode": "text", "on": "first_join", "delay_ms": 600, "text": greeting},
             "pipeline": {
                 "mode": "cascaded",
-                # Our own brain (Claude) behind an OpenAI-compatible endpoint
-                "llm": {"credential": {"mode": "byok", "fields": {"api_key": llm_key}},
-                        "vendor": "openai", "style": "openai", "url": llm_url, "model": s.claude_model,
+                # Verified live 2026-11-18: vendor "anthropic", model at llm.model, max_tokens in params.
+                "llm": {"credential": {"mode": "byok", "fields": {"api_key": s.anthropic_api_key}},
+                        "vendor": s.phone_llm_vendor, "style": "anthropic", "model": s.claude_model,
+                        "params": {"max_tokens": 300},
                         "max_history": 12,
-                        "failure_message": "Sorry, I didn't catch that. Can you join the call?"},
+                        "failure_message": "Sorry, I didn't catch that. Can you join the call?",
+                        "tools": [
+                            tool("confirmjoining", "Call this when the specialist agrees to join the live customer call.",
+                                 {"eta_minutes": {"type": "integer", "description": "Minutes until they join, if they said."}}),
+                            tool("cannotjoin", "Call this when the specialist says they can't join the live call now.",
+                                 {"note": {"type": "string", "description": "What they said, e.g. when they can follow up."}}),
+                        ]},
                 # Murf Falcon voice, same as in the meeting
                 "tts": {"credential": {"mode": "byok", "fields": {"api_key": s.murf_api_key}},
                         "vendor": "murf",
                         "params": {"voiceId": s.murf_voice_id, "model": "FALCON", "locale": "en-US"}},
             },
         },
-        "transport": {
-            "type": "telephony",
-            "from": s.agora_phone_number_id,
-            "to": to,
-            "call_policy": {"max_ring_duration_ms": 35000, "max_call_duration_seconds": 180,
-                            "max_silence_duration_ms": 20000,
-                            "end_call": {"on_user_request": True, "on_voicemail": True}},
-        },
-        "lifecycle": {"max_duration_ms": 240000},
+        # The Preview runtime rejected call_policy / lifecycle on telephony (InvalidModuleParameter), so they're omitted.
+        "transport": {"type": "telephony", "from": s.agora_phone_number_id, "to": to},
     }
 
 
-async def start_call(idem: str, to: str, greeting: str, instructions: str, llm_url: str, llm_key: str) -> dict:
+async def start_call(idem: str, to: str, greeting: str, instructions: str, tool_base: str, tool_secret: str) -> dict:
     """The Agora agent dials `to` and speaks `greeting` when they answer. Returns {agent_session_id, status}."""
-    return await _req("POST", "/sessions/ephemeral", call_body(to, greeting, instructions, llm_url, llm_key), idem=idem)
+    return await _req("POST", "/sessions/ephemeral", call_body(to, greeting, instructions, tool_base, tool_secret), idem=idem)
 
 
 async def get_session(agent_session_id: str) -> dict:
