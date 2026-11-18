@@ -46,6 +46,9 @@ export default function Agent() {
         <div className="brand">ImplementAI <span className="muted">· specialist view</span></div>
         <div className="row">
           <ModeBadge mode={session.mode} />
+          <button onClick={() => api(`/api/sessions/${sid}/test-call`, { method: "POST" })
+              .then((r) => setError(r.ok ? `Calling ${r.to}…` : r.not_connected ? `Phone not connected (would call ${r.would_call || "no number"})` : `Call failed: ${r.error}`))
+              .catch((e) => setError(e.message))}>📞 Test phone call</button>
           {!joined
             ? <button className="primary" onClick={join}>Join the call</button>
             : <>

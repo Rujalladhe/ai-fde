@@ -25,7 +25,7 @@ export type Guide = { _id: string; pack_id: string; type: "setup" | "fix" | "tou
 export type Expert = { topic: string; name: string; channel: string; handle: string };
 export type Pack = {
   _id: string; name: string; description: string; product_url: string; screen_only: boolean;
-  experts: Expert[]; human: { name: string; email: string; slack_id: string };
+  experts: Expert[]; human: { name: string; email: string; slack_id: string; phone?: string };
   jira_assignee_email: string; github_repo: string; docs: { id: string; title: string; chunks: number }[];
   guides: Guide[]; logo_url?: string;
 };

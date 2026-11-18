@@ -50,7 +50,7 @@ export function Transcript({ lines }: { lines: Line[] }) {
 
 const ICON: Record<string, string> = {
   tool: "🛠", test: "🧪", ticket: "🎫", human: "🙋", expert: "💬", mistake: "👀", step_done: "✅",
-  retry: "↻", highlight: "⭕", screen: "🖥", agent: "🤖", error: "⚠️", report: "📄", read: "🔎", guide: "🧭", unclear: "❓", session: "•",
+  retry: "↻", highlight: "⭕", screen: "🖥", agent: "🤖", error: "⚠️", report: "📄", read: "🔎", guide: "🧭", unclear: "❓", session: "•", phone: "📞", click: "👆",
 };
 
 export function Events({ events }: { events: Ev[] }) {

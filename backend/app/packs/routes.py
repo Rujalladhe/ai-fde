@@ -23,6 +23,7 @@ class Human(BaseModel):
     name: str = ""
     email: str = ""
     slack_id: str = ""
+    phone: str = ""          # E.164, e.g. +919812345678: the AI rings this number when it escalates
 
 
 class PackIn(BaseModel):

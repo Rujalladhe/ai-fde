@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     gmail_address: str = ""
     gmail_app_password: str = ""
     teams_webhook_url: str = ""
+    # Phone escalation (Twilio Programmable Voice; free trial works for calling your own verified number)
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
+    escalation_phone: str = ""      # fallback number to call if the pack's human has none (E.164, e.g. +9198...)
 
     def integrations(self) -> dict[str, bool]:
         return {
@@ -45,6 +50,8 @@ class Settings(BaseSettings):
             "github": bool(self.github_token),
             "gmail": bool(self.gmail_address and self.gmail_app_password),
             "teams": bool(self.teams_webhook_url),
+            "phone": bool(self.twilio_account_sid and self.twilio_auth_token and self.twilio_from_number
+                          and self.public_base_url and self.murf_api_key),
         }
 
 
