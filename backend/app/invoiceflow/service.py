@@ -77,7 +77,25 @@ async def create_invoice(account_id: str, customer_id: str, amount: float, send:
     doc = {"_id": f"INV-{n}{'-TEST' if test else ''}", "account_id": account_id, "customer_id": customer_id,
            "amount": float(amount), "status": status, "error": error, "test": test, "created_at": time.time()}
     await get_db().invoiceflow_invoices.insert_one(doc)
+    if status == "failed":
+        _report_failure(account_id, doc["_id"], error or "")
     return doc
+
+
+def _report_failure(account_id: str, invoice_id: str, error: str) -> None:
+    """Like a real SaaS: a failed delivery shows up in Sentry and in the Loki logs (when those keys are set).
+    That's the evidence the investigator finds later. Never blocks or breaks the product."""
+    from ..integrations import grafana, sentry
+    from ..ws import fire
+
+    async def go():
+        try:
+            await sentry.report_error(f"Invoice delivery failed: {error}", account_id, {"invoice": invoice_id})
+            await grafana.push_log(f"level=error account={account_id} invoice={invoice_id} msg=\"delivery failed\" "
+                                   f"reason=\"{error}\"", account_id)
+        except Exception:
+            pass
+    fire(go())
 
 
 async def add_recurring(account_id: str, customer_id: str, amount: float, every: str) -> dict:

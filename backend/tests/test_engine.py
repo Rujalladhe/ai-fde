@@ -36,14 +36,26 @@ async def test_mark_done_requires_screen_evidence():
     assert r["done"] is True and (await state.get_session(sid))["step_index"] == 1
 
 
-async def test_failed_test_escalates_to_human_and_ticket():
+async def test_failed_test_investigates_then_asks_the_team_then_a_human(monkeypatch):
+    from app import ws
+    from app.session import escalation
+    fired = []
+    monkeypatch.setattr(ws, "fire", lambda coro: fired.append(coro))
+    monkeypatch.setattr(escalation, "fire", lambda coro: coro.close())   # don't start the real 60 s Slack wait
     sid = await _new()
     r = await tools.run_tool(sid, "run_test", {"test_id": "send_test_invoice"})
-    assert r["passed"] is False and "escalated" in r
+    assert r["passed"] is False and "Investigating" in r["escalated"]
+    inv = [c for c in fired if c.__name__ == "investigate_then_escalate"]
+    for c in fired:
+        if c not in inv:
+            c.close()                                      # the demo product's Sentry/Loki report (not connected)
+    await inv[0]                                           # the investigation (nothing connected, no past case)
     s = await state.get_session(sid)
-    assert s["mode"] == "handoff"
-    assert s["ticket"]["local_id"].startswith("LOCAL-")   # Jira not connected in tests
-    assert "acme-invoces" in s["ticket"]["description"]
+    assert s["investigation"]["found"] is False and s["mode"] == "waiting_expert"   # -> the team is asked
+    await escalation.call_human(sid, "No answer from the team")                  # (what the Slack timeout does)
+    s = await state.get_session(sid)
+    assert s["mode"] == "handoff" and s["ticket"]["local_id"].startswith("LOCAL-")   # Jira not connected in tests
+    assert "acme-invoces" in s["ticket"]["description"] and "AI investigation: not found" in s["ticket"]["description"]
 
 
 async def test_screen_only_pack_has_no_tests():

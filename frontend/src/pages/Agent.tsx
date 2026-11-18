@@ -4,13 +4,14 @@ import { IAgoraRTCRemoteUser } from "agora-rtc-sdk-ng";
 import { api, withKey } from "../lib/api";
 import { Call, joinCall, leaveCall } from "../lib/agora";
 import { useSession } from "../lib/useSession";
+import { AgentGraph } from "../components/AgentGraph";
 import { Events, ModeBadge, Steps, Transcript } from "../components/Panels";
 import { Markdown } from "../components/Markdown";
 
 /** The human specialist's view: live screen, transcript, current step, everything the AI learned. */
 export default function Agent() {
   const { sid = "" } = useParams();
-  const { session, guide, frameTick } = useSession(sid);
+  const { session, guide, frameTick, runs, latency } = useSession(sid);
   const call = useRef<Call | null>(null);
   const videoEl = useRef<HTMLDivElement>(null);
   const [joined, setJoined] = useState(false);
@@ -64,7 +65,9 @@ export default function Agent() {
       {error && <div className="error" role="alert">{error}</div>}
       <div className="agent-grid">
         <section className="card screen-view">
-          <h3>Customer's screen {liveVideo ? <span className="badge live">LIVE</span> : <span className="muted small">(latest snapshot)</span>}</h3>
+          <h3>Customer's screen {liveVideo ? <span className="badge live">LIVE</span> : <span className="muted small">(latest snapshot)</span>}
+            {latency.n > 0 && <span className="badge" title="From the screen changing to the AI knowing (capture, upload, OCR, privacy masking, checks)">
+              👁 sees changes in {latency.median_ms} ms (p90 {latency.p90_ms} ms)</span>}</h3>
           <div ref={videoEl} className="video" style={{ display: liveVideo ? "block" : "none" }} />
           {!liveVideo && (frameTick || session.screen_shared
             ? <img className="snapshot" src={withKey(`/api/sessions/${sid}/frame.jpg?t=${frameTick}`)} alt="Latest customer screen" />
@@ -96,6 +99,7 @@ export default function Agent() {
             <button type="submit">Say</button>
           </form>
         </section>
+        {runs.filter((r) => r.graph === "investigate").slice(0, 1).map((r) => <AgentGraph key={r._id} run={r} />)}
         <section className="card">
           <h3>What the AI did</h3>
           <Events events={session.events} />

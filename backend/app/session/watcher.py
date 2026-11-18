@@ -110,7 +110,7 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
             await _say_next(sid, "That looks right. Wait, I'll test it.")
             res = await tools.run_test_core(sid, step["test_id"])
             if not res.get("passed"):
-                await voice.say(sid, "The test didn't pass, so I'm bringing in a specialist. Please stay on the call.")
+                await voice.say(sid, "Hmm, the test didn't pass. Give me a moment, I'm looking into why.")
                 return
             await state.advance_if(sid, idx)
             await voice.say(sid, f"The test passed. {guide.get('done_message', '')}")
@@ -132,7 +132,7 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
                 await voice.say(sid, f"The test passed: {res['detail']} {guide.get('done_message', '')}")
                 await escalation.finish(sid, "Resolved: test passed")
             else:
-                await voice.say(sid, "The test didn't pass, so I'm bringing in a specialist. Please stay on the call.")
+                await voice.say(sid, "Hmm, the test didn't pass. Give me a moment, I'm looking into why.")
             return
         await _say_next(sid, f"Nice, that worked. Next: {nxt['instruction']}")
     except Exception:

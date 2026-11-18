@@ -40,3 +40,48 @@ async def create_issue(summary: str, description: str, assignee_email: str = "",
                          headers={"X-Atlassian-Token": "no-check"},
                          files={"file": ("screen.jpg", screenshot, "image/jpeg")})
     return {"ok": True, "key": key, "url": f"{base}/browse/{key}"}
+
+
+def adf_text(node) -> str:
+    """Atlassian Document Format -> plain text (comments and descriptions)."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, list):
+        return " ".join(adf_text(n) for n in node)
+    if not isinstance(node, dict):
+        return ""
+    if node.get("type") == "text":
+        return node.get("text", "")
+    return " ".join(t for t in (adf_text(c) for c in node.get("content", [])) if t)
+
+
+def jql_for(text: str, project: str) -> str:
+    words = " ".join(w for w in "".join(ch if ch.isalnum() or ch in " .-@" else " " for ch in text).split() if len(w) > 2)[:200]
+    return f'project = "{project}" AND text ~ "{words}" ORDER BY updated DESC'
+
+
+async def search_issues(text: str, limit: int = 5) -> dict:
+    """Past tickets about this problem, with status, resolution and the last comments (how it was solved)."""
+    s = get_settings()
+    jql = jql_for(text, s.jira_project_key or "PROJECT")
+    if not s.integrations()["jira"]:
+        return not_connected("jira", {"jql": jql})
+    base = s.jira_base_url.rstrip("/")
+    async with httpx.AsyncClient(timeout=15, auth=(s.jira_email, s.jira_api_token)) as c:
+        r = await c.get(f"{base}/rest/api/3/search/jql", params={
+            "jql": jql, "maxResults": limit, "fields": "summary,status,resolution,resolutiondate,comment,description"})
+        if r.status_code >= 400:
+            return {"ok": False, "error": f"Jira {r.status_code}: {r.text[:200]}", "jql": jql}
+        out = []
+        for it in r.json().get("issues", []):
+            f = it.get("fields", {})
+            comments = (f.get("comment") or {}).get("comments", [])
+            out.append({
+                "key": it["key"], "url": f"{base}/browse/{it['key']}", "summary": f.get("summary"),
+                "status": (f.get("status") or {}).get("name"), "resolution": (f.get("resolution") or {}).get("name"),
+                "resolved_at": f.get("resolutiondate"),
+                "description": adf_text(f.get("description"))[:500],
+                "last_comments": [{"by": (cm.get("author") or {}).get("displayName"), "text": adf_text(cm.get("body"))[:500]}
+                                  for cm in comments[-3:]],
+            })
+    return {"ok": True, "jql": jql, "issues": out}

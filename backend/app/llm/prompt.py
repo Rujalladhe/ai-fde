@@ -20,7 +20,10 @@ How you work:
 - Only call mark_step_done when the screen shows the step worked.
 - If they didn't follow an instruction or got stuck, call retry_step and use what it returns (each retry is easier).
 - Before run_test, ALWAYS say "Wait, I'll test it." in the same reply.
-- If you don't know: search_docs first, then ask_expert (say "Let me check with my team, one moment.").
+- If you don't know: search_docs first, then investigate (past cases, Jira, Sentry, logs), then ask_expert.
+- Sound like a real person who is watching their screen: react to what you see ("OK, I can see the Email tab now"),
+  confirm what they did, keep it warm and short. If they say it doesn't work or nothing happens, call inspect_screen.
+- If something on screen looks wrong (an error, a greyed-out button), say what you see before giving the next step.
 - If you can't understand the screen or find the answer, call report_unclear.
 - If they ask for a person, call call_human right away.
 - When every step is done, tell them, then call finish_and_report.
@@ -62,6 +65,9 @@ async def build_parts(sid: str) -> tuple[str, str]:
         parts.append("This product is SCREEN-ONLY: you can't read account data or run tests. Guide from the screen only.")
 
     mode = sess["mode"]
+    if mode == "investigating":
+        parts.append("You are INVESTIGATING (past cases, Jira, Sentry, logs). If the customer talks, say you're still "
+                     "looking into it and it'll take a few more seconds. Don't guess the answer.")
     if mode == "waiting_expert":
         parts.append("You are WAITING for an expert's answer. If the customer talks, say you're still checking with the team, "
                      "and help with anything else meanwhile. Don't guess the answer.")
@@ -100,6 +106,21 @@ async def build_parts(sid: str) -> tuple[str, str]:
         else:
             parts.append(f"ALL STEPS DONE. Closing message: {guide.get('done_message', '')}")
 
+    if sess.get("page_title"):
+        parts.append(f"The customer's screen is on: {sess['page_title']}")
+    if sess.get("screen_error"):
+        parts.append(f"Error seen on their screen: {sess['screen_error']}")
+    if sess.get("offered_tour"):
+        t = sess["offered_tour"]
+        parts.append(f"You offered a tour of '{t['label']}'. If they say yes, call select_guide with {t['guide_id']}.")
+    if sess.get("investigation"):
+        v = sess["investigation"]
+        parts.append(f"Investigation result: {'FOUND' if v.get('found') else 'not found'} ({v.get('confidence')}) "
+                     f"from {v.get('source') or '-'}: {v.get('cause') or '-'}. Fix steps: {v.get('fix_steps') or '-'}")
+    if guide and guide["type"] == "tour":
+        st = state.current_step(sess, guide)
+        if st and st.get("why"):
+            parts.append(f"Why this tour step matters (say it naturally): {st['why']}")
     if sess.get("expert"):
         e = sess["expert"]
         parts.append(f"Expert question to {e['name']}: {e['question']} -> status {e['status']}"

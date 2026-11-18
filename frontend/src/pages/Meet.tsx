@@ -176,6 +176,9 @@ export default function Meet() {
           <Steps session={session} guide={guide} />
         </section>
         <Highlight session={session} />
+        {runs.find((r) => r.graph === "investigate" && r.status === "running") && (
+          <AgentGraph run={runs.find((r) => r.graph === "investigate" && r.status === "running")!} compact />
+        )}
         {session.ticket && (
           <section className="ticket">🎫 Ticket <b>{session.ticket.key || session.ticket.local_id}</b> created</section>
         )}

@@ -41,8 +41,15 @@ SCHEMAS = [
         {"target_text": {"type": "string", "description": "The visible text of the button or field"}}, ["target_text"]),
     _fn("report_unclear", "You can't understand the screen or can't find the answer.",
         {"what": {"type": "string"}}, ["what"]),
+    _fn("investigate", "Look for the cause and fix in past solved cases, Jira tickets, Sentry errors and the logs for "
+        "this account (takes a few seconds; the answer is spoken when ready). Use when the docs don't explain the "
+        "problem, BEFORE asking an expert. Tell the customer: 'Let me look into this, one moment.'",
+        {"problem": {"type": "string", "description": "The problem in one sentence, with any error text"}}, ["problem"]),
+    _fn("inspect_screen", "Look closely at the customer's screen to answer a visual question (is a button greyed out, "
+        "is something loading, is a field empty, what does this popup say).",
+        {"question": {"type": "string"}}, ["question"]),
     _fn("ask_expert", "Ask the right expert at the company a question (Slack/Teams/email). Use when unsure and "
-        "the docs don't answer it. Tell the customer: 'Let me check with my team, one moment.'",
+        "the docs and investigate didn't answer it. Tell the customer: 'Let me check with my team, one moment.'",
         {"question": {"type": "string"}, "topic": {"type": "string"}}, ["question", "topic"]),
     _fn("create_jira_ticket", "Create a Jira ticket with everything learned so far.",
         {"summary": {"type": "string"}, "reason": {"type": "string"}}, ["summary", "reason"]),
@@ -79,9 +86,12 @@ async def run_test_core(sid: str, test_id: str) -> dict:
     await state.add_event(sid, "test", f"Test {test_id} {'PASSED' if res['passed'] else 'FAILED'}: {res['detail']}", entry)
     await hub.publish(sid, "state", state.public(await state.get_session(sid)))
     if not res["passed"]:
-        # Policy: the test fails after the fix was tried -> bring a human (deterministic, not up to the model).
-        await escalation.call_human(sid, f"Test {test_id} failed after the fix: {res['detail']}")
-        res["escalated"] = "A human has been called. Tell the customer you're bringing in a specialist."
+        # Policy: the test fails after the fix was tried -> investigate (past cases, Jira, Sentry, logs), then the
+        # expert on Slack -> phone -> a human. Deterministic, not up to the model.
+        from ..ws import fire
+        fire(escalation.investigate_then_escalate(sid, f"Test {test_id} failed after the fix: {res['detail']}"))
+        res["escalated"] = ("Investigating now. Tell the customer the test didn't pass and you're looking into why "
+                            "(past cases and tickets); don't promise a fix yet.")
     return res
 
 
@@ -207,6 +217,17 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
             return {"escalated": await escalation.call_human(sid, f"AI could not understand twice: {args.get('what', '')}"),
                     "say": "Tell the customer you're bringing in a specialist and to please stay on the call."}
         return {"note": "Try search_docs, or ask_expert."}
+
+    if name == "investigate":
+        from ..ws import fire
+        fire(escalation.investigate_then_escalate(sid, args.get("problem", "")))
+        return {"started": True, "say": "Tell the customer you're looking into it, one moment. The answer is spoken "
+                                        "automatically when the search finishes; don't guess meanwhile."}
+
+    if name == "inspect_screen":
+        from ..session import observer
+        seen = await observer.inspect(sid, args.get("question", ""))
+        return {"seen": seen or "Nothing unusual or blocking on the screen."}
 
     if name == "ask_expert":
         return await escalation.ask_expert(sid, args.get("question", ""), args.get("topic", ""))

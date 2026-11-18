@@ -10,6 +10,7 @@ export function useSession(sid: string) {
   const [pointerConnected, setPointerConnected] = useState(false);   // the extension is listening to THIS session
   const [runs, setRuns] = useState<Record<string, AgentRun>>({});     // agent teams working on this session
   const [actions, setActions] = useState<TeachAction[]>([]);           // teach mode: what the expert did
+  const [latency, setLatency] = useState<{ n: number; median_ms?: number; p90_ms?: number; last_ms?: number }>({ n: 0 });
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
@@ -28,7 +29,7 @@ export function useSession(sid: string) {
         else if (event === "transcript")
           setSession((s) => (s ? { ...s, transcript: [...s.transcript, data as Line] } : s));
         else if (event === "event") setSession((s) => (s ? { ...s, events: [...s.events, data as Ev] } : s));
-        else if (event === "frame") setFrameTick(data.ts);
+        else if (event === "frame") { setFrameTick(data.ts); if (data.latency) setLatency(data.latency); }
         else if (event === "pointer") setPointerConnected(!!data.connected);
         else if (event === "agent_run") setRuns((r) => ({ ...r, [data._id]: data as AgentRun }));
         else if (event === "teach_action") setActions((a) => (a.some((x) => x.id === data.id) ? a : [...a, data as TeachAction]));
@@ -45,5 +46,5 @@ export function useSession(sid: string) {
   }, [session?.guide_id]);
 
   const runList = Object.values(runs).sort((a, b) => b.started_at - a.started_at);
-  return { session, guide, frameTick, connected, pointerConnected, runs: runList, actions };
+  return { session, guide, frameTick, connected, pointerConnected, runs: runList, actions, latency };
 }

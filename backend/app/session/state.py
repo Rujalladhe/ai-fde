@@ -10,13 +10,14 @@ MAX_TRIES = 3          # per step: normal -> simpler + location -> circled scree
 MAX_SHARE_ASKS = 3     # asks to share the screen before escalating
 MAX_UNCLEAR = 2        # "can't understand / can't find answer" twice in a row -> human
 
-MODES = ("guiding", "waiting_expert", "handoff", "done")
+MODES = ("guiding", "investigating", "waiting_expert", "handoff", "done")
 
 PUBLIC_FIELDS = (
     "_id", "pack_id", "guide_id", "guide_type", "customer_name", "account_id", "channel", "agent_id",
     "step_index", "tries", "mode", "screen_shared", "share_asks", "unclear_count", "test_results",
     "events", "transcript", "highlight", "ticket", "report", "human_joined", "created_at", "expert", "usage",
-    "focus_target", "kind", "language", "teach", "returning",
+    "focus_target", "kind", "language", "teach", "returning", "investigation", "page_title", "screen_error",
+    "offered_tour",
 )
 
 

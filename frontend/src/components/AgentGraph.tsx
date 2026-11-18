@@ -3,10 +3,12 @@ import { AgentRun } from "../lib/api";
 const TITLE: Record<string, string> = {
   learn: "Learning team: turning the demo into a guide",
   reflect: "Reflection team: learning from this call",
+  investigate: "Investigation: looking for the cause before asking anyone",
 };
 const LOOP: Record<string, string> = {
   learn: "Checker ⇄ Fixer loop until every step matches the real screen (max 2 rounds)",
-  reflect: "A smooth call skips the Coach: nothing to learn, no tokens spent",
+  reflect: "A smooth call skips the Coach; the Case writer stores every solved problem for next time",
+  investigate: "Past cases, Jira, Sentry and Grafana are searched at the same time; no answer → Slack → phone → a human",
 };
 const ICON: Record<string, string> = { waiting: "○", working: "◐", done: "✓", failed: "✕", skipped: "–" };
 

@@ -50,7 +50,8 @@ export function Transcript({ lines }: { lines: Line[] }) {
 
 const ICON: Record<string, string> = {
   tool: "🛠", test: "🧪", ticket: "🎫", human: "🙋", expert: "💬", mistake: "👀", step_done: "✅",
-  retry: "↻", highlight: "⭕", screen: "🖥", agent: "🤖", error: "⚠️", report: "📄", read: "🔎", guide: "🧭", unclear: "❓", session: "•", phone: "📞", click: "👆",
+  retry: "↻", highlight: "⭕", privacy: "🔒", remark: "💬", inspect: "🔍", investigate: "🕵️", tour: "🧭",
+  phone: "📞", language: "🌐", click: "👆", recorded: "⏺", screen: "🖥", agent: "🤖", error: "⚠️", report: "📄", read: "🔎", guide: "🧭", unclear: "❓", session: "•",
 };
 
 export function Events({ events }: { events: Ev[] }) {
@@ -68,6 +69,6 @@ export function Events({ events }: { events: Ev[] }) {
 }
 
 export function ModeBadge({ mode }: { mode: string }) {
-  const label: Record<string, string> = { guiding: "Guiding", waiting_expert: "Checking with the team…", handoff: "Bringing in a specialist…", done: "Finished" };
+  const label: Record<string, string> = { guiding: "Guiding", investigating: "Looking into it…", waiting_expert: "Checking with the team…", handoff: "Bringing in a specialist…", done: "Finished" };
   return <span className={`badge mode-${mode}`}>{label[mode] || mode}</span>;
 }

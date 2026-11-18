@@ -29,6 +29,7 @@ NODES = [
     {"id": "coach", "label": "Coach", "role": "Turns the call into lessons", "ai": True},
     {"id": "reviewer", "label": "Reviewer", "role": "Drops invalid or known lessons", "ai": False},
     {"id": "librarian", "label": "Librarian", "role": "Saves lessons; adds expert answers to the knowledge base", "ai": False},
+    {"id": "case", "label": "Case writer", "role": "Stores how this problem was solved, for next time", "ai": True},
     {"id": "memory", "label": "Memory", "role": "Remembers this customer for next time", "ai": False},
 ]
 
@@ -50,6 +51,19 @@ class Reflection(BaseModel):
     lessons: list[Lesson] = Field(description="0-4 lessons; only ones this call clearly supports")
     customer_note: str = Field(description="One sentence to remember about this customer for next time "
                                            "(preferences, setup, what's left to do); no sensitive data")
+
+
+class Case(BaseModel):
+    symptom: str = Field(description="What the customer saw or said, in their words (e.g. 'invoices not delivered, "
+                                     "status Failed')")
+    root_cause: str = Field(description="The real cause found (e.g. 'typo in the sender domain: acme-invoces.com')")
+    fix: str = Field(description="How it was fixed, one or two sentences")
+    steps: list[str] = Field(default_factory=list, description="The fix as short steps")
+    keywords: str = Field(description="Words a future customer or error message might contain")
+
+
+CASE_SYSTEM = """You write a short case note after a support call was RESOLVED, so the next time someone has the same
+problem, the AI can say "we solved this before, here's how". Only facts from the call; no customer personal data."""
 
 
 class ReflectState(TypedDict, total=False):
@@ -213,18 +227,34 @@ def build(run: dict):
             upsert=True)
         return {"_detail": f"Remembered {sess.get('customer_name')}" + (f": {note}" if note else "")}
 
+    async def case(state: ReflectState):
+        f = state["facts"]
+        if not (f.get("outcome") or "").lower().startswith("resolved"):
+            return {"_detail": "Not resolved, so there's no solution to store"}
+        db = get_db()
+        sess = await db.sessions.find_one({"_id": state["session_id"]})
+        text = ("Facts:\n" + "\n".join(f"{k}: {v}" for k, v in f.items() if k != "transcript")
+                + f"\nInvestigation: {sess.get('investigation') or '-'}\n\nTranscript:\n" + "\n".join(f["transcript"]))
+        c = await llm.ask(Case, CASE_SYSTEM, text, run=run, effort="low", max_tokens=1200)
+        from . import cases  # local import: keeps the graph module light
+        await cases.add(sess["pack_id"], c.model_dump(), sess["_id"], sess.get("guide_id"))
+        return {"_detail": f"Saved: {c.root_cause}"}
+
     def after_analyst(state: ReflectState) -> str:
-        return "coach" if llm.enabled() and interesting(state["facts"]) else "memory"
+        if not llm.enabled():
+            return "memory"
+        return "coach" if interesting(state["facts"]) else "case"
 
     g = StateGraph(ReflectState)
     for nid, fn in [("analyst", analyst), ("coach", coach), ("reviewer", reviewer), ("librarian", librarian),
-                    ("memory", memory)]:
+                    ("case", case), ("memory", memory)]:
         g.add_node(nid, progress.instrument(run, nid, fn))
     g.add_edge(START, "analyst")
-    g.add_conditional_edges("analyst", after_analyst, {"coach": "coach", "memory": "memory"})
+    g.add_conditional_edges("analyst", after_analyst, {"coach": "coach", "case": "case", "memory": "memory"})
     g.add_edge("coach", "reviewer")
     g.add_edge("reviewer", "librarian")
-    g.add_edge("librarian", "memory")
+    g.add_edge("librarian", "case")
+    g.add_edge("case", "memory")
     g.add_edge("memory", END)
     return g.compile()
 

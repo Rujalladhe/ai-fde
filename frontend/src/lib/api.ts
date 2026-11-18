@@ -73,7 +73,7 @@ export type Session = {
 export type Lang = { code: string; name: string; native: string };
 export type RunNode = { id: string; label: string; role: string; ai: boolean };
 export type AgentRun = {
-  _id: string; graph: "learn" | "reflect"; session_id: string; subject: string; status: "running" | "done" | "failed";
+  _id: string; graph: "learn" | "reflect" | "investigate"; session_id: string; subject: string; status: "running" | "done" | "failed";
   layout: RunNode[]; nodes: Record<string, { status: "waiting" | "working" | "done" | "failed" | "skipped"; detail: string }>;
   log: { ts: number; node: string; status: string; detail: string }[]; usage?: { calls?: number; input_tokens?: number; output_tokens?: number };
   started_at: number; finished_at: number | null; result?: any;

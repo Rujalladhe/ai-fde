@@ -64,6 +64,31 @@ async def ask_expert(sid: str, question: str, topic: str) -> dict:
     return {"asked": expert["name"], "channel": expert["channel"], "link": link, "delivery": sent}
 
 
+async def investigate_then_escalate(sid: str, problem: str) -> dict:
+    """Look for the answer first (past cases, Jira, Sentry, Grafana). Found -> tell the customer and keep guiding.
+    Not found -> ask the expert on Slack (-> phone after a minute -> a human)."""
+    from ..agents.investigate import run_investigation  # local import: avoid cycle
+    sess = await state.get_session(sid)
+    if sess["mode"] in ("investigating", "handoff", "done"):
+        return {"already": sess["mode"]}
+    await state.update(sid, {"mode": "investigating"})
+    await state.add_event(sid, "investigate", f"Investigating: {problem}")
+    v = await run_investigation(sid, problem)
+    sess = await state.get_session(sid)
+    if sess["mode"] != "investigating":          # the customer asked for a person meanwhile
+        return v
+    if v.get("found") and v.get("confidence") in ("medium", "high"):
+        await state.update(sid, {"mode": "guiding"})
+        await state.add_event(sid, "investigate", f"Found it in {v.get('source') or 'our records'}: {v.get('cause')}")
+        await voice.say(sid, v.get("say") or f"I found it: {v.get('cause')}")
+        return v
+    await state.update(sid, {"mode": "guiding"})
+    await voice.say(sid, "I couldn't find this in our past cases or tickets, so let me check with my team. One moment.")
+    q = (v.get("question_for_expert") or problem).strip()
+    await ask_expert(sid, q if len(q) <= 220 else q[:217].rsplit(" ", 1)[0] + "…", "")
+    return v
+
+
 async def answer_question(qid: str, answer: str, by: str = "web") -> bool:
     res = await get_db().expert_questions.update_one(
         {"_id": qid, "status": {"$in": ["open", "calling"]}},
@@ -158,6 +183,12 @@ def _ticket_text(sess: dict, pack: dict, guide: dict | None, reason: str) -> str
     if sess.get("expert"):
         e = sess["expert"]
         lines.append(f"Asked {e['name']}: {e['question']} -> {e.get('answer') or e.get('status')}")
+    if sess.get("investigation"):
+        v = sess["investigation"]
+        ev = v.get("evidence") or {}
+        lines.append(f"AI investigation: {'found' if v.get('found') else 'not found'} "
+                     f"({v.get('confidence')}): {v.get('cause') or '-'}. Checked {ev.get('cases', 0)} past cases, "
+                     f"Jira {ev.get('jira') or '-'}, {ev.get('sentry', 0)} Sentry issues, {ev.get('logs', 0)} log lines.")
     lines.append("Last conversation:")
     from ..vision.redact import mask_text  # secrets said or typed never reach Jira
     for line in sess.get("transcript", [])[-10:]:
@@ -279,6 +310,11 @@ def build_report(sess: dict, pack: dict, guide: dict | None, outcome: str) -> st
         e = sess["expert"]
         out += ["## Expert consulted", f"- {e['name']} ({e['channel']}): {e['question']}",
                 f"- Answer: {e.get('answer') or e.get('status')}", ""]
+    if sess.get("investigation"):
+        v = sess["investigation"]
+        out += ["## What the AI investigated", f"- Problem: {v.get('problem')}",
+                f"- Result: {'found in ' + (v.get('source') or 'our records') if v.get('found') else 'no known fix'}",
+                *( [f"- Cause: {v['cause']}"] if v.get("cause") else []), ""]
     if sess.get("ticket"):
         out += ["## Ticket", f"- {ticket_label(sess['ticket'])} {sess['ticket'].get('url', '')}", ""]
     if guide and guide.get("done_message") and outcome.lower().startswith("resolved"):

@@ -126,6 +126,9 @@ async def test_reflection_learns_and_remembers(monkeypatch):
     monkeypatch.setattr(llm, "enabled", lambda: True)
 
     async def coach(model_cls, system, content, run=None, **kw):
+        if model_cls is reflect.Case:
+            return reflect.Case(symptom="invoices not delivered", root_cause="typo in sender domain",
+                                fix="corrected the sender email", keywords="sender domain not verified invoices")
         assert "Retry 2 on step 1" in content
         return reflect.Reflection(summary="Customer struggled to find Settings.", customer_note="Prefers Hindi.", lessons=[
             reflect.Lesson(kind="hint", step_index=0, title="Settings is hard to find",
@@ -158,14 +161,20 @@ async def test_smooth_call_skips_the_coach(monkeypatch):
     monkeypatch.setattr(escalation, "fire", lambda coro: coro.close())
     monkeypatch.setattr(llm, "enabled", lambda: True)
 
-    async def never(*a, **k):
-        raise AssertionError("the Coach should not run for a perfect call")
-    monkeypatch.setattr(llm, "ask", never)
+    async def only_case(model_cls, *a, **k):
+        assert model_cls is reflect.Case, "the Coach should not run for a perfect call"
+        return reflect.Case(symptom="needed help sending invoices", root_cause="sender email typo",
+                            fix="fixed the sender email in Settings", keywords="invoices delivery sender")
+    monkeypatch.setattr(llm, "ask", only_case)
     s = await state.create_session("invoiceflow", "Sam", "invoiceflow-fix-delivery", "acme-sam")
     await escalation.finish(s["_id"], "Resolved: test passed")
     assert await reflect.run_reflection(s["_id"]) == {"lessons": 0}
     run = await get_db().agent_runs.find_one({"session_id": s["_id"], "graph": "reflect"})
     assert run["nodes"]["coach"]["status"] == "skipped" and run["nodes"]["memory"]["status"] == "done"
+    assert run["nodes"]["case"]["status"] == "done"                     # a smooth call still teaches a solution
+    from app.agents import cases
+    found = await cases.search("invoiceflow", "my invoices are not sent, sender problem")
+    assert any(c["fix"].startswith("fixed the sender email") for c in found)
 
 
 async def test_language_switch_rejoins_agent(monkeypatch):

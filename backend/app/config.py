@@ -34,6 +34,20 @@ class Settings(BaseSettings):
     jira_api_token: str = ""
     jira_project_key: str = ""
     jira_assignee_email: str = ""
+    # Root-cause search (the investigator). Sentry: auth token (project:read, event:read) + org/project slugs;
+    # SENTRY_DSN lets the demo product report its errors. Grafana: service-account token + the Loki datasource uid;
+    # LOKI_PUSH_* lets the demo product send log lines (Grafana Cloud > Loki > Send logs).
+    sentry_auth_token: str = ""
+    sentry_org: str = ""
+    sentry_project: str = ""
+    sentry_api_url: str = "https://sentry.io"
+    sentry_dsn: str = ""
+    grafana_url: str = ""
+    grafana_token: str = ""
+    grafana_loki_uid: str = ""
+    loki_push_url: str = ""
+    loki_user: str = ""
+    loki_token: str = ""
     slack_bot_token: str = ""
     slack_channel_id: str = ""
     github_token: str = ""
@@ -69,6 +83,8 @@ class Settings(BaseSettings):
             "github": bool(self.github_token),
             "gmail": bool(self.gmail_address and self.gmail_app_password),
             "teams": bool(self.teams_webhook_url),
+            "sentry": bool(self.sentry_auth_token and self.sentry_org and self.sentry_project),
+            "grafana": bool(self.grafana_url and self.grafana_token and self.grafana_loki_uid),
             "phone": bool(self.agora_customer_id and self.agora_customer_secret and self.agora_phone_number_id
                           and self.public_base_url and self.murf_api_key),
         }
