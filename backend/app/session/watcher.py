@@ -6,7 +6,7 @@ import time
 
 from ..vision import ocr
 from ..ws import fire
-from . import escalation, state, voice
+from . import escalation, observer, state, voice
 
 log = logging.getLogger("watcher")
 NAG_EVERY_S = 20
@@ -50,10 +50,19 @@ async def _nag_loop(sid: str) -> None:
             await state.update(sid, {"share_asks": n + 1})
             await voice.say(sid, SHARE_ASKS[n])
             last_ask = time.time()
+        elif sess["mode"] == "guiding" and sess.get("screen_shared"):
+            await observer.tick(sid)
         await asyncio.sleep(4)
 
 
 async def on_frame(sid: str, frame: dict) -> None:
+    await _step_checks(sid, frame)
+    if frame.get("changed"):
+        # After the step checks, so an automatic step change (which marks the session busy) goes first.
+        fire(observer.on_frame(sid, frame))
+
+
+async def _step_checks(sid: str, frame: dict) -> None:
     if not frame.get("changed") or sid in _busy:
         return
     sess = await state.get_session(sid)

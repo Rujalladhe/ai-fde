@@ -1,7 +1,7 @@
 import json
 import logging
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, WebSocket
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -10,7 +10,7 @@ from ..agora.token import AGENT_UID, CUSTOMER_UID, HUMAN_UID, SCREEN_UID, build_
 from ..config import get_settings
 from ..db import get_db
 from ..llm import brain
-from ..vision import ocr
+from ..vision import latency, ocr
 from ..ws import fire, hub
 from .. import i18n
 from ..learn import recorder
@@ -43,6 +43,10 @@ class ScreenIn(BaseModel):
 
 class AnswerIn(BaseModel):
     answer: str
+
+
+class MotionIn(BaseModel):
+    score: float = 0
 
 
 class PointIn(BaseModel):
@@ -166,17 +170,40 @@ async def screen(sid: str, body: ScreenIn):
     return {"ok": True}
 
 
+_hidden_said: dict[str, int] = {}
+
+
 @router.post("/api/sessions/{sid}/frame")
-async def frame(sid: str, file: UploadFile = File(...)):
+async def frame(sid: str, file: UploadFile = File(...), captured_at: float = Form(0)):
+    """captured_at: browser time (ms) when the frame was grabbed, to measure screen change -> AI knows."""
     await _sess(sid)
     data = await file.read()
     if len(data) > 6 * 1024 * 1024:
         raise HTTPException(413, "frame too large")
     f = await ocr.store_frame(sid, data)
     if f["changed"]:
-        await hub.publish(sid, "frame", {"ts": f["ts"], "words": len(f["items"])})
+        if f["hidden"] and f["hidden"] != _hidden_said.get(sid):
+            await state.add_event(sid, "privacy", f"🔒 Hid {f['hidden']} secret(s) on screen (blurred before anyone sees it)")
+        _hidden_said[sid] = f["hidden"]
         await watcher.on_frame(sid, f)
-    return {"changed": f["changed"], "words": len(f["items"])}
+    lat = latency.record(sid, captured_at)
+    if f["changed"]:
+        await hub.publish(sid, "frame", {"ts": f["ts"], "words": len(f["items"]), "latency_ms": lat,
+                                         "latency": latency.summary(sid)})
+    return {"changed": f["changed"], "words": len(f["items"]), "latency_ms": lat}
+
+
+@router.post("/api/sessions/{sid}/motion")
+async def motion(sid: str, body: MotionIn):
+    """Tiny 'the mouse moved / nothing changed' signal from the browser (no image)."""
+    from . import observer
+    observer.on_motion(sid, body.score)
+    return {"ok": True}
+
+
+@router.get("/api/sessions/{sid}/latency")
+async def frame_latency(sid: str):
+    return latency.summary(sid)
 
 
 @router.get("/api/sessions/{sid}/frame.jpg")

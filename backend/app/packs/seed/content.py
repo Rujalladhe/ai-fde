@@ -76,6 +76,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "where": "the tabs under the page title",
                     "target_text": "Email",
                     "success_text": "Sender email",
+                    "page_text": "Workspace settings",
                     "mistakes": [],
                 },
                 {
@@ -85,6 +86,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "where": "the Sender email box in the middle of the page",
                     "target_text": "Sender email",
                     "success_text": "Settings saved",
+                    "page_text": "Workspace settings",
                     "mistakes": [
                         {"pattern": r"acme-?invoice\.com", "say": "I think there's a small typo: it says acme-invoice dot com. It needs an s: acme-invoices dot com."},
                         {"pattern": r"acme-invoices\.co(?!m)", "say": "Almost! The address ends in dot co. It should end in dot com."},
@@ -132,6 +134,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "where": "Customers page, top right button",
                     "target_text": "Add customer",
                     "success_text": "Customer saved",
+                    "page_text": "Customers",
                     "mistakes": [],
                 },
                 {
@@ -141,6 +144,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "where": "Invoices page, top right button",
                     "target_text": "New invoice",
                     "success_text": "Invoice sent",
+                    "page_text": "Invoices",
                     "test_id": "first_invoice_sent",
                     "mistakes": [],
                 },
@@ -162,6 +166,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "where": "left menu, item with the New badge",
                     "target_text": "Recurring",
                     "success_text": "Recurring invoices",
+                    "why": "It sends the same invoice for you on a schedule, so you never forget to bill a regular customer.",
                     "mistakes": [],
                 },
                 {
@@ -171,6 +176,8 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "where": "top right of the Recurring page",
                     "target_text": "New schedule",
                     "success_text": "Repeat every",
+                    "page_text": "Recurring invoices",
+                    "why": "A schedule is one customer, one amount, and how often to send it.",
                     "mistakes": [],
                 },
                 {
@@ -180,6 +187,8 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "where": "the form on the Recurring page",
                     "target_text": "Create schedule",
                     "success_text": "Schedule created",
+                    "page_text": "Recurring invoices",
+                    "why": "From now on the invoice goes out by itself every cycle.",
                     "test_id": "recurring_created",
                     "mistakes": [],
                 },

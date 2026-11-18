@@ -263,6 +263,8 @@ function DraftEditor({ sid, run }: { sid: string; run?: import("../lib/api").Age
                 <label className="grow">Button to click<input value={s.target_text || ""} onChange={(e) => setStep(i, "target_text", e.target.value)} /></label>
                 <label className="grow">Proof it worked (screen text)<input value={s.success_text || ""} onChange={(e) => setStep(i, "success_text", e.target.value)} /></label>
               </div>
+              <input aria-label="Why it matters" placeholder="Why it matters (spoken in tours)" value={s.why || ""} onChange={(e) => setStep(i, "why", e.target.value)} />
+              {s.page_text && <div className="small muted">On the page: {s.page_text}</div>}
               {(s.mistakes || []).length > 0 && <div className="small muted">Watches for: {(s.mistakes || []).map((m) => m.say).join(" · ")}</div>}
               <button className="danger small-btn" onClick={() => remove(i)}>Remove step</button>
             </div>

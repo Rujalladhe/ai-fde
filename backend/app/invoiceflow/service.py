@@ -135,3 +135,31 @@ async def read_settings_summary(account_id: str) -> dict:
         "recent_invoices": [{k: i.get(k) for k in ("_id", "amount", "status", "error", "test")} for i in invoices[:5]],
         "recurring": len(await list_recurring(account_id)),
     }
+
+
+_EMAIL = __import__("re").compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+
+
+async def screen_checks(account_id: str, items: list[dict]) -> list[dict]:
+    """Compare what's typed on the customer's screen with the real account (the AI's 'second pair of eyes').
+    Returns [{key, say}] for each mismatch. Only looks at a sender email shown next to 'Sender email'."""
+    acct = await get_account(account_id)
+    if not acct:
+        return []
+    text = " ".join(it["text"] for it in items)
+    if "sender" not in text.lower():
+        return []
+    out = []
+    for email in dict.fromkeys(_EMAIL.findall(text)):
+        dom = _domain(email)
+        if dom and dom not in VERIFIED_DOMAINS and any(_close(dom, v) for v in VERIFIED_DOMAINS):
+            right = next(v for v in VERIFIED_DOMAINS if _close(dom, v))
+            out.append({"key": f"sender:{email}",
+                        "say": f"The sender on your screen is {email}, but your verified domain is {right}. "
+                               "That one letter is why invoices fail."})
+    return out
+
+
+def _close(a: str, b: str) -> bool:
+    import difflib
+    return a != b and difflib.SequenceMatcher(None, a, b).ratio() >= 0.85

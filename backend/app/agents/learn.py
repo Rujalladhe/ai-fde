@@ -46,6 +46,8 @@ class StepDraft(BaseModel):
     target_text: str = Field(description="The exact visible text of the button or field to click (from the screen)")
     success_text: str = Field(description="Exact text that appears on screen only AFTER this step worked; empty if none")
     mistakes: list[Mistake] = Field(default_factory=list)
+    why: str = Field("", description="Why this step or feature matters to the customer, from the expert's words "
+                                     "(what it's for, when they'd use it). One short sentence; empty if unknown")
 
 
 class GuideDraft(BaseModel):
@@ -216,7 +218,9 @@ Rules:
 - simpler_hint: for a confused customer: where exactly it is and what it looks like.
 - mistakes: only when the expert warned about one or one is obvious (e.g. a typo-prone domain). pattern is a short regex.
 - type: 'setup' (first-time setup), 'fix' (solve a problem) or 'tour' (show a new feature).
-- Use the expert's words and reasons; customers trust "why" more than "what"."""
+- Use the expert's words and reasons; customers trust "why" more than "what". Put the reason in `why`, especially
+  the expert's answers to the apprentice's questions ("what is this for?", "when would a customer use it?").
+- A 'tour' explains a feature: every step should have a `why`."""
 
 
 # ---------------- graph ----------------
@@ -279,6 +283,8 @@ def build(run: dict):
         for st in draft["steps"]:
             a = acts.get(st.get("source_action"))
             st["action_id"] = a["id"] if a else None
+            # The page this step happens on, read from the expert's screen (wrong-page / scroll hints, tours).
+            st["page_text"] = ocr.page_title((a or {}).get("before_frame", {}).get("items", []) if a and a.get("before_frame") else [])
             st["image"] = f"/api/teach/actions/{a['id']}.jpg" if a and a.get("before_frame") else None
         doc = {"_id": state["session_id"], "pack_id": state["pack"].get("_id"), "guide": draft,
                "warnings": warnings, "run_id": run["_id"], "created_at": time.time(), "status": "draft"}

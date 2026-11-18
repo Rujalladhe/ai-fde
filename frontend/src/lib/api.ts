@@ -46,7 +46,7 @@ export async function api<T = any>(path: string, opts: RequestInit & { json?: un
 export type Step = {
   title: string; instruction: string; simpler_hint?: string; where?: string;
   target_text?: string; success_text?: string; test_id?: string; mistakes?: { pattern: string; say: string }[];
-  screenshot_id?: string;
+  screenshot_id?: string; page_text?: string; why?: string;
 };
 export type Guide = { _id: string; pack_id: string; type: "setup" | "fix" | "tour"; title: string; steps: Step[]; done_message?: string; keywords?: string; account_id?: string };
 export type Expert = { topic: string; name: string; channel: string; handle: string };

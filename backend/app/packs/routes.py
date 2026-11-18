@@ -48,6 +48,8 @@ class Step(BaseModel):
     screenshot_id: str = ""
     test_id: str = ""
     mistakes: list[dict] = Field(default_factory=list)
+    page_text: str = ""      # the page this step happens on (wrong-page and scroll hints, tours follow the screen)
+    why: str = ""            # why it matters (spoken in feature tours)
 
 
 class GuideIn(BaseModel):

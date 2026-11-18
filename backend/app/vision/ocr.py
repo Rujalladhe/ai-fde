@@ -65,12 +65,18 @@ _latest: dict[str, dict] = {}
 
 
 async def store_frame(sid: str, jpeg: bytes) -> dict:
+    """OCR + privacy masking. Everything downstream (Claude, reports, tickets, teach screenshots) sees only this."""
+    from . import redact  # local import: keeps OCR importable on its own
     jpeg, w, h = await asyncio.to_thread(_normalize, jpeg)
     items = await asyncio.to_thread(ocr_sync, jpeg)
+    items, boxes = redact.redact(items)
+    if boxes:
+        jpeg = await asyncio.to_thread(redact.blur, jpeg, boxes)
     text = ocr_text(items)
     prev = _latest.get(sid)
     changed = prev is None or prev["text"] != text
-    frame = {"jpeg": jpeg, "items": items, "text": text, "w": w, "h": h, "ts": time.time(), "changed": changed}
+    frame = {"jpeg": jpeg, "items": items, "text": text, "w": w, "h": h, "ts": time.time(), "changed": changed,
+             "hidden": len(boxes)}
     _latest[sid] = frame
     await get_db().frames.update_one(
         {"_id": sid},
@@ -130,3 +136,20 @@ def draw_circle(jpeg: bytes, box: list[int]) -> bytes:
     out = io.BytesIO()
     img.save(out, "JPEG", quality=85)
     return out.getvalue()
+
+
+def page_title(items: list[dict]) -> str:
+    """The page's heading: the tallest text in the top 45% of the screen (ignores tiny menu items)."""
+    if not items:
+        return ""
+    bottom = max(it["box"][1] + it["box"][3] for it in items) or 1
+    cands = [it for it in items if it["box"][1] < bottom * 0.45 and 3 <= len(it["text"].strip()) <= 60
+             and not it["text"].strip().isdigit()]
+    if not cands:
+        return ""
+    best = max(cands, key=lambda it: (it["box"][3], -it["box"][1]))
+    others = sorted(it["box"][3] for it in items if it is not best)
+    if not others:
+        return best["text"].strip()
+    median_h = others[len(others) // 2]
+    return best["text"].strip() if best["box"][3] >= median_h * 1.25 else ""

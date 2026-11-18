@@ -159,8 +159,9 @@ def _ticket_text(sess: dict, pack: dict, guide: dict | None, reason: str) -> str
         e = sess["expert"]
         lines.append(f"Asked {e['name']}: {e['question']} -> {e.get('answer') or e.get('status')}")
     lines.append("Last conversation:")
+    from ..vision.redact import mask_text  # secrets said or typed never reach Jira
     for line in sess.get("transcript", [])[-10:]:
-        lines.append(f"  {line['role']}: {line['text']}")
+        lines.append(f"  {line['role']}: {mask_text(line['text'])[0]}")
     lines.append(f"Agent view: {get_settings().frontend_base_url}/agent/{sess['_id']}")
     return "\n".join(lines)
 
