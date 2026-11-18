@@ -4,6 +4,7 @@ let ws = null;
 let current = null;
 let pingTimer = null;
 let lastPoint = null;            // re-sent when the customer switches to another tab
+let lastMode = null;
 
 const isOurPage = (url = "") => /\/(meet|agent|expert)\//.test(url);
 
@@ -34,9 +35,13 @@ function connect(session) {
     if (data.event === "point") {
       lastPoint = { type: "point", ...data.data, at: Date.now() };
       sendToActive(lastPoint);
-    } else if (data.event === "state" && data.data && data.data.mode === "done") {
-      lastPoint = null;
-      sendToActive({ type: "clear" });
+    } else if (data.event === "state" && data.data) {
+      // Clear only when the session *becomes* done (not on every update of an already-finished session).
+      if (data.data.mode === "done" && lastMode && lastMode !== "done") {
+        lastPoint = null;
+        sendToActive({ type: "clear" });
+      }
+      lastMode = data.data.mode;
     }
   };
 }
