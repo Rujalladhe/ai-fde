@@ -1,0 +1,112 @@
+"""The AI's eyes between turns: screen-share nags, typo catching, auto-advance when a step visibly succeeds."""
+import asyncio
+import logging
+import re
+import time
+
+from ..vision import ocr
+from ..ws import fire
+from . import escalation, state, voice
+
+log = logging.getLogger("watcher")
+NAG_EVERY_S = 20
+MISTAKE_COOLDOWN_S = 25
+
+_loops: dict[str, asyncio.Task] = {}
+_said: dict[tuple[str, str], float] = {}      # (sid, pattern) -> last time said
+_busy: set[str] = set()                         # sessions with an auto-action in flight
+
+SHARE_ASKS = [
+    "Could you share your screen? Click the Share screen button at the bottom.",
+    "I can only guide you if I can see your screen. Please click Share screen and pick the tab with the product.",
+    "One more try: click Share screen, choose the product tab, then click Share. I need to see it to help you.",
+]
+
+
+def start(sid: str) -> None:
+    if sid not in _loops or _loops[sid].done():
+        _loops[sid] = asyncio.get_running_loop().create_task(_nag_loop(sid))
+
+
+async def _nag_loop(sid: str) -> None:
+    await asyncio.sleep(15)  # let the greeting finish
+    last_ask = 0.0
+    while True:
+        sess = await state.get_session(sid)
+        if not sess or sess["mode"] == "done" or (sess["mode"] == "handoff" and sess.get("human_joined")):
+            return
+        if sess["mode"] == "guiding" and not sess.get("screen_shared") and time.time() - last_ask > NAG_EVERY_S:
+            n = sess.get("share_asks", 0)
+            if n >= len(SHARE_ASKS):
+                await voice.say(sid, "I still can't see your screen, so I'm bringing in a specialist to help. Please stay on the call.")
+                await escalation.call_human(sid, "Customer could not share their screen after 3 requests")
+                return
+            await state.update(sid, {"share_asks": n + 1})
+            await voice.say(sid, SHARE_ASKS[n])
+            last_ask = time.time()
+        await asyncio.sleep(4)
+
+
+async def on_frame(sid: str, frame: dict) -> None:
+    if not frame.get("changed") or sid in _busy:
+        return
+    sess = await state.get_session(sid)
+    if not sess or sess["mode"] != "guiding":
+        return
+    guide = await state.get_guide(sess)
+    step = state.current_step(sess, guide)
+    if not step:
+        return
+    text = frame["text"]
+
+    for m in step.get("mistakes", []):
+        if re.search(m["pattern"], text, re.I):
+            key = (sid, m["pattern"])
+            if time.time() - _said.get(key, 0) > MISTAKE_COOLDOWN_S:
+                _said[key] = time.time()
+                await state.add_event(sid, "mistake", f"Spotted on screen: {m['say']}")
+                await voice.say(sid, m["say"])
+            return
+
+    if step.get("success_text") and ocr.find_text(frame["items"], step["success_text"]):
+        _busy.add(sid)
+        fire(_auto_advance(sid, sess["step_index"], guide))
+
+
+async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
+    from ..llm import tools  # local import: avoid cycle
+    try:
+        step = guide["steps"][idx]
+        if step.get("test_id"):
+            await voice.say(sid, "That looks right. Wait, I'll test it.")
+            res = await tools.run_test_core(sid, step["test_id"])
+            if not res.get("passed"):
+                await voice.say(sid, "The test didn't pass, so I'm bringing in a specialist. Please stay on the call.")
+                return
+            await state.advance_if(sid, idx)
+            await voice.say(sid, f"The test passed. {guide.get('done_message', '')}")
+            await escalation.finish(sid, "Resolved: test passed")
+            return
+        if not await state.advance_if(sid, idx):
+            return
+        nxt_i = idx + 1
+        if nxt_i >= len(guide["steps"]):
+            await voice.say(sid, f"Nice work! {guide.get('done_message', '')}")
+            await escalation.finish(sid, "Resolved")
+            return
+        nxt = guide["steps"][nxt_i]
+        if nxt.get("test_id") and not nxt.get("success_text"):
+            await voice.say(sid, "Great, that's saved. Wait, I'll test it.")
+            res = await tools.run_test_core(sid, nxt["test_id"])
+            if res.get("passed"):
+                await state.advance_if(sid, nxt_i)
+                await voice.say(sid, f"The test passed: {res['detail']} {guide.get('done_message', '')}")
+                await escalation.finish(sid, "Resolved: test passed")
+            else:
+                await voice.say(sid, "The test didn't pass, so I'm bringing in a specialist. Please stay on the call.")
+            return
+        await voice.say(sid, f"Nice, that worked. Next: {nxt['instruction']}")
+    except Exception:
+        log.exception("auto advance failed")
+    finally:
+        _busy.discard(sid)

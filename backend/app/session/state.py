@@ -1,0 +1,147 @@
+"""Session state: which step we're on, how many tries, the mode. Lives in MongoDB, not the model's memory."""
+import secrets
+import time
+from typing import Any
+
+from ..db import get_db
+from ..ws import hub
+
+MAX_TRIES = 3          # per step: normal -> simpler + location -> circled screenshot -> offer human
+MAX_SHARE_ASKS = 3     # asks to share the screen before escalating
+MAX_UNCLEAR = 2        # "can't understand / can't find answer" twice in a row -> human
+
+MODES = ("guiding", "waiting_expert", "handoff", "done")
+
+PUBLIC_FIELDS = (
+    "_id", "pack_id", "guide_id", "guide_type", "customer_name", "account_id", "channel", "agent_id",
+    "step_index", "tries", "mode", "screen_shared", "share_asks", "unclear_count", "test_results",
+    "events", "transcript", "highlight", "ticket", "report", "human_joined", "created_at", "expert",
+)
+
+
+def now() -> float:
+    return time.time()
+
+
+async def create_session(pack_id: str, customer_name: str, guide_id: str | None, account_id: str | None) -> dict:
+    db = get_db()
+    guide = await db.guides.find_one({"_id": guide_id}) if guide_id else None
+    sid = secrets.token_hex(4)
+    doc = {
+        "_id": sid,
+        "pack_id": pack_id,
+        "guide_id": guide["_id"] if guide else None,
+        "guide_type": guide["type"] if guide else None,
+        "customer_name": customer_name or "Customer",
+        "account_id": account_id,
+        "channel": f"room-{sid}",
+        "agent_id": None,
+        "llm_secret": secrets.token_urlsafe(24),
+        "step_index": 0,
+        "tries": {},
+        "mode": "guiding",
+        "screen_shared": False,
+        "share_asks": 0,
+        "unclear_count": 0,
+        "test_results": [],
+        "events": [],
+        "transcript": [],
+        "highlight": None,
+        "ticket": None,
+        "report": None,
+        "expert": None,
+        "human_joined": False,
+        "created_at": now(),
+    }
+    await db.sessions.insert_one(doc)
+    return doc
+
+
+async def get_session(sid: str) -> dict | None:
+    return await get_db().sessions.find_one({"_id": sid})
+
+
+def public(sess: dict) -> dict:
+    return {k: sess.get(k) for k in PUBLIC_FIELDS}
+
+
+async def update(sid: str, fields: dict[str, Any], publish: bool = True) -> dict:
+    db = get_db()
+    await db.sessions.update_one({"_id": sid}, {"$set": fields})
+    sess = await get_session(sid)
+    if publish:
+        await hub.publish(sid, "state", public(sess))
+    return sess
+
+
+async def add_event(sid: str, kind: str, text: str, data: dict | None = None) -> None:
+    ev = {"ts": now(), "kind": kind, "text": text, "data": data or {}}
+    await get_db().sessions.update_one({"_id": sid}, {"$push": {"events": ev}})
+    await hub.publish(sid, "event", ev)
+
+
+async def add_transcript(sid: str, role: str, text: str) -> None:
+    if not text or not text.strip():
+        return
+    line = {"ts": now(), "role": role, "text": text.strip()}
+    await get_db().sessions.update_one({"_id": sid}, {"$push": {"transcript": line}})
+    await hub.publish(sid, "transcript", line)
+
+
+async def get_guide(sess: dict) -> dict | None:
+    if not sess.get("guide_id"):
+        return None
+    return await get_db().guides.find_one({"_id": sess["guide_id"]})
+
+
+def current_step(sess: dict, guide: dict | None) -> dict | None:
+    if not guide:
+        return None
+    steps = guide.get("steps", [])
+    i = sess.get("step_index", 0)
+    return steps[i] if 0 <= i < len(steps) else None
+
+
+def tries_for(sess: dict, idx: int | None = None) -> int:
+    idx = sess.get("step_index", 0) if idx is None else idx
+    return int(sess.get("tries", {}).get(str(idx), 0))
+
+
+async def select_guide(sid: str, guide_id: str) -> dict:
+    guide = await get_db().guides.find_one({"_id": guide_id})
+    if not guide:
+        raise ValueError(f"unknown guide {guide_id}")
+    await add_event(sid, "guide", f"Guide selected: {guide['title']}")
+    return await update(sid, {"guide_id": guide_id, "guide_type": guide["type"], "step_index": 0, "tries": {}})
+
+
+async def bump_try(sid: str) -> int:
+    sess = await get_session(sid)
+    idx = str(sess.get("step_index", 0))
+    n = tries_for(sess) + 1
+    await update(sid, {f"tries.{idx}": n})
+    return n
+
+
+async def advance(sid: str) -> dict:
+    sess = await get_session(sid)
+    guide = await get_guide(sess)
+    step = current_step(sess, guide)
+    if step:
+        await add_event(sid, "step_done", f"Step {sess['step_index'] + 1} done: {step['title']}")
+    return await update(sid, {"step_index": sess.get("step_index", 0) + 1, "highlight": None, "unclear_count": 0})
+
+
+async def advance_if(sid: str, idx: int) -> bool:
+    """Advance only if we're still on step idx (guards the watcher and the LLM racing)."""
+    sess = await get_session(sid)
+    guide = await get_guide(sess)
+    res = await get_db().sessions.update_one(
+        {"_id": sid, "step_index": idx}, {"$set": {"step_index": idx + 1, "highlight": None, "unclear_count": 0}})
+    if res.modified_count != 1:
+        return False
+    step = current_step({"step_index": idx}, guide)
+    if step:
+        await add_event(sid, "step_done", f"Step {idx + 1} done: {step['title']}")
+    await hub.publish(sid, "state", public(await get_session(sid)))
+    return True

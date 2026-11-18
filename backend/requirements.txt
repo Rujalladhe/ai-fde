@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+motor
+httpx
+openai
+pillow
+pypdf
+python-multipart
+pydantic-settings
+rapidocr-onnxruntime
+pytest
+pytest-asyncio
+mongomock-motor

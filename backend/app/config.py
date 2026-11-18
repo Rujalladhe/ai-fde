@@ -1,0 +1,53 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
+
+    agora_app_id: str = ""
+    agora_app_certificate: str = ""
+    agora_customer_id: str = ""
+    agora_customer_secret: str = ""
+    murf_api_key: str = ""
+    murf_voice_id: str = "en-US-matthew"
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4o"
+    mongo_url: str = "mongodb://localhost:27017"
+    mongo_db: str = "implementai"
+    public_base_url: str = ""
+    frontend_base_url: str = "http://localhost:5173"
+    jira_base_url: str = ""
+    jira_email: str = ""
+    jira_api_token: str = ""
+    jira_project_key: str = ""
+    jira_assignee_email: str = ""
+    slack_bot_token: str = ""
+    slack_channel_id: str = ""
+    github_token: str = ""
+    github_repo: str = "Rujalladhe/implementai"
+    gmail_address: str = ""
+    gmail_app_password: str = ""
+    teams_webhook_url: str = ""
+
+    def integrations(self) -> dict[str, bool]:
+        return {
+            "agora": bool(self.agora_app_id and self.agora_app_certificate),
+            "murf": bool(self.murf_api_key),
+            "openai": bool(self.openai_api_key),
+            "public_url": bool(self.public_base_url),
+            "jira": bool(self.jira_base_url and self.jira_email and self.jira_api_token and self.jira_project_key),
+            "slack": bool(self.slack_bot_token and self.slack_channel_id),
+            "github": bool(self.github_repo),
+            "gmail": bool(self.gmail_address and self.gmail_app_password),
+            "teams": bool(self.teams_webhook_url),
+        }
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,236 @@
+"""Ask an expert, create a Jira ticket, call a human, write the report."""
+import asyncio
+import logging
+import secrets
+import time
+
+from ..config import get_settings
+from ..db import get_db
+from ..integrations import gmail, jira, slack, teams
+from ..vision import ocr
+from ..ws import fire
+from . import state, voice
+
+log = logging.getLogger("escalation")
+EXPERT_WAIT_S = 60
+HUMAN_WAIT_S = 120
+
+
+async def _pack(sess: dict) -> dict:
+    return await get_db().packs.find_one({"_id": sess["pack_id"]}) or {}
+
+
+def _pick_expert(pack: dict, topic: str) -> dict:
+    experts = pack.get("experts") or []
+    t = (topic or "").lower()
+    for e in experts:
+        if any(w in t for w in e["topic"].lower().split() if len(w) > 3):
+            return e
+    return experts[0] if experts else {"topic": "general", "name": "the team", "channel": "slack", "handle": ""}
+
+
+async def _send(channel: str, handle: str, title: str, text: str, link: str) -> dict:
+    if channel == "gmail":
+        return await gmail.send(handle, title, f"{text}\n\nAnswer here: {link}")
+    if channel == "teams":
+        return await teams.post(title, text, link)
+    mention = f"<@{handle}> " if handle else ""
+    return await slack.post(f"{mention}*{title}*\n{text}\nReply in this thread or answer here: {link}")
+
+
+async def ask_expert(sid: str, question: str, topic: str) -> dict:
+    sess = await state.get_session(sid)
+    pack = await _pack(sess)
+    expert = _pick_expert(pack, topic)
+    qid = secrets.token_hex(4)
+    link = f"{get_settings().frontend_base_url}/expert/{qid}"
+    title = f"Quick question from a live {pack.get('name', '')} customer call"
+    text = f"Customer: {sess['customer_name']}\nQuestion: {question}"
+    sent = await _send(expert["channel"], expert.get("handle", ""), title, text, link)
+    doc = {"_id": qid, "session_id": sid, "question": question, "topic": topic, "expert": expert,
+           "status": "open", "answer": None, "sent": sent, "slack_ts": sent.get("ts"), "created_at": time.time()}
+    await get_db().expert_questions.insert_one(doc)
+    await state.update(sid, {"mode": "waiting_expert", "expert": {"qid": qid, "question": question,
+                                                                  "name": expert["name"], "channel": expert["channel"],
+                                                                  "status": "open", "answer": None}})
+    how = "not connected, waiting for an answer on the web link" if sent.get("not_connected") else "sent"
+    await state.add_event(sid, "expert", f"Asked {expert['name']} on {expert['channel']} ({how}): {question}",
+                          {"qid": qid, "link": link, "sent": sent})
+    fire(_wait_for_answer(sid, qid))
+    return {"asked": expert["name"], "channel": expert["channel"], "link": link, "delivery": sent}
+
+
+async def answer_question(qid: str, answer: str, by: str = "web") -> bool:
+    res = await get_db().expert_questions.update_one(
+        {"_id": qid, "status": "open"}, {"$set": {"status": "answered", "answer": answer, "answered_by": by}})
+    return res.modified_count == 1
+
+
+async def _wait_for_answer(sid: str, qid: str) -> None:
+    db = get_db()
+    deadline = time.time() + EXPERT_WAIT_S
+    while time.time() < deadline:
+        await asyncio.sleep(3)
+        q = await db.expert_questions.find_one({"_id": qid})
+        if q["status"] == "open" and q.get("slack_ts"):
+            replies = await slack.replies(q["slack_ts"])
+            if replies:
+                await answer_question(qid, replies[-1], by="slack")
+                q = await db.expert_questions.find_one({"_id": qid})
+        if q["status"] == "answered":
+            sess = await state.get_session(sid)
+            exp = dict(sess.get("expert") or {})
+            exp.update({"status": "answered", "answer": q["answer"]})
+            await state.update(sid, {"mode": "guiding", "expert": exp})
+            await state.add_event(sid, "expert", f"{q['expert']['name']} answered: {q['answer']}")
+            from ..llm.brain import phrase_expert_answer  # local import: avoid cycle
+            await voice.say(sid, await phrase_expert_answer(sid, q["question"], q["answer"]))
+            return
+    await db.expert_questions.update_one({"_id": qid, "status": "open"}, {"$set": {"status": "timeout"}})
+    sess = await state.get_session(sid)
+    exp = dict(sess.get("expert") or {})
+    exp["status"] = "timeout"
+    await state.update(sid, {"mode": "guiding", "expert": exp})
+    await voice.say(sid, "I couldn't reach my colleague quickly, so I'm bringing in a specialist. Please stay on the call.")
+    await call_human(sid, f"Expert did not answer within {EXPERT_WAIT_S}s: {q['question']}")
+
+
+def _ticket_text(sess: dict, pack: dict, guide: dict | None, reason: str) -> str:
+    lines = [f"Customer: {sess['customer_name']}", f"Product: {pack.get('name', sess['pack_id'])}",
+             f"Account: {sess.get('account_id') or '-'}", f"Reason for escalation: {reason}"]
+    if guide:
+        lines.append(f"Guide: {guide['title']} ({guide['type']})")
+        for i, st in enumerate(guide["steps"]):
+            mark = "done" if i < sess["step_index"] else ("CURRENT" if i == sess["step_index"] else "not reached")
+            lines.append(f"  Step {i + 1} [{mark}] {st['title']} - tries: {sess.get('tries', {}).get(str(i), 0)}")
+    for t in sess.get("test_results", []):
+        lines.append(f"Test {t['test_id']}: {'PASSED' if t['passed'] else 'FAILED'} - {t['detail']}")
+    if sess.get("expert"):
+        e = sess["expert"]
+        lines.append(f"Asked {e['name']}: {e['question']} -> {e.get('answer') or e.get('status')}")
+    lines.append("Last conversation:")
+    for line in sess.get("transcript", [])[-10:]:
+        lines.append(f"  {line['role']}: {line['text']}")
+    lines.append(f"Agent view: {get_settings().frontend_base_url}/agent/{sess['_id']}")
+    return "\n".join(lines)
+
+
+async def create_ticket(sid: str, summary: str, reason: str) -> dict:
+    sess = await state.get_session(sid)
+    if sess.get("ticket") and sess["ticket"].get("ok"):
+        return sess["ticket"]
+    pack = await _pack(sess)
+    guide = await state.get_guide(sess)
+    frame = await ocr.latest_frame(sid)
+    desc = _ticket_text(sess, pack, guide, reason)
+    res = await jira.create_issue(f"[{pack.get('name', '')}] {summary}", desc, pack.get("jira_assignee_email", ""),
+                                  frame["jpeg"] if frame else None)
+    ticket = {**res, "summary": summary, "local_id": f"LOCAL-{sid.upper()}", "created_at": time.time()}
+    if not res.get("ok"):
+        ticket["description"] = desc
+    await get_db().tickets.insert_one({"session_id": sid, **ticket})
+    await state.update(sid, {"ticket": ticket})
+    label = res.get("key") or ("Jira not connected; saved locally as " + ticket["local_id"])
+    await state.add_event(sid, "ticket", f"Ticket: {label}", ticket)
+    return ticket
+
+
+def ticket_label(ticket: dict | None) -> str:
+    if not ticket:
+        return ""
+    return ticket.get("key") or ticket.get("local_id", "")
+
+
+async def call_human(sid: str, reason: str) -> dict:
+    sess = await state.get_session(sid)
+    if sess["mode"] in ("handoff", "done"):
+        return {"already": sess["mode"]}
+    ticket = await create_ticket(sid, reason[:120], reason)
+    pack = await _pack(sess)
+    human = pack.get("human") or {}
+    link = f"{get_settings().frontend_base_url}/agent/{sid}"
+    title = f"Join a live customer call now ({pack.get('name', '')})"
+    text = f"Customer {sess['customer_name']} needs a person. Reason: {reason}. Ticket: {ticket_label(ticket)}"
+    results = {"slack": await slack.post(f"{'<@' + human['slack_id'] + '> ' if human.get('slack_id') else ''}*{title}*\n{text}\nJoin: {link}")}
+    if get_settings().integrations()["teams"]:
+        results["teams"] = await teams.post(title, text, link)
+    if human.get("email") and get_settings().integrations()["gmail"]:
+        results["gmail"] = await gmail.send(human["email"], title, f"{text}\nJoin: {link}")
+    await state.update(sid, {"mode": "handoff", "handoff_started": time.time()})
+    await state.add_event(sid, "human", f"Calling {human.get('name') or 'a human'} into the meeting", {"link": link, "results": results})
+    fire(_wait_for_human(sid))
+    return {"ticket": ticket_label(ticket), "notified": results, "join_link": link}
+
+
+async def _wait_for_human(sid: str) -> None:
+    deadline = time.time() + HUMAN_WAIT_S
+    while time.time() < deadline:
+        await asyncio.sleep(3)
+        sess = await state.get_session(sid)
+        if sess.get("human_joined") or sess["mode"] != "handoff":
+            return
+    sess = await state.get_session(sid)
+    t = ticket_label(sess.get("ticket"))
+    await voice.say(sid, f"No one is free right this minute. Your ticket number is {t}. "
+                         "Someone from the team will contact you soon. Thank you for your patience.")
+    await finish(sid, "Waiting for a human timed out; ticket handed to the customer.")
+
+
+async def human_joined(sid: str) -> None:
+    sess = await state.get_session(sid)
+    if sess.get("human_joined"):
+        return
+    await state.update(sid, {"human_joined": True})
+    await state.add_event(sid, "human", "A human joined the meeting")
+    await voice.say(sid, "My colleague has just joined. I'll hand you over now. Thanks for your patience!")
+    sess = await state.get_session(sid)
+    if sess.get("agent_id"):
+        async def _leave():
+            await asyncio.sleep(7)
+            from ..agora import agent as agora
+            try:
+                await agora.stop_agent(sess["agent_id"], sess["channel"])
+            except Exception as e:
+                log.warning("leave failed: %s", e)
+            await state.update(sid, {"agent_id": None})
+        fire(_leave())
+
+
+def build_report(sess: dict, pack: dict, guide: dict | None, outcome: str) -> str:
+    dur = int(time.time() - sess["created_at"])
+    out = [f"# Session report: {pack.get('name', '')}", "",
+           f"- **Customer:** {sess['customer_name']}",
+           f"- **Topic:** {guide['title'] if guide else 'General help'}",
+           f"- **Duration:** {dur // 60} min {dur % 60} s",
+           f"- **Outcome:** {outcome}", ""]
+    if guide:
+        out.append("## Steps")
+        for i, st in enumerate(guide["steps"]):
+            done = i < sess["step_index"]
+            out.append(f"- {'✅' if done else '⬜'} {st['title']}")
+        out.append("")
+    if sess.get("test_results"):
+        out.append("## Tests run")
+        for t in sess["test_results"]:
+            out.append(f"- {'✅ Passed' if t['passed'] else '❌ Failed'}: {t['detail']}")
+        out.append("")
+    if sess.get("expert"):
+        e = sess["expert"]
+        out += ["## Expert consulted", f"- {e['name']} ({e['channel']}): {e['question']}",
+                f"- Answer: {e.get('answer') or e.get('status')}", ""]
+    if sess.get("ticket"):
+        out += ["## Ticket", f"- {ticket_label(sess['ticket'])} {sess['ticket'].get('url', '')}", ""]
+    if guide and guide.get("done_message") and outcome.lower().startswith("resolved"):
+        out += ["## What's next", guide["done_message"], ""]
+    return "\n".join(out)
+
+
+async def finish(sid: str, outcome: str) -> str:
+    sess = await state.get_session(sid)
+    pack = await _pack(sess)
+    guide = await state.get_guide(sess)
+    report = build_report(sess, pack, guide, outcome)
+    await get_db().reports.replace_one({"_id": sid}, {"_id": sid, "markdown": report, "created_at": time.time()}, upsert=True)
+    await state.update(sid, {"mode": "done", "report": report})
+    await state.add_event(sid, "report", "Report ready")
+    return report

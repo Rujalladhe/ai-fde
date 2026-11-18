@@ -1,0 +1,28 @@
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
+
+from .config import get_settings
+
+_client: AsyncIOMotorClient | None = None
+_db: AsyncIOMotorDatabase | None = None
+
+
+def get_db() -> AsyncIOMotorDatabase:
+    global _client, _db
+    if _db is None:
+        s = get_settings()
+        _client = AsyncIOMotorClient(s.mongo_url)
+        _db = _client[s.mongo_db]
+    return _db
+
+
+def set_db(db) -> None:
+    """Used by tests to inject a mock database."""
+    global _db
+    _db = db
+
+
+async def ensure_indexes() -> None:
+    db = get_db()
+    await db.doc_chunks.create_index("pack_id")
+    await db.guides.create_index("pack_id")
+    await db.sessions.create_index("created_at")

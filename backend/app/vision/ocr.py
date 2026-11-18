@@ -1,0 +1,129 @@
+"""Local OCR (RapidOCR, offline) + frame store + circle-on-screenshot."""
+import asyncio
+import difflib
+import io
+import re
+import time
+from functools import lru_cache
+
+from bson import Binary
+from PIL import Image, ImageDraw
+
+from ..db import get_db
+
+MAX_W = 1600
+
+
+@lru_cache
+def _engine():
+    from rapidocr_onnxruntime import RapidOCR
+
+    return RapidOCR()
+
+
+def _normalize(jpeg: bytes) -> tuple[bytes, int, int]:
+    img = Image.open(io.BytesIO(jpeg)).convert("RGB")
+    if img.width > MAX_W:
+        img = img.resize((MAX_W, int(img.height * MAX_W / img.width)))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=82)
+    return out.getvalue(), img.width, img.height
+
+
+def ocr_sync(jpeg: bytes) -> list[dict]:
+    result, _ = _engine()(jpeg)
+    items = []
+    for box, text, score in result or []:
+        xs = [p[0] for p in box]
+        ys = [p[1] for p in box]
+        items.append({
+            "text": text,
+            "score": round(float(score), 3),
+            "box": [int(min(xs)), int(min(ys)), int(max(xs) - min(xs)), int(max(ys) - min(ys))],
+        })
+    # reading order: top to bottom, then left to right
+    items.sort(key=lambda i: (i["box"][1] // 12, i["box"][0]))
+    return items
+
+
+def ocr_text(items: list[dict]) -> str:
+    lines, last_y, cur = [], None, []
+    for it in items:
+        y = it["box"][1] // 12
+        if last_y is not None and y != last_y:
+            lines.append("  ".join(cur))
+            cur = []
+        cur.append(it["text"])
+        last_y = y
+    if cur:
+        lines.append("  ".join(cur))
+    return "\n".join(lines)
+
+
+# In-memory cache of the latest frame per session (fast path for the LLM).
+_latest: dict[str, dict] = {}
+
+
+async def store_frame(sid: str, jpeg: bytes) -> dict:
+    jpeg, w, h = await asyncio.to_thread(_normalize, jpeg)
+    items = await asyncio.to_thread(ocr_sync, jpeg)
+    text = ocr_text(items)
+    prev = _latest.get(sid)
+    changed = prev is None or prev["text"] != text
+    frame = {"jpeg": jpeg, "items": items, "text": text, "w": w, "h": h, "ts": time.time(), "changed": changed}
+    _latest[sid] = frame
+    await get_db().frames.update_one(
+        {"_id": sid},
+        {"$set": {"jpeg": Binary(jpeg), "items": items, "text": text, "w": w, "h": h, "ts": frame["ts"]}},
+        upsert=True,
+    )
+    return frame
+
+
+async def latest_frame(sid: str) -> dict | None:
+    if sid in _latest:
+        return _latest[sid]
+    doc = await get_db().frames.find_one({"_id": sid})
+    if not doc:
+        return None
+    frame = {"jpeg": bytes(doc["jpeg"]), "items": doc["items"], "text": doc["text"], "w": doc["w"],
+             "h": doc["h"], "ts": doc["ts"], "changed": False}
+    _latest[sid] = frame
+    return frame
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9@.]+", " ", s.lower()).strip()
+
+
+def find_text(items: list[dict], target: str) -> dict | None:
+    """Best OCR item matching target text (exact substring first, then fuzzy)."""
+    t = _norm(target)
+    if not t:
+        return None
+    best, best_score = None, 0.0
+    for it in items:
+        s = _norm(it["text"])
+        if not s:
+            continue
+        if t == s:
+            return it
+        if t in s or s in t:
+            score = 0.9 * min(len(s), len(t)) / max(len(s), len(t)) + 0.1
+        else:
+            score = difflib.SequenceMatcher(None, t, s).ratio()
+        if score > best_score:
+            best, best_score = it, score
+    return best if best_score >= 0.6 else None
+
+
+def draw_circle(jpeg: bytes, box: list[int]) -> bytes:
+    img = Image.open(io.BytesIO(jpeg)).convert("RGB")
+    x, y, w, h = box
+    pad = max(12, int(max(w, h) * 0.25))
+    d = ImageDraw.Draw(img)
+    for i in range(5):
+        d.ellipse([x - pad - i, y - pad - i, x + w + pad + i, y + h + pad + i], outline=(255, 40, 40))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=85)
+    return out.getvalue()

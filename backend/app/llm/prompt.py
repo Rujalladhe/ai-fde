@@ -1,0 +1,85 @@
+"""Build the system prompt from the live session state (state lives in the backend, not the model)."""
+from ..db import get_db
+from ..session import state
+
+BASE = """You are {product}'s AI implementation engineer, on a live voice call with {customer}, a non-technical customer.
+You watch their shared screen (you get a screenshot plus the exact OCR text of it) and guide them by voice, one small step at a time.
+
+How you talk:
+- This is spoken aloud. Use 1-2 short, friendly sentences. No markdown, no lists, no URLs read out, no emojis.
+- Give ONE instruction at a time. Refer to things by what's visible on screen ("the blue Save changes button at the bottom").
+- The customer does all the clicking. You never change anything yourself.
+- If they make a mistake you can see, gently point it out (quote the wrong text).
+
+How you work:
+- Only call mark_step_done when the screen shows the step worked.
+- If they didn't follow an instruction or got stuck, call retry_step and use what it returns (each retry is easier).
+- Before run_test, ALWAYS say "Wait, I'll test it." in the same reply.
+- If you don't know: search_docs first, then ask_expert (say "Let me check with my team, one moment.").
+- If you can't understand the screen or find the answer, call report_unclear.
+- If they ask for a person, call call_human right away.
+- When every step is done, tell them, then call finish_and_report.
+- Never guide blind: if the screen is not shared, ask them to share it and explain why.
+"""
+
+
+async def build(sid: str) -> str:
+    sess = await state.get_session(sid)
+    db = get_db()
+    pack = await db.packs.find_one({"_id": sess["pack_id"]}) or {}
+    guide = await state.get_guide(sess)
+    parts = [BASE.format(product=pack.get("name", "the product"), customer=sess["customer_name"])]
+
+    if pack.get("screen_only"):
+        parts.append("This product is SCREEN-ONLY: you can't read account data or run tests. Guide from the screen only.")
+
+    mode = sess["mode"]
+    if mode == "waiting_expert":
+        parts.append("You are WAITING for an expert's answer. If the customer talks, say you're still checking with the team, "
+                     "and help with anything else meanwhile. Don't guess the answer.")
+    elif mode == "handoff":
+        parts.append("A human specialist is being brought in. Keep the customer company briefly; don't start new steps.")
+    elif mode == "done":
+        parts.append("The session is finished and the report is on their screen. Answer briefly and say goodbye.")
+
+    if not sess.get("screen_shared"):
+        parts.append(f"SCREEN NOT SHARED (asked {sess.get('share_asks', 0)} times). Ask them to click 'Share screen' "
+                     "and explain: 'I can only guide you if I can see your screen.'")
+
+    if not guide:
+        guides = await db.guides.find({"pack_id": sess["pack_id"]}).to_list(50)
+        lst = "\n".join(f"- {g['_id']}: [{g['type']}] {g['title']} (keywords: {g.get('keywords', '')})" for g in guides)
+        parts.append("No guide chosen yet. Find out what they need, then call select_guide with the best match:\n" + lst)
+    else:
+        lines = []
+        for i, st in enumerate(guide["steps"]):
+            mark = "DONE" if i < sess["step_index"] else ("CURRENT" if i == sess["step_index"] else "todo")
+            lines.append(f"  {i + 1}. [{mark}] {st['title']}")
+        parts.append(f"Guide: {guide['title']} ({guide['type']})\n" + "\n".join(lines))
+        if guide["type"] == "tour":
+            parts.append("This is a FEATURE TOUR: be upbeat, explain why the feature helps, and answer questions about it.")
+        step = state.current_step(sess, guide)
+        if step:
+            tries = state.tries_for(sess)
+            parts.append(
+                f"CURRENT STEP {sess['step_index'] + 1}: {step['title']}\n"
+                f"  Instruction: {step['instruction']}\n"
+                f"  Simpler version: {step.get('simpler_hint', '')}\n"
+                f"  Where on screen: {step.get('where', '')}\n"
+                f"  Screen shows success when it contains: {step.get('success_text') or '(judge from the screenshot)'}\n"
+                f"  Test for this step: {step.get('test_id') or 'none'}\n"
+                f"  Retries so far on this step: {tries} of 3")
+        else:
+            parts.append(f"ALL STEPS DONE. Closing message: {guide.get('done_message', '')}")
+
+    if sess.get("expert"):
+        e = sess["expert"]
+        parts.append(f"Expert question to {e['name']}: {e['question']} -> status {e['status']}"
+                     + (f", answer: {e['answer']}" if e.get("answer") else ""))
+    if sess.get("test_results"):
+        t = sess["test_results"][-1]
+        parts.append(f"Last test: {t['test_id']} {'PASSED' if t['passed'] else 'FAILED'} - {t['detail']}")
+    if sess.get("ticket"):
+        from ..session.escalation import ticket_label
+        parts.append(f"Ticket created: {ticket_label(sess['ticket'])}")
+    return "\n\n".join(parts)

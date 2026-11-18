@@ -1,0 +1,257 @@
+import logging
+
+from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import Response
+from pydantic import BaseModel
+
+from ..agora import agent as agora
+from ..agora.token import AGENT_UID, CUSTOMER_UID, HUMAN_UID, SCREEN_UID, build_token
+from ..config import get_settings
+from ..db import get_db
+from ..llm import brain
+from ..vision import ocr
+from ..ws import hub
+from . import escalation, state, voice, watcher
+
+router = APIRouter(tags=["sessions"])
+log = logging.getLogger("sessions")
+ROLES = {"customer": CUSTOMER_UID, "screen": SCREEN_UID, "human": HUMAN_UID}
+
+
+class SessionIn(BaseModel):
+    pack_id: str
+    customer_name: str = "Customer"
+    guide_id: str | None = None
+    account_id: str | None = None
+
+
+class SayIn(BaseModel):
+    text: str
+
+
+class ScreenIn(BaseModel):
+    shared: bool
+
+
+class AnswerIn(BaseModel):
+    answer: str
+
+
+async def _sess(sid: str) -> dict:
+    s = await state.get_session(sid)
+    if not s:
+        raise HTTPException(404, "session not found")
+    return s
+
+
+@router.get("/api/status")
+async def status():
+    s = get_settings()
+    return {"integrations": s.integrations(), "public_base_url": s.public_base_url, "model": s.openai_model}
+
+
+@router.post("/api/sessions")
+async def create(body: SessionIn):
+    pack = await get_db().packs.find_one({"_id": body.pack_id})
+    if not pack:
+        raise HTTPException(404, "pack not found")
+    account = body.account_id
+    if not account and body.guide_id:
+        g = await get_db().guides.find_one({"_id": body.guide_id})
+        account = (g or {}).get("account_id")
+    sess = await state.create_session(body.pack_id, body.customer_name, body.guide_id,
+                                      account or pack.get("default_account_id"))
+    await state.add_event(sess["_id"], "session", f"Session created for {sess['customer_name']}")
+    return state.public(sess)
+
+
+@router.get("/api/sessions")
+async def list_sessions():
+    rows = await get_db().sessions.find({}, {"llm_secret": 0, "transcript": 0, "events": 0}).sort("created_at", -1).to_list(30)
+    return rows
+
+
+@router.get("/api/sessions/{sid}")
+async def get(sid: str):
+    return state.public(await _sess(sid))
+
+
+@router.get("/api/sessions/{sid}/join")
+async def join_info(sid: str, role: str = "customer"):
+    sess = await _sess(sid)
+    if role not in ROLES:
+        raise HTTPException(400, "bad role")
+    s = get_settings()
+    if not s.integrations()["agora"]:
+        raise HTTPException(503, "Agora is not configured")
+    uid = ROLES[role]
+    return {"app_id": s.agora_app_id, "channel": sess["channel"], "uid": uid, "token": build_token(sess["channel"], uid),
+            "agent_uid": AGENT_UID, "screen_uid": SCREEN_UID, "customer_uid": CUSTOMER_UID, "human_uid": HUMAN_UID}
+
+
+@router.post("/api/sessions/{sid}/agent/start")
+async def agent_start(sid: str):
+    sess = await _sess(sid)
+    s = get_settings()
+    if not s.public_base_url:
+        raise HTTPException(503, "PUBLIC_BASE_URL is not set (start the tunnel: scripts/tunnel.sh)")
+    if sess.get("agent_id"):
+        return {"agent_id": sess["agent_id"], "already": True}
+    pack = await get_db().packs.find_one({"_id": sess["pack_id"]}) or {}
+    greeting = (f"Hi {sess['customer_name']}, I'm the {pack.get('name', '')} assistant. "
+                "Please share your screen so I can see what you see, and tell me what you need help with.")
+    try:
+        agent_id = await agora.start_agent(sid, sess["channel"], sess["llm_secret"], greeting)
+    except agora.AgoraError as e:
+        await state.add_event(sid, "error", str(e)[:300])
+        raise HTTPException(502, str(e)[:500])
+    await state.update(sid, {"agent_id": agent_id})
+    await state.add_transcript(sid, "ai", greeting)
+    await state.add_event(sid, "agent", "AI joined the meeting")
+    watcher.start(sid)
+    return {"agent_id": agent_id}
+
+
+@router.post("/api/sessions/{sid}/agent/stop")
+async def agent_stop(sid: str):
+    sess = await _sess(sid)
+    if sess.get("agent_id"):
+        try:
+            await agora.stop_agent(sess["agent_id"], sess["channel"])
+        except agora.AgoraError as e:
+            log.warning("stop failed: %s", e)
+        await state.update(sid, {"agent_id": None})
+        await state.add_event(sid, "agent", "AI left the meeting")
+    return {"ok": True}
+
+
+@router.post("/api/sessions/{sid}/agent/resume")
+async def agent_resume(sid: str):
+    """Human hands the customer back to the AI."""
+    await _sess(sid)
+    await state.update(sid, {"mode": "guiding", "human_joined": False})
+    return await agent_start(sid)
+
+
+@router.post("/api/sessions/{sid}/screen")
+async def screen(sid: str, body: ScreenIn):
+    await _sess(sid)
+    await state.update(sid, {"screen_shared": body.shared})
+    await state.add_event(sid, "screen", "Screen sharing started" if body.shared else "Screen sharing stopped")
+    return {"ok": True}
+
+
+@router.post("/api/sessions/{sid}/frame")
+async def frame(sid: str, file: UploadFile = File(...)):
+    await _sess(sid)
+    data = await file.read()
+    if len(data) > 6 * 1024 * 1024:
+        raise HTTPException(413, "frame too large")
+    f = await ocr.store_frame(sid, data)
+    if f["changed"]:
+        await hub.publish(sid, "frame", {"ts": f["ts"], "words": len(f["items"])})
+        await watcher.on_frame(sid, f)
+    return {"changed": f["changed"], "words": len(f["items"])}
+
+
+@router.get("/api/sessions/{sid}/frame.jpg")
+async def frame_jpg(sid: str):
+    f = await ocr.latest_frame(sid)
+    if not f:
+        raise HTTPException(404)
+    return Response(f["jpeg"], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/sessions/{sid}/ocr")
+async def frame_ocr(sid: str):
+    f = await ocr.latest_frame(sid)
+    return {"text": f["text"] if f else "", "items": f["items"] if f else []}
+
+
+@router.get("/api/sessions/{sid}/highlight.jpg")
+async def highlight_jpg(sid: str):
+    doc = await get_db().highlights.find_one({"_id": sid})
+    if not doc:
+        raise HTTPException(404)
+    return Response(bytes(doc["jpeg"]), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/sessions/{sid}/chat")
+async def chat(sid: str, body: SayIn):
+    """Typed chat with the same brain (dev testing + fallback if voice fails)."""
+    await _sess(sid)
+    watcher_started = False
+    try:
+        watcher.start(sid)
+        watcher_started = True
+    except RuntimeError:
+        pass
+    out = []
+    async for t in brain.respond(sid, [{"role": "user", "content": body.text}]):
+        out.append(t)
+    return {"reply": "".join(out), "watcher": watcher_started}
+
+
+@router.post("/api/sessions/{sid}/say")
+async def say(sid: str, body: SayIn):
+    await _sess(sid)
+    await voice.say(sid, body.text)
+    return {"ok": True}
+
+
+@router.post("/api/sessions/{sid}/human-joined")
+async def human_joined(sid: str):
+    await _sess(sid)
+    await escalation.human_joined(sid)
+    return {"ok": True}
+
+
+@router.post("/api/sessions/{sid}/call-human")
+async def call_human(sid: str):
+    await _sess(sid)
+    return await escalation.call_human(sid, "Customer pressed 'Talk to a person'")
+
+
+@router.post("/api/sessions/{sid}/finish")
+async def finish(sid: str):
+    await _sess(sid)
+    return {"report": await escalation.finish(sid, "Ended by the customer")}
+
+
+@router.get("/api/sessions/{sid}/report")
+async def report(sid: str):
+    doc = await get_db().reports.find_one({"_id": sid})
+    if not doc:
+        raise HTTPException(404, "no report yet")
+    return {"markdown": doc["markdown"]}
+
+
+@router.get("/api/expert/{qid}")
+async def expert_q(qid: str):
+    q = await get_db().expert_questions.find_one({"_id": qid})
+    if not q:
+        raise HTTPException(404)
+    sess = await state.get_session(q["session_id"])
+    return {"question": q["question"], "topic": q["topic"], "status": q["status"], "answer": q.get("answer"),
+            "customer": sess["customer_name"] if sess else "", "transcript": (sess or {}).get("transcript", [])[-8:]}
+
+
+@router.post("/api/expert/{qid}/answer")
+async def expert_answer(qid: str, body: AnswerIn):
+    ok = await escalation.answer_question(qid, body.answer.strip(), by="web")
+    if not ok:
+        raise HTTPException(409, "question already answered or timed out")
+    return {"ok": True}
+
+
+@router.websocket("/ws/sessions/{sid}")
+async def ws(sid: str, websocket: WebSocket):
+    await hub.connect(sid, websocket)
+    sess = await state.get_session(sid)
+    if sess:
+        await hub.publish(sid, "state", state.public(sess))
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        hub.disconnect(sid, websocket)
