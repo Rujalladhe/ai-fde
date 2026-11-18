@@ -220,3 +220,25 @@ agent framework, keeping the Agora and Murf judges in mind. Built:
   typed chat switched to Hindi and kept button names in English. 24 backend tests pass.
 - NOT checked: voice in a real call in Hindi/Arabic; the extension recording clicks in a real Chrome (reload the
   unpacked extension to get 0.6.0).
+
+## 14. Status at end of session 3 (2026-11-18): phone escalation via Agora, waiting on accounts
+
+Built and pushed (see README): border-only highlight on request, click thanks, the Agora knowledge pack (console
+map, SIP, error codes), and phone escalation where **the Agora agent itself places the call**
+(Agora Platform API Preview, `sessions/ephemeral` with `transport.type = "telephony"`, Murf FALCON voice, Claude
+phone brain at `/llm/{sid}/phone/chat/completions`). Twilio is only the SIP carrier.
+
+Next step (Rujal wants Claude to do it all):
+1. Rujal installs **Claude in Chrome** (Chrome Web Store, v1.0.36+, same claude.ai account), then runs `/chrome` in
+   VS Code and turns on "Enabled by default" (or starts a new session). The automated chrome-devtools browser
+   gets blocked at Twilio/Agora login, so use the real Chrome.
+2. In Rujal's Chrome: Twilio Console home -> Account SID + Auth Token; Agora Console -> username -> RESTful API Keys
+   -> Create API Key (Customer ID + Secret, downloadable once). Write them into `.env`, never into chat. Also
+   `ESCALATION_PHONE` = Rujal's mobile (+91...).
+3. Run `backend/.venv/bin/python scripts/setup_phone.py`. It stops if the Twilio number is +91: India blocks
+   +91 -> +91, so a non-Indian number is needed. It also stops if the account is a trial, since SIP trunking needs an
+   upgraded account.
+4. Restart the backend (the tunnel URL changes on restart: `scripts/tunnel.sh`), then the specialist view ->
+   **📞 Test phone call**.
+Not yet verified live: the Agora Preview telephony session with our custom LLM URL (`vendor "openai"` + `url` +
+`byok`). If Agora rejects it, the error shows on the test call.
