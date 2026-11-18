@@ -19,11 +19,24 @@
     return el.getAttribute("aria-label") || el.innerText || "";
   }
 
+  // All candidate elements, including inside open shadow roots (web-component UIs).
+  function candidates() {
+    const out = [];
+    const walk = (root) => {
+      for (const el of root.querySelectorAll("*")) {
+        if (el.matches(SELECTOR)) out.push(el);
+        if (el.shadowRoot && el.id !== "implementai-pointer-host") walk(el.shadowRoot);
+      }
+    };
+    walk(document);
+    return out;
+  }
+
   function find(target) {
     const t = compact(target);
     if (!t) return null;
     const exact = [], contains = [];
-    for (const el of document.querySelectorAll(SELECTOR)) {
+    for (const el of candidates()) {
       if (el.closest("#implementai-pointer-host") || !visible(el)) continue;
       const c = compact(textOf(el));
       if (!c) continue;
@@ -91,12 +104,46 @@
 
   function loop() { place(); raf = requestAnimationFrame(loop); }
 
+  const IS_TOP = window === window.top;
+  let pending = null;   // { target, box, until, timer }
+
+  // target may list alternative labels: "Create project|Create New" (consoles word things differently).
+  function findAny(target) {
+    for (const alt of String(target).split("|").map((x) => x.trim()).filter(Boolean)) {
+      const el = find(alt);
+      if (el) return [alt, el];
+    }
+    return null;
+  }
+
   function show(target, box) {
     clearTimeout(hideTimer);
-    targetEl = find(target);
-    fallbackBox = targetEl ? null : box;
-    console.info("[ImplementAI] point at", JSON.stringify(target), targetEl ? "found" : fallbackBox ? "using screen position" : "not on this page");
-    if (!targetEl && !fallbackBox) return;
+    if (pending) { clearInterval(pending.timer); pending = null; }
+    const hit = findAny(target);
+    if (hit) return draw(hit[0], hit[1], null);
+    hide();   // don't leave the arrow on the previous target while we look for the new one
+    console.info("[ImplementAI] point at", JSON.stringify(target), "not on this page yet, watching for it…");
+    // The page may still be loading, or the customer hasn't opened that screen yet: keep looking.
+    pending = { target, box, until: Date.now() + 20000 };
+    pending.timer = setInterval(() => {
+      const hit2 = findAny(pending.target);
+      if (hit2) { clearInterval(pending.timer); pending = null; return draw(hit2[0], hit2[1], null); }
+      if (Date.now() > pending.until) {
+        const p = pending; clearInterval(p.timer); pending = null;
+        // Last resort, top frame only: the spot where OCR saw the text on the shared screen.
+        const first = String(p.target).split("|")[0].trim();
+        if (IS_TOP && p.box) return draw(first, null, p.box);
+        const t = compact(first);
+        const near = candidates().map((x) => compact(textOf(x))).filter((c) => c && (c.includes(t.slice(0, 5)) || t.includes(c.slice(0, 5)))).slice(0, 8);
+        console.info("[ImplementAI] gave up on", JSON.stringify(p.target), "- similar texts on page:", JSON.stringify(near));
+      }
+    }, 500);
+  }
+
+  function draw(target, el, box) {
+    targetEl = el;
+    fallbackBox = el ? null : box;
+    console.info("[ImplementAI] point at", JSON.stringify(target), el ? "found" : "using screen position");
     if (targetEl) targetEl.scrollIntoView({ block: "center", behavior: "smooth", inline: "nearest" });
     // start from the previous position so the arrow (and its trail) travels to the new target
     const start = `translate(${pos.x}px, ${pos.y}px)`;
@@ -121,12 +168,12 @@
 
   // The customer clicked the thing we pointed at (or typed into it): done pointing.
   document.addEventListener("pointerdown", (e) => {
-    if (targetEl && (targetEl === e.target || targetEl.contains(e.target))) setTimeout(hide, 300);
+    if (targetEl && e.composedPath().includes(targetEl)) setTimeout(hide, 300);   // works inside shadow DOM too
   }, true);
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg.type === "point") show(msg.target, msg.box);
-    if (msg.type === "clear") hide();
+    if (msg.type === "clear") { if (pending) { clearInterval(pending.timer); pending = null; } hide(); }
     reply({ ok: true });
   });
 })();

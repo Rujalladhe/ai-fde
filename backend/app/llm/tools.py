@@ -84,7 +84,12 @@ async def run_test_core(sid: str, test_id: str) -> dict:
 
 async def point_at_core(sid: str, target_text: str, why: str = "stuck") -> dict:
     frame = await ocr.latest_frame(sid)
-    item = ocr.find_text(frame["items"], target_text) if frame else None
+    item = None
+    if frame:
+        for alt in [a.strip() for a in target_text.split("|") if a.strip()]:
+            item = ocr.find_text(frame["items"], alt)
+            if item:
+                break
     box = None
     if item and frame:
         x, y, w, h = item["box"]

@@ -201,16 +201,22 @@ AGORA_CONSOLE = {
         "github_repo": "",
         "docs": [],
     },
+    # Labels below come from Agora's docs (docs.agora.io/en/introduction/console-setup, /projects, /account),
+    # read 2026-11-18. Where the docs word a button two ways, target_text lists both: "A|B".
     "docs": [
-        ("Agora projects, App ID and certificate", """
-Every Agora app belongs to a project in the Agora Console. A project has an App ID (public) and an App Certificate (secret) used to create tokens.
-Create a project from the Projects page. Choose the secured mode with App ID + Token for production apps.
-The App ID is shown on the project list and the project's configuration page. The primary certificate is on the project's configuration page; keep it secret.
+        ("Agora Console: projects, App ID and certificate", """
+Sign in at console.agora.io. The sign-in page has an email box (Enter email), a password box (Enter password), a Sign in button, and Google or GitHub sign-in. New users click Sign up.
+
+Projects: open Projects from the sidebar (some console versions show a Projects dropdown at the top of the page). To create a project click Create project (the docs also call it Create New), enter a Project Name and use case, choose App ID + Token (Recommended) if asked, then click Create Project (or Submit).
+
+App ID: on the project, click Manage credentials. The Project credentials panel shows the App ID with a copy icon. The Projects list also has an Actions menu that opens the project's Credentials.
+
+App Certificate: in the same credentials panel, the Primary certificate has a copy icon. Keep it secret; it is used to create tokens. The panel also has Enable Secondary and Generate Temp Token, which are not needed for setup.
 """),
-        ("Conversational AI Engine", """
-Conversational AI Engine lets an AI agent join an Agora channel and talk with users by voice. It must be enabled for the project before agents can start.
-The REST API needs your App ID and either a token or a Customer ID and Customer Secret (RESTful API credentials in the console).
-Supported text-to-speech vendors include Murf (Falcon model).
+        ("Agora Console: Conversational AI and REST API keys", """
+New projects have Conversational AI with Signaling (RTM) enabled by default. To check or enable it: click RTC Services in the sidebar, find Conversational AI Engine under Intelligence, and switch its toggle on.
+
+RESTful API keys (Customer ID and Customer Secret) are optional when you use token authentication. To create them: click your username at the bottom of the sidebar, choose RESTful API Keys, then Create API Key. The Customer Secret can be downloaded only once, so save it right away.
 """),
     ],
     "guides": [
@@ -219,15 +225,28 @@ Supported text-to-speech vendors include Murf (Falcon model).
             "pack_id": "agora-console",
             "type": "setup",
             "title": "Get your App ID and turn on Conversational AI",
-            "keywords": "agora app id certificate project conversational ai enable setup",
+            "keywords": "agora app id certificate project conversational ai enable setup console",
             "steps": [
-                {"title": "Sign in", "instruction": "Open console.agora.io and sign in.", "simpler_hint": "Type console.agora.io in the address bar and sign in with your account.", "where": "browser address bar", "target_text": "", "success_text": "", "mistakes": []},
-                {"title": "Open your project", "instruction": "Go to the Projects page and open your project, or create a new one.", "simpler_hint": "Look for Projects in the left menu.", "where": "left menu", "target_text": "Projects", "success_text": "", "mistakes": []},
-                {"title": "Copy the App ID", "instruction": "Find the App ID of your project and copy it.", "simpler_hint": "The App ID is a long code of letters and numbers next to your project. There is a copy icon beside it.", "where": "project list or project page", "target_text": "App ID", "success_text": "", "mistakes": []},
-                {"title": "Get the App Certificate", "instruction": "Open the project's configuration and copy the primary App Certificate. Keep it secret.", "simpler_hint": "Inside the project, look for App Certificate or Security.", "where": "project configuration page", "target_text": "Certificate", "success_text": "", "mistakes": []},
-                {"title": "Enable Conversational AI", "instruction": "Find Conversational AI for this project and enable it.", "simpler_hint": "Look in the left menu or the project's features for Conversational AI.", "where": "left menu or project features", "target_text": "Conversational AI", "success_text": "", "mistakes": []},
+                {"title": "Sign in", "instruction": "Open console dot agora dot io and sign in with your email, or with Google or GitHub.",
+                 "simpler_hint": "Type your email in the Enter email box, your password below it, then click the Sign in button.",
+                 "where": "the middle of the sign-in page", "target_text": "Enter email|Sign in", "success_text": "Projects", "mistakes": []},
+                {"title": "Open Projects", "instruction": "Click Projects in the sidebar.",
+                 "simpler_hint": "Look at the menu on the left for the word Projects. Some versions show a Projects menu at the top instead.",
+                 "where": "left sidebar, or the top of the page", "target_text": "Projects", "success_text": "", "mistakes": []},
+                {"title": "Create a project (if you don't have one)", "instruction": "Click Create project. Type a project name, pick App ID plus Token if asked, then click Create Project.",
+                 "simpler_hint": "If you already have a project, just tell me and we'll skip this. Otherwise look for a button that says Create project or Create New.",
+                 "where": "top of the Projects page", "target_text": "Create project|Create New", "success_text": "", "mistakes": []},
+                {"title": "Copy the App ID", "instruction": "On your project, click Manage credentials, then click the copy icon next to App ID.",
+                 "simpler_hint": "Find your project, then the words Manage credentials. A panel opens: the App ID has a small copy icon beside it.",
+                 "where": "on the project card or row", "target_text": "Manage credentials|App ID", "success_text": "", "mistakes": []},
+                {"title": "Copy the Primary certificate", "instruction": "In the same panel, click the copy icon next to Primary certificate. Keep it secret.",
+                 "simpler_hint": "It's right under the App ID in the credentials panel, labelled Primary certificate.",
+                 "where": "credentials panel, under the App ID", "target_text": "Primary certificate", "success_text": "", "mistakes": []},
+                {"title": "Check Conversational AI is on", "instruction": "New projects have it on already. To check, click RTC Services in the sidebar, find Conversational AI Engine, and make sure its toggle is on.",
+                 "simpler_hint": "In the left menu click RTC Services. Under Intelligence you'll see Conversational AI Engine with an on-off switch.",
+                 "where": "RTC Services page, Intelligence section", "target_text": "RTC Services|Conversational AI Engine", "success_text": "", "mistakes": []},
             ],
-            "done_message": "You have your App ID, your certificate, and Conversational AI is on.",
+            "done_message": "You have your App ID and certificate, and Conversational AI is on. You're ready to build.",
         }
     ],
 }
