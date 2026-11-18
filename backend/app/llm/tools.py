@@ -36,7 +36,8 @@ SCHEMAS = [
         {"evidence": {"type": "string", "description": "What on the screen shows it worked"}}, ["evidence"]),
     _fn("retry_step", "The customer didn't follow the current instruction or got stuck. Returns how to explain it "
         "next (each retry is easier).", {"reason": {"type": "string"}}, ["reason"]),
-    _fn("point_at", "Circle a button or field on the customer's screenshot in their side panel.",
+    _fn("point_at", "Point at a button or field: an animated arrow appears on it in the product, and it is circled "
+        "on the screenshot in the side panel.",
         {"target_text": {"type": "string", "description": "The visible text of the button or field"}}, ["target_text"]),
     _fn("report_unclear", "You can't understand the screen or can't find the answer.",
         {"what": {"type": "string"}}, ["what"]),
@@ -81,11 +82,17 @@ async def run_test_core(sid: str, test_id: str) -> dict:
     return res
 
 
-async def point_at_core(sid: str, target_text: str) -> dict:
+async def point_at_core(sid: str, target_text: str, why: str = "stuck") -> dict:
     frame = await ocr.latest_frame(sid)
+    item = ocr.find_text(frame["items"], target_text) if frame else None
+    box = None
+    if item and frame:
+        x, y, w, h = item["box"]
+        box = [x / frame["w"], y / frame["h"], w / frame["w"], h / frame["h"]]
+    # The arrow in the product page (ai-pointer.js) finds the element by text itself; box is a fallback.
+    await state.point(sid, target_text, box, why=why)
     if not frame:
-        return {"found": False, "note": "No screen frame yet."}
-    item = ocr.find_text(frame["items"], target_text)
+        return {"found": False, "note": "No screen frame yet. An arrow was sent to the product page if it supports it."}
     if not item:
         return {"found": False, "note": f"'{target_text}' is not visible on the screen right now. Describe where to look instead."}
     img = ocr.draw_circle(frame["jpeg"], item["box"])

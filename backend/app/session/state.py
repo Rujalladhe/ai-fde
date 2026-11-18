@@ -112,7 +112,9 @@ async def select_guide(sid: str, guide_id: str) -> dict:
     if not guide:
         raise ValueError(f"unknown guide {guide_id}")
     await add_event(sid, "guide", f"Guide selected: {guide['title']}")
-    return await update(sid, {"guide_id": guide_id, "guide_type": guide["type"], "step_index": 0, "tries": {}})
+    sess = await update(sid, {"guide_id": guide_id, "guide_type": guide["type"], "step_index": 0, "tries": {}})
+    await point_at_step(sid)
+    return sess
 
 
 async def bump_try(sid: str) -> int:
@@ -144,6 +146,7 @@ async def advance_if(sid: str, idx: int) -> bool:
     if step:
         await add_event(sid, "step_done", f"Step {idx + 1} done: {step['title']}")
     await hub.publish(sid, "state", public(await get_session(sid)))
+    await point_at_step(sid)
     return True
 
 
@@ -157,3 +160,19 @@ async def add_usage(sid: str, usage) -> None:
         "usage.cache_write_tokens": int(getattr(usage, "cache_creation_input_tokens", 0) or 0),
     }
     await get_db().sessions.update_one({"_id": sid}, {"$inc": inc})
+
+
+async def point(sid: str, target_text: str, box: list[float] | None = None, why: str = "step") -> None:
+    """Tell the product page (ai-pointer.js) to show the arrow at a UI element. No model call: free."""
+    if not target_text and not box:
+        return
+    await hub.publish(sid, "point", {"target": target_text, "box": box, "why": why, "ts": now()})
+
+
+async def point_at_step(sid: str) -> None:
+    """New step: arrow (extension) + circled screenshot (side panel / floating window). Local only, no model call."""
+    sess = await get_session(sid)
+    step = current_step(sess, await get_guide(sess))
+    if step and step.get("target_text"):
+        from ..llm.tools import point_at_core  # local import: avoid cycle
+        await point_at_core(sid, step["target_text"], why="step")

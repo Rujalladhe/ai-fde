@@ -44,6 +44,16 @@ Other stories:
 - **Feature tour:** "New feature tour: Recurring invoices".
 - **Screen-only real products:** the Agora Console and Murf AI packs.
 
+## Pointing at the screen (no changes to the SaaS product)
+
+- **Arrow on the real page:** our Chrome extension in `extension/`. Load it unpacked from `chrome://extensions`.
+  It pairs itself when the customer opens the meeting link, finds the button by its visible text on any website,
+  and draws an animated trailing arrow with a pulsing ring.
+- **No-install fallback:** the **📌 Keep steps on top** button opens a floating always-on-top window
+  (Chrome Document Picture-in-Picture) with the current step and the circled screenshot.
+- The AI points automatically at the start of each step, and again when the customer is stuck. Both run
+  locally, with no Claude tokens.
+
 ## What works without which key
 
 | Missing | What happens |

@@ -149,3 +149,12 @@ blockquote { margin: 0 0 16px; padding: 12px 16px; border-left: 4px solid var(--
 .if-empty { color: #64748b; }
 @media (max-width: 700px) { .if-app { grid-template-columns: 1fr; } .if-main { padding: 20px 16px; } .if-cards { grid-template-columns: 1fr; } }
 @media print { .controls, .side, .topbar, .typed, .modal .row { display: none !important; } .modal { position: static; background: none; } }
+
+/* floating always-on-top helper (Document Picture-in-Picture) */
+.pip-body { margin: 0; background: var(--surface); }
+.pip { padding: 12px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.pip-head { font-weight: 700; color: var(--accent); }
+.pip-step { background: var(--accent-2); border-radius: 8px; padding: 10px; }
+.pip-step b { display: block; margin-bottom: 4px; }
+.pip-img { width: 100%; border: 2px solid var(--bad); border-radius: 8px; }
+.pip-say { color: var(--muted); font-size: 13px; }

@@ -7,6 +7,7 @@ import { startFrameCapture } from "../lib/frames";
 import { useSession } from "../lib/useSession";
 import { Highlight, ModeBadge, Steps, Transcript } from "../components/Panels";
 import { Markdown, downloadText } from "../components/Markdown";
+import { FloatingHelper, useFloatingWindow } from "../components/FloatingHelper";
 
 export default function Meet() {
   const { sid = "" } = useParams();
@@ -22,6 +23,13 @@ export default function Meet() {
   const [error, setError] = useState("");
   const [typed, setTyped] = useState("");
   const [showReport, setShowReport] = useState(true);
+  const floating = useFloatingWindow();
+  const [extensionOn, setExtensionOn] = useState(false);
+  useEffect(() => {
+    // Our Chrome extension marks the page when it pairs; without it, offer the floating window.
+    const t = window.setTimeout(() => setExtensionOn(document.documentElement.dataset.implementaiPointer === "paired"), 800);
+    return () => window.clearTimeout(t);
+  }, []);
 
   useEffect(() => () => { stopFrames.current?.(); leaveCall(call.current); }, []);
 
@@ -119,10 +127,16 @@ export default function Meet() {
                 ? <button className="primary" onClick={share}>🖥 Share screen</button>
                 : <button onClick={unshare}>Stop sharing</button>}
               <button onClick={toggleMute}>{muted ? "🔇 Unmute" : "🎙 Mute"}</button>
+              {floating.supported && !floating.win && (
+                <button onClick={floating.open}>📌 Keep steps on top</button>
+              )}
               <button onClick={() => api(`/api/sessions/${sid}/call-human`, { method: "POST" })}>🙋 Talk to a person</button>
               <button className="danger" onClick={leave}>Leave</button>
             </div>
             {!sharing && <div className="hint">Tip: click <b>Share screen</b> and pick the browser tab with the product.</div>}
+            <div className="hint">{extensionOn
+              ? "✅ Pointer extension is on: arrows will show you where to click."
+              : <>Arrows on your screen need the ImplementAI Pointer extension. Without it, use <b>📌 Keep steps on top</b>.</>}</div>
             <form className="typed" onSubmit={sendTyped}>
               <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Or type a message to the AI…" aria-label="Message to the AI" />
               <button type="submit">Send</button>
@@ -146,6 +160,8 @@ export default function Meet() {
           <Transcript lines={session.transcript} />
         </section>
       </aside>
+
+      {floating.win && <FloatingHelper win={floating.win} session={session} guide={guide} />}
 
       {session.report && showReport && (
         <div className="modal" role="dialog" aria-label="Session report">

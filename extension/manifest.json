@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "ImplementAI Pointer",
+  "version": "0.1.0",
+  "description": "Shows where to click while the ImplementAI assistant guides you. Works on any website.",
+  "permissions": ["storage", "tabs"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["http://localhost:5173/meet/*"], "js": ["pair.js"], "run_at": "document_idle" },
+    { "matches": ["<all_urls>"], "exclude_matches": ["http://localhost:5173/meet/*", "http://localhost:5173/agent/*"],
+      "js": ["pointer.js"], "run_at": "document_idle" }
+  ],
+  "action": { "default_title": "ImplementAI Pointer" }
+}
