@@ -1,0 +1,153 @@
+# Handoff: AI Implementation Engineer (hackathon prototype)
+
+Read this before doing anything in this project. It carries the plan and the decisions from an earlier
+planning conversation with Rujal (2026-11-18), so you don't have to ask them again.
+
+---
+
+## 1. How to work with Rujal
+
+- **Explain in plain, simple English.** Start every reply with a short non-technical summary.
+  Rujal is the builder, but every explanation must still be easy to follow.
+- **Recommend, don't list options.** For every question, give your own recommended answer and one line on why.
+- **Truth over confidence.** Say only what you checked in this session. Mark anything unchecked as
+  "not checked". "Let me check" beats a guess.
+- **Never paste API keys into chat.** Rujal will provide a GPT key; it goes in a local `.env`
+  file that is ignored by git, never in code or chat.
+- **Never push to any remote without Rujal's explicit permission.**
+- **One builder, 2 days, prototype.** Scope is the main risk. Protect the main demo above everything else.
+
+---
+
+## 2. The idea in one paragraph
+
+An **AI implementation engineer for any B2B SaaS company**. The company's admin signs up and
+uploads its help documents, step-by-step guides, and screenshots, then connects Jira and (optionally)
+its API, database, and GitHub. When one of that company's **non-technical** customers needs help
+(first-time setup or fixing a problem), the customer opens a meeting link. The AI joins, asks
+them to share their screen, **watches the screen, and guides them by voice, step by step**
+("go to the Dashboard", "open Settings", "I think you typed the wrong address there"). The customer
+does the clicking. When the steps are done, the AI says "wait, I'll test it" and runs a real test
+through the product's API or database. If the issue persists, the AI **creates a Jira ticket assigned
+to the right person** and **brings a human from the company into the same meeting**. At the end the
+customer gets a short report.
+
+The "works for every SaaS" part comes from the **product pack**: the AI engine is general, and
+everything product-specific (docs, guides, test checks, people) is data the admin uploads.
+
+---
+
+## 3. Hackathon rules (must be visible in the demo)
+
+- **Agora Conversational AI** handles the real-time voice conversation (Agora RTC is the call).
+- **Murf AI Falcon TTS** is the AI's voice.
+- **Agentic AI that calls tools and APIs to take real actions.**
+
+Rujal's words: "use Agora and Murf only, no other tools". Our reading, **not yet confirmed by Rujal**:
+no other meeting or voice tools. A GPT model is still needed as the brain, and Jira is still used for tickets.
+
+---
+
+## 4. Decisions made (RESOLVED)
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | **Own meeting room built on Agora, not Google Meet** | Google's Meet Media API only receives audio (early-access, allowlisted); making an AI speak in Meet needs a paid bot service plus a Meet → bot → Agora → bot → Meet chain. The hackathon wants Agora to be the core. Google Meet is a "coming next" slide only. |
+| 2 | **The customer shares their screen; the AI watches and guides by voice; it never clicks for them** | The customer is non-technical, and this is safer and simpler to build. |
+| 3 | **Stack: Python backend, React frontend** | Rujal's choice. |
+| 4 | **Brain: a GPT model that can read images** (Rujal provides the key) | Agora's own vision example uses a GPT model with text and image input. |
+| 5 | **Both stories are in scope: first-time setup AND fixing a problem** | Built as **one engine with two step lists**, so the second story costs little. |
+| 6 | **Both products are in scope:** (a) a small fake SaaS product we build (e.g. invoice tool or mini CRM, 4–5 screens) and (b) a real product (Agora's dashboard) | (a) gets full power: watch, guide, database/API test, Jira. (b) is **screen-only guidance** (no database, no test); Rujal said screen-only help is fine when access isn't there. |
+| 7 | **The AI repeats when the customer doesn't follow an instruction** (for example, doesn't share the screen) | Rujal's requirement. The exact limit is still open, see section 6. |
+| 8 | **Timebox: 1 builder, 2 days** | — |
+
+## 5. Taken as accepted (Rujal didn't object; confirm once)
+
+- **Build order and cut line**, cut from the bottom if time runs out:
+  1. Fake product, fix-a-problem story, end to end (**must never be at risk**)
+  2. First-time-setup story on the same fake product
+  3. Human joins the meeting + Jira ticket
+  4. Real product (Agora dashboard), screen-only mode
+- **When the AI calls a human:** (a) the customer asks for a person, (b) the AI's test fails after the
+  fix was tried once, or (c) the AI can't understand the screen or find the answer twice in a row.
+  The AI tells the customer "I'm bringing in a specialist, please stay on the call", creates the Jira
+  ticket with everything it learned, and alerts the human. **In the prototype the human is Rujal,
+  joining from a second browser window.** If nobody joins within about 2 minutes, the AI gives the
+  customer the ticket number and says someone will contact them.
+
+## 6. Still OPEN: ask Rujal before building these parts
+
+My recommendations are below. They are **not confirmed**.
+
+1. **Repeat limit.** Recommended: 3 tries, each one easier:
+   (1) normal instruction, (2) simpler words plus where it is on screen ("the grey gear at the top right"),
+   (3) the side panel shows their screenshot with a circle on the button. Then the AI offers a human.
+   For screen sharing: up to 3 asks with the reason ("I can only guide you if I can see your screen"),
+   then a ticket plus a human. Never guide blind.
+2. **What the AI may do on its own.** Recommended: **looking is free** (read settings and records);
+   **testing is announced first** ("wait, I'll test it") and test data is marked as test;
+   **changing is never done by the AI**, because the customer makes every change.
+3. **Admin onboarding form.** Recommended: 4 steps:
+   (1) product basics: name, one-line description, logo;
+   (2) knowledge: upload help documents (PDF/text);
+   (3) guides: for each task or problem, a title, ordered steps, an optional screenshot per step, and
+       "how to test it worked";
+   (4) people and tools: connect Jira, who gets tickets, who is called into the meeting.
+   Sub-question: should the admin type the steps by hand, or should the AI draft them from the documents
+   for approval? Recommended: **by hand** for the prototype.
+4. **Not yet discussed:** what goes in the Jira ticket and who gets it; what the end report contains and
+   who receives it; what the human sees when they join (transcript so far, current step, screenshots);
+   GitHub access (optional; likely cut for 2 days).
+5. **Assumed, never confirmed:** the customer speaks English; one customer per call; Rujal has Agora,
+   Murf, and Jira accounts ready.
+
+---
+
+## 7. Technical facts checked on 2026-11-18 (re-check the docs before building)
+
+- **Murf is a built-in TTS vendor in Agora Conversational AI.** Set the TTS vendor to `murf` with
+  Murf's key and voice id; no custom connection needed. (docs.agora.io/en/ai/models/tts/murf)
+- **Agora accepts your own LLM** through an OpenAI Chat Completions–style endpoint. It must be
+  **publicly reachable** (not localhost), because Agora's cloud calls it.
+  (docs.agora.io/en/conversational-ai/develop/custom-llm)
+- **Agora has a "speak" REST API** that makes the agent say given text by itself, bypassing the LLM.
+  It can interrupt the agent; the human can still interrupt it. It is **not supported in the MLLM
+  (realtime model) setup**, so use the normal STT → LLM → TTS pipeline. This is how the AI speaks up on
+  its own ("I think you made a mistake"). (docs.agora.io/en/conversational-ai/rest-api/speak)
+- **Agora can send images to the agent (beta)**; the connected LLM must accept images. Agora's vision
+  recipe forwards **camera** frames. **No Agora doc was found that sends screen-share frames to the LLM.**
+  Plan: the React app captures a frame of the shared screen every 1–2 s (or when it changes) and our
+  Python backend attaches the latest frame when the LLM is called.
+  (docs.agora.io/en/ai/build/send-multimodal-messages, recipes.agora.io/recipes/vision)
+- **Agora Web SDK screen sharing in the browser:** standard feature, **not checked this session**.
+  Confirm in the Agora Web docs.
+
+## 8. Rough shape (a suggestion for you to plan from, not a final design)
+
+- **React app:** (a) admin onboarding form and pack list, (b) customer meeting page: Agora call, a
+  "share screen" button, and a side panel showing the current step, the circled screenshot, and the
+  step list, (c) human/agent view: join the same room and see the transcript, current step, and frames.
+- **Python backend:** stores product packs; starts and stops the Agora agent; is the custom LLM
+  endpoint (GPT with the latest screen frame plus the current step and the pack docs); uses the "speak"
+  API for the AI speaking on its own; runs tools.
+- **AI tools (the "real actions" for judges):** read the screen, search the pack docs, read the
+  customer's real settings (fake product's API/database), run a test, circle a spot on the screenshot,
+  create and assign a Jira ticket, call a human into the meeting, write and send the report.
+- **Step tracking lives in the backend's state, not in the model's memory.** Which step we're on, how
+  many tries, and whether the test passed are stored, so the AI can't lose its place.
+- **Demo safety:** a test account with the mistake planted on purpose, so the stage demo is repeatable.
+- **Stage line:** "The AI guides with its eyes, double-checks with real data, and proves the fix with a
+  real test." Show two different products with the same AI and no code change.
+
+## 9. Tooling note
+
+Rujal wants to use **ECC** (github.com/affaan-m/ECC, MIT) in this project. Install it at **project
+scope only** (`npx ecc-universal@2.2.3 setup` → choose "project", lightest hooks), so its hooks don't
+touch Rujal's other work repos. Install only from the official sources named in its README.
+
+## 10. Your first move in the new session
+
+1. Restate the plan to Rujal in plain words (5 lines max).
+2. Close the open questions in section 6 (with your recommendations), then confirm section 5.
+3. Then write the build plan for day 1 and day 2, with a clear cut line. Don't start coding before
+   Rujal says go.
