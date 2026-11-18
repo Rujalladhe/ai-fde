@@ -12,7 +12,8 @@ from ..ws import fire
 from . import state, voice
 
 log = logging.getLogger("escalation")
-EXPERT_WAIT_S = 60
+EXPERT_WAIT_S = 60          # wait for a Slack answer, then phone the expert
+PHONE_ANSWER_WAIT_S = 180   # after phoning: keep listening (phone or Slack) this long, then bring a human
 HUMAN_WAIT_S = 120
 
 
@@ -35,7 +36,7 @@ async def _send(channel: str, handle: str, title: str, text: str, link: str) -> 
     if channel == "teams":
         return await teams.post(title, text, link)
     mention = f"<@{handle}> " if handle else ""
-    return await slack.post(f"{mention}*{title}*\n{text}\nReply in this thread or answer here: {link}")
+    return await slack.post(f"{mention}❓ {text}")      # Slack: just the question (answer in the thread or channel)
 
 
 async def ask_expert(sid: str, question: str, topic: str) -> dict:
@@ -45,7 +46,10 @@ async def ask_expert(sid: str, question: str, topic: str) -> dict:
     qid = secrets.token_hex(4)
     link = f"{get_settings().frontend_base_url}/expert/{qid}"
     title = f"Quick question from a live {pack.get('name', '')} customer call"
-    text = f"Customer: {sess['customer_name']}\nQuestion: {question}"
+    if expert["channel"] == "slack":
+        text = question
+    else:
+        text = f"Customer: {sess['customer_name']}\nQuestion: {question}"
     sent = await _send(expert["channel"], expert.get("handle", ""), title, text, link)
     doc = {"_id": qid, "session_id": sid, "question": question, "topic": topic, "expert": expert,
            "status": "open", "answer": None, "sent": sent, "slack_ts": sent.get("ts"), "created_at": time.time()}
@@ -62,37 +66,83 @@ async def ask_expert(sid: str, question: str, topic: str) -> dict:
 
 async def answer_question(qid: str, answer: str, by: str = "web") -> bool:
     res = await get_db().expert_questions.update_one(
-        {"_id": qid, "status": "open"}, {"$set": {"status": "answered", "answer": answer, "answered_by": by}})
+        {"_id": qid, "status": {"$in": ["open", "calling"]}},
+        {"$set": {"status": "answered", "answer": answer, "answered_by": by}})
     return res.modified_count == 1
 
 
+async def _poll_answer(qid: str) -> dict:
+    """Check Slack once (thread or channel); returns the question doc, answered if anyone replied."""
+    db = get_db()
+    q = await db.expert_questions.find_one({"_id": qid})
+    if q["status"] in ("open", "calling") and q.get("slack_ts"):
+        found = await slack.answers_after(q["slack_ts"])
+        if found:
+            await answer_question(qid, " ".join(found)[:1000], by="slack")
+            q = await db.expert_questions.find_one({"_id": qid})
+    return q
+
+
+async def _tell_customer_answer(sid: str, q: dict) -> None:
+    sess = await state.get_session(sid)
+    exp = dict(sess.get("expert") or {})
+    exp.update({"status": "answered", "answer": q["answer"]})
+    await state.update(sid, {"mode": "guiding", "expert": exp})
+    by = {"slack": "on Slack", "phone": "on the phone"}.get(q.get("answered_by"), "")
+    await state.add_event(sid, "expert", f"{q['expert']['name']} answered {by}: {q['answer']}".replace("  ", " "))
+    call = sess.get("phone_call") or {}
+    if q.get("answered_by") == "slack" and call.get("agent_session_id") and call.get("qid") == q["_id"]:
+        fire(_hang_up(sid, call["agent_session_id"]))     # answered on Slack while the phone was ringing
+    from ..llm.brain import phrase_expert_answer  # local import: avoid cycle
+    await voice.say(sid, await phrase_expert_answer(sid, q["question"], q["answer"]))
+
+
+async def _hang_up(sid: str, agent_session_id: str) -> None:
+    from ..agora import telephony
+    try:
+        await telephony.stop_session(agent_session_id)
+        await state.add_event(sid, "phone", "Answered on Slack: the phone call was stopped")
+    except Exception as e:
+        log.info("hang up failed (call may have ended): %s", e)
+
+
+def _can_phone(pack: dict) -> bool:
+    return get_settings().integrations().get("phone", False) and bool(_human_phone(pack))
+
+
 async def _wait_for_answer(sid: str, qid: str) -> None:
+    """1) wait EXPERT_WAIT_S for a Slack answer; 2) no answer: the Agora agent phones the expert and asks the
+    question (answer by voice, or on Slack); 3) still nothing: bring a human into the call."""
     db = get_db()
     deadline = time.time() + EXPERT_WAIT_S
     while time.time() < deadline:
         await asyncio.sleep(3)
-        q = await db.expert_questions.find_one({"_id": qid})
-        if q["status"] == "open" and q.get("slack_ts"):
-            replies = await slack.replies(q["slack_ts"])
-            if replies:
-                await answer_question(qid, replies[-1], by="slack")
-                q = await db.expert_questions.find_one({"_id": qid})
+        q = await _poll_answer(qid)
         if q["status"] == "answered":
-            sess = await state.get_session(sid)
-            exp = dict(sess.get("expert") or {})
-            exp.update({"status": "answered", "answer": q["answer"]})
-            await state.update(sid, {"mode": "guiding", "expert": exp})
-            await state.add_event(sid, "expert", f"{q['expert']['name']} answered: {q['answer']}")
-            from ..llm.brain import phrase_expert_answer  # local import: avoid cycle
-            await voice.say(sid, await phrase_expert_answer(sid, q["question"], q["answer"]))
-            return
-    await db.expert_questions.update_one({"_id": qid, "status": "open"}, {"$set": {"status": "timeout"}})
+            return await _tell_customer_answer(sid, q)
+    q = await db.expert_questions.find_one({"_id": qid})
+    sess = await state.get_session(sid)
+    pack = await _pack(sess)
+    if q["status"] == "open" and _can_phone(pack):
+        await db.expert_questions.update_one({"_id": qid}, {"$set": {"status": "calling"}})
+        name = q["expert"]["name"].split()[0]
+        await voice.say(sid, f"{name} hasn't replied yet, so I'm calling them right now. One moment, please.")
+        await phone_specialist(sid, q["question"], question=q["question"], qid=qid)
+        deadline = time.time() + PHONE_ANSWER_WAIT_S
+        while time.time() < deadline:
+            await asyncio.sleep(3)
+            q = await _poll_answer(qid)
+            if q["status"] == "answered":
+                return await _tell_customer_answer(sid, q)
+            if q["status"] == "no_answer":
+                break
+    await db.expert_questions.update_one({"_id": qid, "status": {"$in": ["open", "calling"]}}, {"$set": {"status": "timeout"}})
     sess = await state.get_session(sid)
     exp = dict(sess.get("expert") or {})
     exp["status"] = "timeout"
     await state.update(sid, {"mode": "guiding", "expert": exp})
     await voice.say(sid, "I couldn't reach my colleague quickly, so I'm bringing in a specialist. Please stay on the call.")
-    await call_human(sid, f"Expert did not answer within {EXPERT_WAIT_S}s: {q['question']}")
+    await call_human(sid, f"No answer from {q['expert']['name']} to: {q['question']}")
 
 
 def _ticket_text(sess: dict, pack: dict, guide: dict | None, reason: str) -> str:
@@ -151,7 +201,9 @@ async def call_human(sid: str, reason: str) -> dict:
     link = f"{get_settings().frontend_base_url}/agent/{sid}"
     title = f"Join a live customer call now ({pack.get('name', '')})"
     text = f"Customer {sess['customer_name']} needs a person. Reason: {reason}. Ticket: {ticket_label(ticket)}"
-    results = {"slack": await slack.post(f"{'<@' + human['slack_id'] + '> ' if human.get('slack_id') else ''}*{title}*\n{text}\nJoin: {link}")}
+    short = reason if len(reason) <= 160 else reason[:157] + "..."
+    who = f"<@{human['slack_id']}> " if human.get("slack_id") else ""
+    results = {"slack": await slack.post(f"{who}🙋 {sess['customer_name']} needs a person on a live {pack.get('name', '')} call: {short}")}
     if get_settings().integrations()["teams"]:
         results["teams"] = await teams.post(title, text, link)
     if human.get("email") and get_settings().integrations()["gmail"]:
@@ -253,13 +305,16 @@ def _human_phone(pack: dict) -> str:
     return ((pack.get("human") or {}).get("phone") or get_settings().escalation_phone or "").strip()
 
 
-async def phone_specialist(sid: str, reason: str, test: bool = False) -> dict:
-    """Agora's agent calls the specialist: 'I've sent you the details, please join within 5 minutes.'
-    The specialist can answer by voice; phone_brain hears it and tells the customer."""
+async def phone_specialist(sid: str, reason: str, test: bool = False, question: str = "", qid: str = "") -> dict:
+    """Agora's agent calls the specialist. Two kinds of call:
+    - question (from ask_expert, after a minute of Slack silence): reads the question; the answer said on the phone
+      reaches the customer through the 'answer' tool;
+    - join (from call_human): 'I've sent you the details, please join within 5 minutes.'"""
     from ..agora import telephony  # local import: keeps tests light
     sess = await state.get_session(sid)
-    if not test and (sess.get("phone_call") or {}).get("ok"):
-        return sess["phone_call"]                       # one call per session is enough
+    prev = sess.get("phone_call") or {}
+    if not test and prev.get("ok") and (not question or prev.get("qid") == qid):
+        return sess["phone_call"]                       # one call per session (per question) is enough
     pack = await _pack(sess)
     to = _human_phone(pack)
     name = ((pack.get("human") or {}).get("name") or "there").split()[0]
@@ -270,8 +325,12 @@ async def phone_specialist(sid: str, reason: str, test: bool = False) -> dict:
     greeting = (f"Hi {name}, this is the {pack.get('name', '')} AI assistant. I'm on a live call with "
                 f"{sess['customer_name']}, and I couldn't solve their issue: {short}. I've sent you the details "
                 f"{where}. Could you please join the call within 5 minutes? It would really help.")
+    if question:
+        greeting = (f"Hi {name}, this is the {pack.get('name', '')} AI assistant. I'm on a live call with "
+                    f"{sess['customer_name']}, and they asked: {question}. I posted it on Slack a minute ago. "
+                    "Do you know the answer?")
     call = {"reason": short, "where": where, "to": to, "at": time.time(), "secret": secrets.token_urlsafe(24),
-            "greeting": greeting}
+            "greeting": greeting, "question": question, "qid": qid}
     await state.update(sid, {"phone_call": call}, publish=False)   # the phone LLM endpoint checks this secret
     if not to:
         res = {"ok": False, "error": "No phone number for the specialist (Admin > People, or ESCALATION_PHONE)."}
@@ -287,17 +346,26 @@ async def phone_specialist(sid: str, reason: str, test: bool = False) -> dict:
             "Speak like a polite colleague: one or two short sentences, no lists. If they agree to join, call the confirmjoining "
             "tool (with the minutes they said), then thank them and say goodbye. If they can't, call the cannotjoin tool with what "
             "they said, then thank them and say goodbye. If they ask what the problem is, explain it briefly.")
+        if question:
+            instructions = (
+                f"You are {pack.get('name', '')}'s AI assistant, speaking on a PHONE call with {name}, an expert on the team. "
+                f"You are on a live support call with the customer {sess['customer_name']}, who asked: \"{question}\". "
+                f"You already asked {name} on Slack but got no reply. Your goal: get the answer. "
+                "Speak like a polite colleague: one or two short sentences, no lists. As soon as they give the answer, "
+                "call the answer tool with their answer in plain words, then thank them and say goodbye. If they don't "
+                "know or can't help now, call the noanswer tool with what they said, then thank them and say goodbye. "
+                "If they'd rather join the customer call themselves, call confirmjoining.")
         try:
             r = await telephony.start_call(
                 idem=f"{sid}-{int(call['at'])}", to=to, greeting=greeting, instructions=instructions,
-                tool_base=f"{base}/llm/{sid}/phone/tool", tool_secret=call["secret"])
+                tool_base=f"{base}/llm/{sid}/phone/tool", tool_secret=call["secret"], **({"ask_mode": True} if question else {}))
             res = {"ok": True, "agent_session_id": r.get("agent_session_id"), "status": r.get("status")}
         except telephony.TelephonyError as e:
             res = {"ok": False, "error": str(e)[:400]}
     call.update(res)
     await state.update(sid, {"phone_call": call})
     if res.get("ok"):
-        text = f"Agora agent is calling {name} at {to}"
+        text = f"Agora agent is calling {name} at {to}" + (" to ask the question" if question else "")
     elif res.get("not_connected"):
         text = f"Phone call not connected (would call {to})"
     else:
@@ -313,6 +381,22 @@ async def specialist_joining(sid: str, eta_minutes=None) -> None:
     when = f"in about {eta_minutes} minutes" if eta_minutes else "in a moment"
     await state.add_event(sid, "phone", f"{name} answered and is joining {when}")
     await voice.say(sid, f"Good news: {name} just answered my call and is joining {when}. Please stay with me.")
+
+
+async def phone_answer(sid: str, answer: str) -> bool:
+    """The expert answered the question on the phone."""
+    qid = ((await state.get_session(sid)).get("phone_call") or {}).get("qid")
+    if not qid or not answer.strip():
+        return False
+    await state.add_event(sid, "phone", f"Answer on the phone: {answer}")
+    return await answer_question(qid, answer.strip()[:1000], by="phone")
+
+
+async def phone_no_answer(sid: str, note: str = "") -> None:
+    qid = ((await state.get_session(sid)).get("phone_call") or {}).get("qid")
+    await state.add_event(sid, "phone", f"No answer on the phone: {note}")
+    if qid:
+        await get_db().expert_questions.update_one({"_id": qid, "status": "calling"}, {"$set": {"status": "no_answer"}})
 
 
 async def specialist_cannot_join(sid: str, note: str = "") -> None:

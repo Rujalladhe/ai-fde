@@ -322,14 +322,14 @@ async def _scripted(sid: str, user_text: str, event: bool = False) -> AsyncItera
 async def phrase_expert_answer(sid: str, question: str, answer: str) -> str:
     sess = await state.get_session(sid)
     name = (sess.get("expert") or {}).get("name", "my colleague")
-    plain = f"Good news, I heard back from {name}. They say: {answer}"
+    plain = f"Good news, {name.split()[0]} just replied: {answer}"
     if not get_settings().anthropic_api_key:
         return plain
     try:
         r = await _client().messages.create(
             model=get_settings().claude_model, max_tokens=300, output_config={"effort": "low"},
             system="Rephrase an expert's answer for a non-technical customer on a voice call. 1-2 short spoken "
-                   "sentences, no markdown. Start with 'Good news, I heard back from my team.'",
+                   f"sentences, no markdown. Start with 'Good news, {name.split()[0]} just replied.'",
             messages=[{"role": "user", "content": f"Question: {question}\nExpert answer: {answer}"}])
         await state.add_usage(sid, r.usage)
         if r.stop_reason == "refusal":

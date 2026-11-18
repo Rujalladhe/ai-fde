@@ -89,6 +89,14 @@ async def phone_tool(sid: str, name: str, request: Request):
         eta = args.get("eta_minutes") if isinstance(args, dict) else None
         await escalation.specialist_joining(sid, eta if isinstance(eta, int) else None)
         return {"result": "Done: the customer has been told you're joining. Thank them and say goodbye."}
+    if name == "answer":
+        ans = str((args or {}).get("answer", "")) if isinstance(args, dict) else ""
+        ok = await escalation.phone_answer(sid, ans)
+        return {"result": "Done: the customer will hear your answer now. Thank them and say goodbye." if ok
+                else "There was no open question (maybe it was already answered on Slack). Thank them and say goodbye."}
+    if name == "noanswer":
+        await escalation.phone_no_answer(sid, str((args or {}).get("note", ""))[:300] if isinstance(args, dict) else "")
+        return {"result": "Done. Thank them and say goodbye."}
     if name == "cannotjoin":
         await escalation.specialist_cannot_join(sid, str((args or {}).get("note", ""))[:300] if isinstance(args, dict) else "")
         return {"result": "Done: the customer has been told the team will follow up. Thank them and say goodbye."}

@@ -59,7 +59,7 @@ async def import_number(number: str, hostname: str, transport: str, username: st
     })
 
 
-def call_body(to: str, greeting: str, instructions: str, tool_base: str, tool_secret: str) -> dict:
+def call_body(to: str, greeting: str, instructions: str, tool_base: str, tool_secret: str, ask_mode: bool = False) -> dict:
     """Agora runs Claude itself (approved Anthropic endpoint; Agora rejects custom LLM URLs in this API) and
     speaks with Murf Falcon. The specialist's answer reaches us through the agent's tools (Agora calls tool_base)."""
     s = get_settings()
@@ -83,7 +83,12 @@ def call_body(to: str, greeting: str, instructions: str, tool_base: str, tool_se
                         "params": {"max_tokens": 300},
                         "max_history": 12,
                         "failure_message": "Sorry, I didn't catch that. Can you join the call?",
-                        "tools": [
+                        "tools": ([
+                            tool("answer", "Call this as soon as the expert gives the answer to the customer's question.",
+                                 {"answer": {"type": "string", "description": "The expert's answer, in plain words."}}),
+                            tool("noanswer", "Call this when the expert doesn't know or can't answer now.",
+                                 {"note": {"type": "string", "description": "What they said."}}),
+                        ] if ask_mode else []) + [
                             tool("confirmjoining", "Call this when the specialist agrees to join the live customer call.",
                                  {"eta_minutes": {"type": "integer", "description": "Minutes until they join, if they said."}}),
                             tool("cannotjoin", "Call this when the specialist says they can't join the live call now.",
@@ -100,9 +105,11 @@ def call_body(to: str, greeting: str, instructions: str, tool_base: str, tool_se
     }
 
 
-async def start_call(idem: str, to: str, greeting: str, instructions: str, tool_base: str, tool_secret: str) -> dict:
+async def start_call(idem: str, to: str, greeting: str, instructions: str, tool_base: str, tool_secret: str,
+                     ask_mode: bool = False) -> dict:
     """The Agora agent dials `to` and speaks `greeting` when they answer. Returns {agent_session_id, status}."""
-    return await _req("POST", "/sessions/ephemeral", call_body(to, greeting, instructions, tool_base, tool_secret), idem=idem)
+    return await _req("POST", "/sessions/ephemeral",
+                      call_body(to, greeting, instructions, tool_base, tool_secret, ask_mode), idem=idem)
 
 
 async def get_session(agent_session_id: str) -> dict:
