@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     twilio_auth_token: str = ""
     twilio_from_number: str = ""
     phone_llm_vendor: str = "anthropic"   # Agora's vendor name for Claude in the Platform API
+    agora_platform_auth: str = "token"    # "token" (ConvoAI token) or "basic" (Customer ID/Secret)
     sip_username: str = ""
     sip_password: str = ""
 

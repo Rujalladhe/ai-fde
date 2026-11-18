@@ -15,3 +15,12 @@ def build_token(channel: str, uid: int | str) -> str:
     return RtcTokenBuilder.build_token_with_rtm(
         s.agora_app_id, s.agora_app_certificate, channel, str(uid), Role_Publisher, TOKEN_TTL, TOKEN_TTL
     )
+
+
+def build_convoai_token(ttl: int = 3600) -> str:
+    """Token with only the ConvoAI service: authenticates Agora Platform API requests (Agora's recommended login)."""
+    from .vendor.AccessToken2 import AccessToken, ServiceConvoAI
+    s = get_settings()
+    t = AccessToken(s.agora_app_id, s.agora_app_certificate, expire=ttl)
+    t.add_service(ServiceConvoAI())
+    return t.build()

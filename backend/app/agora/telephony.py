@@ -24,6 +24,9 @@ class TelephonyError(RuntimeError):
 
 def _headers() -> dict:
     s = get_settings()
+    if s.agora_platform_auth == "token" and s.agora_app_certificate:
+        from .token import build_convoai_token   # Agora's recommended login: a token with the ConvoAI service
+        return {"Authorization": f'agora token="{build_convoai_token()}"'}
     if not (s.agora_customer_id and s.agora_customer_secret):
         raise TelephonyError("Agora Customer ID / Customer Secret are not set (Agora Console > RESTful API Keys).")
     raw = f"{s.agora_customer_id}:{s.agora_customer_secret}".encode()
