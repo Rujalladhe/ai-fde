@@ -8,7 +8,6 @@ from .config import get_settings
 from .db import ensure_indexes, get_db
 from .invoiceflow.routes import router as invoiceflow_router
 from .learn.routes import router as learn_router
-from .learn.impact import router as impact_router
 from .llm.endpoint import router as llm_router
 from .packs.routes import router as packs_router
 from .packs.seed import seed
@@ -46,7 +45,6 @@ app.include_router(session_router)
 app.include_router(packs_router)
 app.include_router(invoiceflow_router)
 app.include_router(learn_router)
-app.include_router(impact_router)
 
 
 @app.get("/health")

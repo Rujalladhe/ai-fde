@@ -7,8 +7,6 @@
   Reviewer  -> (no AI) drops lessons that are invalid or already known
   Librarian -> saves the lessons; an answer a human expert gave is added to the knowledge base right away
                (so the AI never has to ask that question again), the rest waits for an admin's approval
-  Account   -> (Claude) the account manager: turns the call into revenue signals (sentiment, churn risk, interest in
-               more, feature requests, in the customer's own words) and alerts customer success on Slack
   Memory    -> remembers the customer: language, what we did, how it ended
 """
 import logging
@@ -31,7 +29,6 @@ NODES = [
     {"id": "coach", "label": "Coach", "role": "Turns the call into lessons", "ai": True},
     {"id": "reviewer", "label": "Reviewer", "role": "Drops invalid or known lessons", "ai": False},
     {"id": "librarian", "label": "Librarian", "role": "Saves lessons; adds expert answers to the knowledge base", "ai": False},
-    {"id": "account", "label": "Account manager", "role": "Spots churn risk and upsell signals", "ai": True},
     {"id": "memory", "label": "Memory", "role": "Remembers this customer for next time", "ai": False},
 ]
 
@@ -53,22 +50,6 @@ class Reflection(BaseModel):
     lessons: list[Lesson] = Field(description="0-4 lessons; only ones this call clearly supports")
     customer_note: str = Field(description="One sentence to remember about this customer for next time "
                                            "(preferences, setup, what's left to do); no sensitive data")
-
-
-class Signals(BaseModel):
-    sentiment: int = Field(description="1 (angry) to 5 (delighted), from what the customer said and how the call ended")
-    churn_risk: Literal["low", "medium", "high"] = Field(description="high only with clear frustration, threats to leave, "
-                                                                     "repeated failures or an unresolved blocker")
-    churn_reason: str = Field("", description="Why, in a few words; empty when low")
-    expansion: str = Field("", description="Interest in more (more seats, another feature, a higher plan, another team), "
-                                           "in a few words; empty if none was voiced")
-    feature_requests: list[str] = Field(default_factory=list, description="Things the customer wished the product did")
-    quote: str = Field("", description="The customer's most telling sentence, verbatim (translated to English if needed)")
-
-
-ACCOUNT_SYSTEM = """You are an account manager reviewing a support call transcript between a voice AI and a customer.
-Extract revenue signals for the customer success and growth team. Be conservative: only report what the customer
-actually said or clearly showed; most calls have no expansion signal and low churn risk."""
 
 
 class ReflectState(TypedDict, total=False):
@@ -217,28 +198,6 @@ def build(run: dict):
         return {"saved": saved, "_detail": f"{len(saved)} saved" + (f", {auto} added to the knowledge base" if auto else "")
                                             + (", waiting for approval" if len(saved) > auto else "")}
 
-    async def account(state: ReflectState):
-        f = state["facts"]
-        text = (f"Customer: {f['customer']} · product: {f['product']} · topic: {f['guide']} · outcome: {f['outcome']} · "
-                f"human called: {f['human_called']} · retries: {len(f['retries'])}\n\nTranscript:\n" + "\n".join(f["transcript"]))
-        sig = await llm.ask(Signals, ACCOUNT_SYSTEM, text, run=run, effort="low", max_tokens=1500)
-        db = get_db()
-        sess = await db.sessions.find_one({"_id": state["session_id"]})
-        doc = {"_id": sess["_id"], "session_id": sess["_id"], "pack_id": sess["pack_id"], "customer": sess.get("customer_name"),
-               "account_id": sess.get("account_id"), "language": sess.get("language", "en"), "ts": time.time(),
-               "topic": f.get("guide"), **sig.model_dump()}
-        await db.signals.replace_one({"_id": doc["_id"]}, doc, upsert=True)
-        alert = ""
-        if sig.churn_risk == "high" or sig.expansion:
-            from ..integrations import slack  # local import: keep the graph module light
-            kind = "🔥 Churn risk" if sig.churn_risk == "high" else "💰 Expansion signal"
-            what = sig.churn_reason if sig.churn_risk == "high" else sig.expansion
-            sent = await slack.post(f"*{kind}: {sess.get('customer_name')}* ({sess.get('account_id') or 'no account'})\n"
-                                    f"{what}\n> {sig.quote}")
-            alert = f"; alerted customer success ({'Slack' if sent.get('ok') else 'saved, Slack not connected'})"
-        return {"_detail": f"sentiment {sig.sentiment}/5, churn risk {sig.churn_risk}"
-                           + (f", expansion: {sig.expansion}" if sig.expansion else "") + alert}
-
     async def memory(state: ReflectState):
         db = get_db()
         sess = await db.sessions.find_one({"_id": state["session_id"]})
@@ -255,20 +214,17 @@ def build(run: dict):
         return {"_detail": f"Remembered {sess.get('customer_name')}" + (f": {note}" if note else "")}
 
     def after_analyst(state: ReflectState) -> str:
-        if not llm.enabled():
-            return "memory"
-        return "coach" if interesting(state["facts"]) else "account"
+        return "coach" if llm.enabled() and interesting(state["facts"]) else "memory"
 
     g = StateGraph(ReflectState)
     for nid, fn in [("analyst", analyst), ("coach", coach), ("reviewer", reviewer), ("librarian", librarian),
-                    ("account", account), ("memory", memory)]:
+                    ("memory", memory)]:
         g.add_node(nid, progress.instrument(run, nid, fn))
     g.add_edge(START, "analyst")
-    g.add_conditional_edges("analyst", after_analyst, {"coach": "coach", "account": "account", "memory": "memory"})
+    g.add_conditional_edges("analyst", after_analyst, {"coach": "coach", "memory": "memory"})
     g.add_edge("coach", "reviewer")
     g.add_edge("reviewer", "librarian")
-    g.add_edge("librarian", "account")
-    g.add_edge("account", "memory")
+    g.add_edge("librarian", "memory")
     g.add_edge("memory", END)
     return g.compile()
 
@@ -288,8 +244,7 @@ async def run_reflection(session_id: str) -> dict:
     for n in NODES:   # nodes the graph skipped (a perfect call skips the Coach)
         cur = (await db.agent_runs.find_one({"_id": run["_id"]}))["nodes"][n["id"]]
         if cur["status"] == "waiting":
-            await progress.node(run, n["id"], "skipped", "Nothing to learn: the call went smoothly" if llm.enabled()
-                                else "Needs Claude (no ANTHROPIC_API_KEY)")
+            await progress.node(run, n["id"], "skipped", "Nothing to learn: the call went smoothly")
     await progress.finish(run, "done", {"lessons": len(out.get("saved") or [])})
     return {"lessons": len(out.get("saved") or [])}
 
