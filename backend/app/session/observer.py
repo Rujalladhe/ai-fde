@@ -25,9 +25,9 @@ from . import state, voice
 
 log = logging.getLogger("observer")
 
-REMARK_GAP_S = 6
-QUIET_AFTER_SPEECH_S = 3
-LOST_AFTER_S = 20
+REMARK_GAP_S = 2
+QUIET_AFTER_SPEECH_S = 1.5
+LOST_AFTER_S = 12
 SETTLE_S = 1.2            # a typed value is judged only after the screen stopped changing this long (done typing)
 
 # Matched on text with spaces removed: OCR often glues words ("Invoicefailed:Senderdomain...isnotverified").
@@ -223,7 +223,7 @@ async def _page_logic(sid: str, sess: dict, guide: dict | None, frame: dict, tit
     if step and guide and guide.get("type") != "tour":
         for j in range(len(steps) - 1, i, -1):
             st = steps[j]
-            if st.get("success_text") and ocr.find_text(items, st["success_text"], strict=True) \
+            if st.get("success_text") and ocr.find_any(items, st["success_text"], strict=True) \
                     and not any(s.get("test_id") for s in steps[i:j + 1]):
                 if await _skip_to(sid, i, j + 1):
                     nxt = steps[j + 1]["instruction"] if j + 1 < len(steps) else guide.get("done_message", "")
@@ -385,14 +385,19 @@ async def tick(sid: str) -> None:
         if level >= 2:
             return
         target = (step.get("target_text") or step["title"]).split("|")[0]
+        if level == 0 and step.get("target_text"):
+            # Stuck: say so, THEN point (the border comes right after the words; the extension finds it on the page,
+            # even an icon-only button, and waits for it if the page is still loading).
+            if await remark(sid, sess, "Let me point at it.", gap=REMARK_GAP_S):
+                from . import pinpoint  # local import: avoid cycle
+                from ..ws import fire
+                fire(pinpoint.show_after_speaking(sid, step["target_text"], "stuck"))
+                m.lost_level[i] = level + 1
+                m.last_change = now
+            return
         if level == 0:
-            if _moving(sid):
-                text = (f"Looking for it? {target} is {step.get('where') or 'on the screen'}. "
-                        "Want me to put a border around it on your screen?")
-            else:
-                where = f" You'll find it {step['where']}." if step.get("where") else ""
-                why = f" {step['why']}" if step.get("why") else ""
-                text = f"Take your time. When you're ready: {step['instruction']}{where}{why}"
+            from .watcher import spoken  # local import: avoid cycle
+            text = spoken(step)
         else:
             text = await inspect(sid, f"The customer has been stuck for a while on this step: {step['instruction']} "
                                       "Is something on screen blocking them (a greyed-out or disabled button, an empty "
@@ -415,8 +420,8 @@ async def check_unheard(sid: str) -> bool:
         return False
     t = talk.get(sid)
     now = time.time()
-    t.unheard = [x for x in t.unheard if now - x < 45]
-    if len(t.unheard) < 2 or t.customer or t.ai or now - t.unheard[-1] < 1.2:
+    t.unheard = [x for x in t.unheard if now - x < 20]
+    if len(t.unheard) < 3 or t.customer or t.ai or now - t.unheard[-1] < 1.2:
         return False
     t.unheard.clear()
     if not i18n.is_english(sess.get("language")):

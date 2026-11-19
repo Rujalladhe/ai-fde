@@ -287,7 +287,18 @@
     if (targetEl && e.composedPath().includes(targetEl)) {
       chrome.runtime.sendMessage({ type: "clicked", target: targetLabel }).catch(() => {});
       setTimeout(hide, 250);
+      return;
     }
+    // Any other click during a help call: the AI says at once "Yes, that one" or "Not that one" (it only reacts to
+    // navigation: links, tabs, menu items; clicks in fields and dropdowns are just working).
+    if (!domOn || recording || !IS_TOP || e.button !== 0) return;
+    const el = e.composedPath().find((n) => n instanceof Element && !n.closest?.("#implementai-pointer-host"));
+    if (!el) return;
+    const target = clickable(el);
+    if (target.matches("input,textarea,select,[role=combobox],[role=option],[role=listbox]")) return;
+    const nav = !!target.closest("a,[role=link],[role=tab],[role=menuitem],[role=treeitem],nav,aside,[role=navigation]");
+    const label = clean(target.getAttribute("aria-label") || target.innerText || target.title);
+    if (label) chrome.runtime.sendMessage({ type: "customer_click", label, nav, url: location.href }).catch(() => {});
   }, true);
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {

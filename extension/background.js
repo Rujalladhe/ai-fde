@@ -81,6 +81,10 @@ chrome.runtime.onMessage.addListener((msg) => {
     ws.send(JSON.stringify({ type: "recorded", action: msg.action }));
     return;
   }
+  if (msg && msg.type === "customer_click" && ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ type: "customer_click", label: msg.label, nav: !!msg.nav, url: msg.url }));
+    return;
+  }
   if (msg && msg.type === "clicked" && ws && ws.readyState === 1) {
     ws.send(JSON.stringify({ type: "clicked", target: msg.target }));
     lastPoint = null;   // done with that highlight; don't re-show it on tab switch

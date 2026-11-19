@@ -396,6 +396,8 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
                     continue
                 if msg.get("type") == "clicked" and isinstance(msg.get("target"), str):
                     fire(pinpoint.on_click(sid, msg["target"][:200]))
+                elif msg.get("type") == "customer_click" and isinstance(msg.get("label"), str):
+                    fire(pinpoint.on_customer_click(sid, msg["label"][:200], bool(msg.get("nav"))))
                 elif msg.get("type") == "dom" and isinstance(msg.get("snap"), dict):
                     fire(dom.on_snapshot(sid, msg["snap"]))
                     if sess and isinstance(msg["snap"].get("url"), str):

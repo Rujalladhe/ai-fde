@@ -35,6 +35,7 @@ def test_speaker_lock_is_off_by_default_and_can_be_turned_on():
 
 
 async def _cut_off_session(monkeypatch):
+    monkeypatch.setattr(resume, "ENABLED", True)     # off by default (lines are one sentence); tested when on
     said = []
 
     async def fake_say_only(sid, text, interrupt=False, sess=None):
@@ -111,12 +112,15 @@ async def test_a_line_without_any_voice_on_the_mic_is_checked_not_answered(monke
     sid = s["_id"]
     talk.report(sid, "ai", True)                                   # the meeting page is reporting
     talk.report(sid, "ai", False, ms=0)
-    msgs = [{"role": "user", "content": "Was hired today."}]
+    # A few stray words with no voice on the mic: no answer at all (not even "was that for me?").
+    assert [c async for c in brain.respond(sid, [{"role": "user", "content": "Was hired today."}])] == []
+    assert seen == []
+    msgs = [{"role": "user", "content": "Was hired today at the big office downtown."}]
     assert [c async for c in brain.respond(sid, msgs)] == ["Sorry, was that for me?"]
     assert "may be a TV or another person" in seen[0]
     talk.report(sid, "customer", True)                             # now the customer really talks
     talk.report(sid, "customer", False, ms=1200)
-    _ = [c async for c in brain.respond(sid, [{"role": "user", "content": "Where is Settings?"}])]
+    _ = [c async for c in brain.respond(sid, [{"role": "user", "content": "What does the Email tab do?"}])]
     assert "may be a TV" not in seen[1]
 
 

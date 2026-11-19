@@ -24,7 +24,7 @@ from ..session import language
 
 log = logging.getLogger("brain")
 MAX_ROUNDS = 4
-MAX_TOKENS = 1024          # spoken replies are 2-4 short sentences; leaves room for brief thinking + a tool call
+MAX_TOKENS = 300           # spoken replies are one short sentence (+ room for a tool call)
 HISTORY = 6                # messages of conversation sent per turn
 IMAGE_MAX_W = 1024         # ~800 image tokens instead of ~1600+
 OCR_CHARS = 1500
@@ -75,6 +75,33 @@ def _history(messages: list[dict]) -> list[dict]:
         out.pop(0)
     if not out or out[-1]["role"] != "user":
         out.append({"role": "user", "content": "(customer is silent)"})
+    return out
+
+
+HISTORY_LINES = 8
+
+
+async def _history_from_transcript(sid: str, messages: list[dict]) -> list[dict]:
+    """The conversation from OUR transcript (MongoDB), not Agora's: Agora's history restarts whenever the agent re-joins
+    (a language switch), and then the AI forgot what was said. The current turn (with any notes) comes from messages."""
+    current = _history(messages)[-1]
+    sess = await state.get_session(sid)
+    tr = [l for l in (sess.get("transcript") or []) if l["role"] in ("ai", "customer", "expert") and l["text"].strip()]
+    if tr and tr[-1]["role"] != "ai" and tr[-1]["text"].strip() in current["content"]:
+        tr = tr[:-1]                                   # that's the current turn itself
+    out: list[dict] = []
+    for l in tr[-HISTORY_LINES:]:
+        role = "assistant" if l["role"] == "ai" else "user"
+        if out and out[-1]["role"] == role:
+            out[-1]["content"] += "\n" + l["text"]
+        else:
+            out.append({"role": role, "content": l["text"]})
+    while out and out[0]["role"] != "user":
+        out.pop(0)
+    if out and out[-1]["role"] == "user":
+        out[-1]["content"] += "\n" + current["content"]
+    else:
+        out.append(current)
     return out
 
 
@@ -142,6 +169,9 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         heard_voice = talk.spoke_recently(sid)
         await state.add_transcript(sid, "customer", user_text)
         if not heard_voice:
+            last_ai = next((l for l in reversed(sess.get("transcript") or []) if l["role"] == "ai"), None)
+            if len(user_text.split()) <= 3 and not (last_ai and last_ai["text"].rstrip().endswith("?")):
+                return            # a few stray words with no voice on their mic: say nothing (not "was that for me?")
             talk.get(sid).background_at = time.time()
             messages = _append_note(messages, BACKGROUND_NOTE)
         messages, asked_lang = await _language_turn(sid, sess, user_text, messages)
@@ -149,15 +179,19 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             yield asked_lang
             await state.add_transcript(sid, "ai", asked_lang)
             return
-        # "Where is X?" / "can you pinpoint it?": draw the border right now, before the model runs
-        # (instant and free), and tell the model it's already shown so it skips a tool round.
+        # "Where is X?" / "can you locate it?": answer at once, no model ("Okay, pointing at it now."), and draw the
+        # border right after that line has been said (never before it).
         asked, phrase = pinpoint.pinpoint_request(user_text)
         if asked and sess["mode"] != "done":
             label, on_screen = await pinpoint.resolve_label(sid, phrase)
             if label and on_screen:
-                await pinpoint.show(sid, label, "asked")
-                messages = _append_note(messages, f"[Already highlighted on their screen with a border: '{label}'. "
-                                                  "Tell them where it is in a few words; don't call point_at for it.]")
+                line = await i18n.translate("Okay, pointing at it now.", sess.get("language"))
+                from ..ws import fire
+                fire(pinpoint.show_after_speaking(sid, label, "asked"))
+                yield line
+                await state.add_transcript(sid, "ai", line)
+                await state.update(sid, {"focus_target": label}, publish=False)
+                return
             elif label:
                 messages = _append_note(messages, f"[They asked where '{label}' is. It is NOT on their current screen: "
                                                   "tell them how to get to it. Call point_at only once it's visible.]")
@@ -229,7 +263,7 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
     # Stable instructions first (cached), live state after. Kept fixed for the whole turn.
     system = [{"type": "text", "text": static, "cache_control": {"type": "ephemeral"}},
               {"type": "text", "text": dynamic}]
-    convo = await _with_screen(sid, _history(messages), sess.get("screen_shared"))
+    convo = await _with_screen(sid, await _history_from_transcript(sid, messages), sess.get("screen_shared"))
     json_retries = 0
     rounds = 0
     spoken = ""                # what the customer has already heard this turn (so a tool round doesn't repeat it)

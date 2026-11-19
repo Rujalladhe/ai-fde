@@ -145,7 +145,7 @@ async def _success_visible(sess: dict, step: dict, frame: dict | None) -> bool |
         return None
     if not frame:
         return False
-    return ocr.find_text(frame["items"], step["success_text"], strict=True) is not None
+    return ocr.find_any(frame["items"], step["success_text"], strict=True) is not None
 
 
 async def run_tool(sid: str, name: str, args: dict) -> dict:
@@ -201,6 +201,21 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
             return {"error": "No current step."}
         frame = await ocr.latest_frame(sid)
         visible = await _success_visible(sess, step, frame)
+        if visible is False:
+            # Not provable from this frame (a side panel can hide it). Trust what we saw earlier in the call, or a
+            # later step's proof on screen, before refusing: the AI must never be stuck re-asking finished work.
+            conn, _ = await _connector(sess)
+            chk = step.get("skip_if") or step.get("check")
+            if chk and conn and hasattr(conn, "remembered") and await conn.remembered(chk, sess.get("account_id") or ""):
+                visible = True
+            elif frame:
+                for j in range(sess["step_index"] + 1, len(guide["steps"])):
+                    later = guide["steps"][j]
+                    if later.get("test_id"):
+                        break
+                    if later.get("success_text") and ocr.find_any(frame["items"], later["success_text"], strict=True):
+                        visible = True
+                        break
         if visible is False:
             return {"done": False, "note": f"The screen doesn't show this step done yet ({step.get('success_text') or step['title']}). "
                                            "Check what's on screen."}

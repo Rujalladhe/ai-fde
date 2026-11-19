@@ -68,7 +68,12 @@ async def _after_was_that_for_me(t: "talk.Talk") -> bool:
     return False
 
 
+ENABLED = False           # Rujal: too chatty. Lines are one short sentence now, so a cut-off one isn't repeated.
+
+
 async def _maybe_resume(sid: str, started: float, stopped: float) -> None:
+    if not ENABLED:
+        return
     sess = await state.get_session(sid)
     if not sess or not sess.get("agent_id"):
         return

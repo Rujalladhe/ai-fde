@@ -105,10 +105,26 @@ async def show(sid: str, target: str, why: str) -> None:
     await point_at_core(sid, target, why=why, live=True)
 
 
+async def show_after_speaking(sid: str, target: str, why: str = "asked") -> None:
+    """Point right after the AI has said "Okay, pointing at it now.": wait for its voice to start and stop (the
+    meeting page reports it), at most a few seconds, then draw the border. Never before the words."""
+    from . import talk  # local import: avoid cycle
+    t = talk.get(sid)
+    t0 = time.time()
+    if not t.known:                                   # no meeting page reporting voices: allow for the line itself
+        await asyncio.sleep(1.6)
+    else:
+        while time.time() - t0 < 2.0 and not (t.ai and t.ai_start >= t0 - 0.2):
+            await asyncio.sleep(0.05)                 # the line starts (Agora + Murf take a moment)
+        while time.time() - t0 < 4.0 and t.ai:
+            await asyncio.sleep(0.05)                 # ...and ends
+    await show(sid, target, why)
+    await state.add_event(sid, "highlight", f"Pointed at '{target}' {time.time() - t0:.1f} s after saying so")
+
+
 # ---------- 3. The customer clicked what we highlighted ----------
 
-ACKS = ["Thanks for clicking! Let's move forward.", "Great, thanks for clicking. Let's keep going.",
-        "Perfect, got it. Let's move forward."]
+ACKS = ["Yes, that one.", "That's it.", "Correct."]
 _last_click: dict[str, float] = {}
 last_ack_at: dict[str, float] = {}
 
@@ -149,3 +165,45 @@ async def _continue_after_click(sid: str, target: str) -> None:
     text = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": note}], event=True)]).strip()
     if text:
         await voice.say_only(sid, text, interrupt=False)   # queue after the thank-you; transcript already added
+
+
+# ---------- 4. Any click: say at once whether it was the right one ----------
+
+_fb_at: dict[str, float] = {}
+_fb_said: dict[str, tuple[str, float]] = {}
+
+
+async def on_customer_click(sid: str, label: str, nav: bool) -> None:
+    """Instant right/wrong for what they just clicked (no model): the step's own target -> "Yes, that one.";
+    something on the way there (ok_clicks) -> nothing; another link/tab/menu item in the right app -> "Not that
+    one. <the step, short>". Clicks in fields and dropdowns never get here (the extension skips them)."""
+    sess = await state.get_session(sid)
+    if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):
+        return
+    step = state.current_step(sess, await state.get_guide(sess))
+    if not step:
+        return
+    now = time.time()
+    if _matches(label, step.get("target_text", "")):
+        if now - _fb_at.get(sid, 0) < 2:
+            return
+        _fb_at[sid] = now
+        last_ack_at[sid] = now
+        await state.add_event(sid, "click", f"Right click: '{label}'")
+        await voice.cut_in(sid)
+        await voice.say(sid, random.choice(ACKS), interrupt=True)
+        return
+    if _matches(label, step.get("ok_clicks", "")) or not nav:
+        return
+    from . import apps  # local import: avoid cycle
+    if step.get("app") and apps.current(sid) not in (None, step["app"]):
+        return                                        # wrong tab altogether: apps.py says that
+    prev = _fb_said.get(sid)
+    if prev and prev[0] == _compact(label) and now - prev[1] < 8:
+        return
+    _fb_said[sid] = (_compact(label), now)
+    _fb_at[sid] = now
+    from .watcher import spoken  # local import: avoid cycle
+    await state.add_event(sid, "click", f"Wrong click: '{label}'")
+    await voice.cut_in(sid)
+    await voice.say(sid, f"Not that one. {spoken(step)}", interrupt=True)

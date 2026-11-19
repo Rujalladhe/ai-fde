@@ -28,15 +28,15 @@ class Settings(BaseSettings):
     # locked onto another voice), so the AI couldn't hear the customer at all. VOICE_SPEAKER_LOCK=true to turn it on.
     voice_speaker_lock: bool = False
     vad_speech_threshold: float = 0.65          # 0-1, Agora default 0.5: higher = needs a clearer voice to count as speech
-    interrupt_while_speaking_ms: int = 250      # Agora default 160. The meeting page turns the AI down at once anyway
-    interrupt_ms: int = 200                     # same, while the AI is silent (start of the customer's turn)
+    interrupt_while_speaking_ms: int = 500      # Agora default 160. 500: a cough or a bump no longer cuts the AI off
+    interrupt_ms: int = 300                     # same, while the AI is silent (start of the customer's turn)
     end_of_speech_silence_ms: int = 700         # silence that ends the customer's turn (non-English languages)
     # Screen reading: "auto" = Apple Vision on macOS (fast, exact; build with scripts/build_macocr.sh) else RapidOCR;
     # "apple" or "rapid" to force one. ocr_languages: Apple Vision recognition languages, comma-separated.
     ocr_engine: str = "auto"
     ocr_languages: str = "en-US"
-    # The customer's own voice bot (demo: "PizzaCo Hindi Bot", an Agora Agent Studio agent). Its PUBLISHED version is
-    # brought into the meeting so everyone hears it, before and after the fix (Agora join with pipeline_id).
+    # The customer's own voice bot (demo: "PizzaCo Hindi Bot", an Agora Agent Studio agent). The final check starts its
+    # PUBLISHED version in a private test channel (Agora join with pipeline_id); it never joins the meeting.
     customer_bot_pipeline_id: str = ""
     customer_bot_name: str = "PizzaCo Hindi Bot"
     customer_bot_listen_s: int = 25             # longest the bot stays in the call per visit (the customer can end it)

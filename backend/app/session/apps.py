@@ -81,15 +81,16 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
     pack = await _pack(sess["pack_id"])
     here, need = name_of(pack, app_id), name_of(pack, step["app"])
     key = (sess.get("step_index", 0), app_id)
+    from .watcher import spoken  # local import: avoid cycle
     if app_id != step["app"]:
         if key in m["said"]:
             return
-        text = f"You're on {here} right now. This step is in the {need} tab, so switch to that one."
+        text = f"That's {here}. Go to the {need} tab."
     else:
         key = (sess.get("step_index", 0), app_id, "ok")
         if key in m["said"]:
             return
-        text = (f"Now you're on {need}. " if prev else f"I can see {need} now. ") + step["instruction"]
+        text = ("Good. " if prev else f"I see {need}. ") + spoken(step)
     m["said"].add(key)
     await state.add_event(sid, "tab", f"On {here} ({source}): {'right' if app_id == step['app'] else 'wrong'} tab "
                                       f"for step {sess.get('step_index', 0) + 1}")
@@ -106,6 +107,35 @@ async def on_url(sid: str, pack_id: str, url: str) -> None:
     app_id = from_url(pack, url)
     log.info("tab %s: %s -> %s", sid, (url or "")[:60], app_id)
     await seen(sid, app_id, "tab")
+    if app_id:
+        await _page(sid, app_id, url)
+
+
+async def _page(sid: str, app_id: str, url: str) -> None:
+    """The page inside the app, from its address: the step's own page = done ("url_done", e.g. the Models tab);
+    a step that needs a certain page ("url") and they're elsewhere in that app = say so at once."""
+    sess = await state.get_session(sid)
+    if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id"):
+        return
+    guide = await state.get_guide(sess)
+    step = state.current_step(sess, guide)
+    if not step or step.get("app") != app_id:
+        return
+    from . import watcher  # local import: avoid cycle
+    idx = sess.get("step_index", 0)
+    if step.get("url_done") and step["url_done"] in url:
+        watcher.step_proven(sid, idx, guide)
+        return
+    m = _last.setdefault(sid, {"app": app_id, "ts": 0.0, "said": set()})
+    need = step.get("url")
+    if need and need not in url:
+        key = (idx, "page", url.split("?")[0], url.split("tab=")[-1][:20] if "tab=" in url else "")
+        if key in m["said"] or sid in watcher._busy:
+            return
+        m["said"].add(key)
+        await state.add_event(sid, "tab", f"Wrong page for step {idx + 1}: {url[:80]}")
+        await voice.cut_in(sid)
+        await voice.say(sid, f"Not that page. {step.get('url_hint') or watcher.spoken(step)}", interrupt=True)
 
 
 async def on_text(sid: str, pack_id: str, text: str) -> None:

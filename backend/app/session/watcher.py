@@ -19,10 +19,11 @@ _busy: set[str] = set()                         # sessions with an auto-action i
 _pending: set[tuple[str, str]] = set()          # mistakes seen, waiting for the customer to stop typing
 
 SHARE_ASKS = [
-    "Could you share your screen? Click the Share screen button at the bottom.",
-    "I can only guide you if I can see your screen. Please click Share screen and pick the tab with the product.",
-    "One more try: click Share screen, choose the product tab, then click Share. I need to see it to help you.",
+    "Please share your screen: Present now, at the bottom.",
+    "I need to see your screen to guide you. Click Present now.",
+    "Share your screen when you're ready.",
 ]
+SHARE_REMIND_EVERY_S = 30      # after the asks: a short reminder now and then (never a specialist for this)
 
 
 def start(sid: str) -> None:
@@ -51,14 +52,12 @@ async def _nag_loop(sid: str) -> None:
         tr = sess.get("transcript") or []
         if tr and time.time() - tr[-1]["ts"] < 8:
             last_ask = max(last_ask, tr[-1]["ts"] - NAG_EVERY_S + 8)   # someone just spoke: no reminder over it
-        if sess["mode"] == "guiding" and not sess.get("screen_shared") and time.time() - last_ask > NAG_EVERY_S:
-            n = sess.get("share_asks", 0)
-            if n >= len(SHARE_ASKS):
-                await voice.say(sid, "I still can't see your screen, so I'm bringing in a specialist to help. Please stay on the call.")
-                await escalation.call_human(sid, "Customer could not share their screen after 3 requests")
-                return
+        n = sess.get("share_asks", 0)
+        every = NAG_EVERY_S if n < len(SHARE_ASKS) else SHARE_REMIND_EVERY_S
+        if sess["mode"] == "guiding" and not sess.get("screen_shared") and time.time() - last_ask > every:
+            # Not sharing is not a reason to call a specialist (Rujal): keep asking, briefly.
             await state.update(sid, {"share_asks": n + 1})
-            await voice.say(sid, SHARE_ASKS[n])
+            await voice.say(sid, SHARE_ASKS[min(n, len(SHARE_ASKS) - 1)])
             last_ask = time.time()
         elif sess["mode"] == "guiding" and sess.get("screen_shared"):
             await observer.tick(sid)
@@ -107,9 +106,17 @@ async def _step_checks(sid: str, frame: dict) -> None:
             fire(_auto_advance(sid, sess["step_index"], guide))
         return
 
-    if step.get("success_text") and ocr.find_text(frame["items"], step["success_text"], strict=True):
+    if step.get("success_text") and ocr.find_any(frame["items"], step["success_text"], strict=True):
         _busy.add(sid)
         fire(_auto_advance(sid, sess["step_index"], guide))
+
+
+def step_proven(sid: str, idx: int, guide: dict) -> None:
+    """Something other than a screen frame proved step idx done (e.g. the tab's address): advance as usual."""
+    if sid in _busy:
+        return
+    _busy.add(sid)
+    fire(_auto_advance(sid, idx, guide))
 
 
 async def _mistake_when_settled(sid: str, key: tuple[str, str], m: dict, text: str) -> None:
@@ -130,9 +137,9 @@ def _after_click(sid: str) -> bool:
     return time.time() - last_ack_at.get(sid, 0) < 8
 
 
-_OPENER = re.compile(r"^(Nice, that worked\.|Great, that's saved\.|That looks right\.|Nice work!)\s*")
+_OPENER = re.compile(r"^(Correct!|Nice, that worked\.|Great, that's saved\.|That looks right\.|Nice work!|All done!)\s*")
 # What a person says when they stop mid-sentence because you've already done it.
-CAUGHT = ["Oh, you've already done it, nice.", "Oh, you're already there. Great.", "Ah, perfect, you got there first."]
+CAUGHT = ["Oh, done already.", "You got there first.", "Already done, nice."]
 
 
 def _now(text: str) -> str:
@@ -157,24 +164,23 @@ async def _say_next(sid: str, text: str) -> None:
 
 
 async def _switch_to(sid: str, step: dict) -> str:
-    """'switch to the Murf dashboard tab. ' when the next step happens in another app than the one on screen."""
+    """'Now in Murf: ' when the next step happens in another app than the one on screen."""
     from . import apps  # local import: avoid cycle
     here = apps.current(sid)
     if not step.get("app") or not here or here == step["app"]:
         return ""
     sess = await state.get_session(sid)
     pack = await apps._pack(sess["pack_id"]) if sess else {}
-    return f"switch to the {apps.name_of(pack, step['app'])} tab. Then "
+    return f"Now in {apps.name_of(pack, step['app'])}: "
 
 
-def _why(step: dict) -> str:
-    return f" {step['why']}" if step.get("why") else ""
+def spoken(step: dict) -> str:
+    """What the AI says for a step: the short form (a few words), else the full instruction."""
+    return step.get("short") or step["instruction"]
 
 
 def _test_intro(step: dict) -> str:
-    """'Wait, I'll test it' plus what the test does (the step's why), so the customer knows what's happening."""
-    return f"Wait, I'll test it.{_why(step)}" if step.get("why") else \
-        "Wait, I'll test it. I'm running a real check on your account, it only takes a moment."
+    return "Checking it now."
 
 
 async def _test_and_finish(sid: str, idx: int, guide: dict) -> None:
@@ -182,37 +188,57 @@ async def _test_and_finish(sid: str, idx: int, guide: dict) -> None:
     res = await tools.run_test_core(sid, guide["steps"][idx]["test_id"])
     if res.get("passed"):
         await state.advance_if(sid, idx)
-        await voice.say(sid, f"The test passed: {res['detail']} {guide.get('done_message', '')}")
+        await voice.say(sid, f"{res.get('say') or 'It works!'} {guide.get('done_message', '')}".strip())
         await escalation.finish(sid, "Resolved: test passed")
     elif res.get("fixable"):
         # The test says exactly what's still wrong: tell them, stay on this step (no escalation).
-        await voice.say(sid, f"Almost. {res['detail']}")
+        await voice.say(sid, res.get("say") or f"Almost. {res['detail']}")
     else:
-        detail = f" It says: {res['detail']}" if res.get("detail") else ""
-        await voice.say(sid, f"Hmm, the test didn't pass.{detail} Give me a moment, I'm looking into why "
-                             "in our past cases and records.")
+        await voice.say(sid, "Hmm, that didn't work. Let me check why.")
+
+
+async def _skip_done(sid: str, i: int, guide: dict) -> tuple[int, str]:
+    """Steps from i on that are already done (seen on their screen earlier in this call) are skipped, so the AI never
+    asks them to redo work. Returns (the first step still to do, "Ears are already Hindi. " for each one skipped)."""
+    from ..llm.tools import CONNECTORS  # local import: avoid cycle
+    sess = await state.get_session(sid)
+    conn = CONNECTORS.get(sess["pack_id"]) if sess else None
+    if not conn or not hasattr(conn, "remembered"):
+        return i, ""
+    notes = []
+    steps = guide["steps"]
+    while i < len(steps) and not steps[i].get("test_id"):
+        check = steps[i].get("skip_if") or steps[i].get("check")
+        if not check or not await conn.remembered(check, sess.get("account_id") or ""):
+            break
+        if not await state.advance_if(sid, i):
+            break
+        if steps[i].get("already"):
+            notes.append(steps[i]["already"])
+        i += 1
+    return i, "".join(f"{n} " for n in dict.fromkeys(notes))
 
 
 async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
     try:
         step = guide["steps"][idx]
         if step.get("test_id"):
-            await _say_next(sid, f"That looks right. {_test_intro(step)}")
+            await _say_next(sid, f"Correct! {_test_intro(step)}")
             await _test_and_finish(sid, idx, guide)
             return
         if not await state.advance_if(sid, idx):
             return
-        nxt_i = idx + 1
+        nxt_i, already = await _skip_done(sid, idx + 1, guide)
         if nxt_i >= len(guide["steps"]):
-            await _say_next(sid, f"Nice work! {guide.get('done_message', '')}")
+            await _say_next(sid, f"All done! {already}{guide.get('done_message', '')}".strip())
             await escalation.finish(sid, "Resolved")
             return
         nxt = guide["steps"][nxt_i]
         if nxt.get("test_id") and not nxt.get("success_text") and not nxt.get("check"):
-            await _say_next(sid, f"Great, that's saved. {_test_intro(nxt)}")
+            await _say_next(sid, f"Correct! {already}{_test_intro(nxt)}")
             await _test_and_finish(sid, nxt_i, guide)
             return
-        await _say_next(sid, f"Nice, that worked. Next: {await _switch_to(sid, nxt)}{nxt['instruction']}{_why(nxt)}")
+        await _say_next(sid, f"Correct! {already}{await _switch_to(sid, nxt)}{spoken(nxt)}")
     except Exception:
         log.exception("auto advance failed")
     finally:

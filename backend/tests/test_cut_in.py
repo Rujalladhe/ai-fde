@@ -48,8 +48,8 @@ async def test_step_done_while_ai_talks_stops_it_and_reacts(monkeypatch):
     assert log[1] == ("interrupt",)                  # then Agora stops the line
     kind, text, interrupt = log[2]
     assert kind == "speak" and interrupt is True
-    assert text.split(".")[0] + "." in watcher.CAUGHT[0] + watcher.CAUGHT[1] + watcher.CAUGHT[2]
-    assert "Now, at the top of the settings page, click the Email tab." in text
+    assert any(text.startswith(c) for c in watcher.CAUGHT)
+    assert "At the top of the settings page, click the Email tab." in text
     assert log[3] == ("hush", "stopped")             # the page brings the voice back for the new line
     assert talk.get(sid).cut_at > 0
 
@@ -61,7 +61,7 @@ async def test_step_done_when_ai_is_quiet_is_a_normal_line(monkeypatch):
     guide = await state.get_guide(await state.get_session(sid))
     await watcher._auto_advance(sid, 0, guide)
     assert [x[0] for x in log] == ["speak"]
-    assert log[0][1].startswith("Nice, that worked. Next:") and log[0][2] is False
+    assert log[0][1].startswith("Correct! ") and log[0][2] is False
 
 
 def test_now_wording():

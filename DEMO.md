@@ -25,18 +25,22 @@ live, and the problems are real ones their support teams see (checked on the liv
 
 | Time | You do / say | The AI does | For |
 |---|---|---|---|
-| 0:00 | Join the call. | *"Hi Priya! I know this one. ... two settings are almost always wrong: its ears ... and its Murf voice ..."* | |
-| 0:15 | **Present now: the whole Chrome window**, start on the **Murf** tab on purpose. | *"You're on Murf right now. This step is in the Agora Console tab, so switch to that one."* | |
-| 0:25 | Switch to the Agora tab. | Within about a second: *"Now you're on Agora Console. Open PizzaCo Hindi Bot ..."* | Agora |
-| 0:35 | Open PizzaCo Hindi Bot, then **Models**. Ask *"where is the ASR setting?"* | A red border on the sliders icon of the ASR row. | Agora |
-| 0:50 | ASR sliders, Language: **Hindi (India)**. | Sees `"language": "hi"`: *"Next, switch to the Murf tab ..."* | Agora |
-| 1:05 | Murf tab. **Click the Gen2 tab on purpose.** | *"Careful, that's the Studio-quality Gen2 tab... your bot would go silent."* | Murf |
-| 1:20 | Streaming Voices FALCON tab, language filter **Hindi**. Optional: *"Can you play Samar for me?"* | Moves on (back to Agora); can play a Murf sample of Samar in Hindi. | Murf |
-| 1:40 | Agent Studio, TTS sliders: Voice **en-IN-samar**, leave Locale at en-US for a second. | *"Samar can speak Hindi, but the locale is still en-US..."* (checked against Murf's catalog) | Murf |
-| 1:50 | Locale **hi-IN**. | Moves on: publish. | |
-| 2:00 | **Re-Publish Agent**, then **Re-Publish Agent** in the dialog. | *"Wait, I'll test it."* Starts the **published** bot on Agora in a private test channel (nobody hears it), checks Murf: *"The test passed..."* + the report. | both |
-| 2:20 | Optional, mute the meeting mic first: Agent Studio's **Test** panel, **Start Call**, speak Hindi. | The bot answers in natural Hindi with Samar's voice. | both |
-| 2:50 | Close: *"An Agora agent with a Murf voice just fixed another Agora agent with a Murf voice, in Hindi."* | | |
+| 0:00 | Join the call. | *"Hi Priya! I know this one: your bot has English ears and an American voice. We'll fix both. Please share your screen..."* | |
+| 0:10 | **Present now: the whole Chrome window**, on the **Murf** tab on purpose. | *"That's Murf. Go to the Agora Console tab."* | |
+| 0:15 | Switch to Agora. | *"Good. Open PizzaCo Hindi Bot, then the Models tab."* | Agora |
+| 0:20 | Click **Agent Analytics** on purpose. | *"Not that one. Open PizzaCo Hindi Bot, then the Models tab."* | Agora |
+| 0:25 | Open PizzaCo Hindi Bot, **Models**. | *"Correct! Click the sliders on the ASR row, set Language to Hindi."* | Agora |
+| 0:35 | Ask *"Where is it?"* | *"Okay, pointing at it now."* and then the red border on the sliders icon. | Agora |
+| 0:40 | Language: **Hindi (India)**. | *"Correct! Now in Murf: Open Voice Library, FALCON tab, filter Hindi."* | Agora |
+| 0:50 | Murf: **click the Gen2 tab on purpose.** | *"Careful, that's the Studio-quality Gen2 tab... your bot would go silent."* | Murf |
+| 1:00 | FALCON tab, language filter **Hindi**. | *"Correct! Now in Agora Console: On the Murf row, set Voice en-IN-samar and Locale hi-IN."* | Murf |
+| 1:15 | TTS sliders: Voice **en-IN-samar**, leave Locale at en-US for a second. | *"Samar can speak Hindi, but the locale is still en-US..."* (Murf's catalog) | Murf |
+| 1:20 | Locale **hi-IN**. | *"Correct! Click Re-Publish Agent, top right, then confirm."* | |
+| 1:30 | **Re-Publish Agent**, then **Re-Publish Agent** in the dialog. | *"Correct! Checking it now."* then *"It works! Your bot hears and speaks Hindi. Try it: Test panel, Start Call."* | both |
+| 1:45 | Optional, mute the meeting mic first: **Test** panel, **Start Call**, speak Hindi. | The bot answers in natural Hindi with Samar's voice. | both |
+| 2:15 | Close: *"An Agora agent with a Murf voice just fixed another Agora agent with a Murf voice."* | | |
+
+If a step is already done (say the ears are already Hindi), the AI skips it: *"Correct! Ears are already Hindi. Now in Murf: ..."*.
 
 Say the product names out loud at each moment: "that's Agora's Agent Studio", "that's Murf FALCON".
 

@@ -497,21 +497,28 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
             "type": "fix",
             "title": "My Hindi voice bot sounds American and doesn't understand customers",
             "account_id": "pizzaco",
-            "intro": "I know this one. When a Hindi voice bot sounds American and doesn't understand Hindi, two settings "
-                     "are almost always wrong: its ears, the speech recognition, are set to English, and its Murf "
-                     "voice only speaks American English. We'll fix both, in Agora's Agent Studio and in Murf's voice "
-                     "library, then I'll check it for real. It takes about two minutes.",
+            # Said in the greeting: short. "knowledge" is the full picture for the AI's prompt.
+            "intro": "I know this one: your bot has English ears and an American voice. We'll fix both.",
+            "knowledge": "When a Hindi voice bot sounds American and doesn't understand Hindi, two settings are almost "
+                         "always wrong: its ears (the ASR language) are English, and its Murf voice only speaks "
+                         "American English. Fix both in Agora's Agent Studio and Murf's voice library, publish, check.",
             "keywords": "hindi hinglish indian language voice bot agent accent american sounds wrong robotic doesn't "
                         "understand misunderstands wrong answers murf voice locale asr deepgram language pizzaco",
             "steps": [
                 {"title": "Open the bot's Models tab", "app": "agora",
+                 "short": "Open PizzaCo Hindi Bot, then the Models tab.",
+                 "url_done": "tab=models",
+                 "ok_clicks": "Agents|PizzaCo Hindi Bot|Models|My Agents",
                  "instruction": "Open PizzaCo Hindi Bot from Agents, then click the Models tab at the top.",
                  "simpler_hint": "Agents in the left menu, click PizzaCo Hindi Bot, then Models, next to Prompt.",
                  "where": "Agents in the left sidebar, then the tabs above the editor",
                  "why": "That's where the bot's ears, brain and voice are set: speech recognition, the LLM, and the Murf voice.",
-                 "target_text": "Models|PizzaCo Hindi Bot", "success_text": "Configure your ASR, LLM and TTS models",
+                 "target_text": "Models|PizzaCo Hindi Bot", "success_text": "Configure your ASR, LLM and TTS models|ASR params JSON|TTS params JSON|Murf - FALCON",
                  "mistakes": []},
                 {"title": "Fix the ears: speech recognition in Hindi", "app": "agora",
+                 "short": "Click the sliders on the ASR row, set Language to Hindi.",
+                 "already": "Ears are already Hindi.", "url": "tab=models", "url_hint": "Click the Models tab.",
+                 "ok_clicks": "Open ASR settings|Deepgram - nova-3|Models|Close",
                  "instruction": "Click the sliders icon at the right end of the ASR row, the Deepgram one, and change "
                                 "Language from English (US) to Hindi (India).",
                  "simpler_hint": "The little sliders icon on the Deepgram row, then the Language dropdown in the panel.",
@@ -520,6 +527,9 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                         "gibberish and it answers the wrong thing.",
                  "target_text": "Open ASR settings|Deepgram - nova-3", "check": "asr_hindi", "mistakes": []},
                 {"title": "Find a Hindi voice on Murf FALCON", "app": "murf",
+                 "short": "Open Voice Library, FALCON tab, filter Hindi.",
+                 "skip_if": "tts_hindi_voice", "already": "The voice is already Hindi.",
+                 "ok_clicks": "Voice Library|Streaming Voices",
                  "instruction": "Open the Voice Library, stay on Streaming Voices, FALCON, and set the language filter to Hindi.",
                  "simpler_hint": "Voice Library in Murf's left menu, the FALCON tab at the top left, then the language "
                                  "dropdown, type Hindi.",
@@ -532,6 +542,9 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                                       "many Gen2 voices aren't on FALCON, so your bot would go silent. Click Streaming "
                                       "Voices, FALCON, at the top left."}]},
                 {"title": "Put the Hindi voice and locale in Agora", "app": "agora",
+                 "short": "On the Murf row, set Voice en-IN-samar and Locale hi-IN.",
+                 "already": "The voice is already Hindi.", "url": "tab=models", "url_hint": "Click the Models tab.",
+                 "ok_clicks": "Open TTS settings|Murf - FALCON|Models|Close",
                  "instruction": "Samar and Pooja speak Hindi and Hinglish. Open the sliders icon on the Murf row and set "
                                 "Voice to en-IN-samar and Locale to hi-IN.",
                  "simpler_hint": "Voice is the box under Model; Locale is two boxes below it. Type en-IN-samar and hi-IN.",
@@ -540,6 +553,8 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                         "don't match, it just reads Hindi in the wrong accent, so both have to be right.",
                  "target_text": "Open TTS settings|Murf - FALCON", "check": "tts_hindi_voice", "mistakes": []},
                 {"title": "Publish the fix", "app": "agora",
+                 "short": "Click Re-Publish Agent, top right, then confirm.",
+                 "ok_clicks": "Re-Publish Agent|Publish Agent|Close",
                  "instruction": "Close the panel and click Re-Publish Agent at the top right, then Re-Publish Agent "
                                 "again in the box that opens.",
                  "simpler_hint": "Re-Publish Agent is next to the LIVE badge at the top right.",
@@ -547,16 +562,14 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                  "why": "Callers get the published version. Until you publish, they still hear the old American voice.",
                  "target_text": "Re-Publish Agent", "check": "published", "mistakes": []},
                 {"title": "Check the published bot",
+                 "short": "Checking it now.",
                  "instruction": "Nothing to click: I'm checking your published bot.",
                  "where": "",
                  "why": "I'm starting your published bot on Agora in a private test channel and checking its voice with "
                         "Murf, so we know callers get the fix.",
                  "target_text": "", "test_id": "bot_speaks_hindi", "mistakes": []},
             ],
-            "done_message": "Your bot now listens and speaks Hindi. Try it in Agent Studio's Test panel: Start Call, and "
-                            "say something in Hindi. One tip for Hindi callers: Agora's smart end-of-speech only works "
-                            "in English and Chinese, so if it ever cuts people off, open Advanced, turn on Turn "
-                            "Detection and pick Patient.",
+            "done_message": "Try it: Test panel, Start Call.",
         },
     ],
 }

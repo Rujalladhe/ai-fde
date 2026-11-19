@@ -109,4 +109,4 @@ async def test_lost_customer_gets_a_gentle_nudge(monkeypatch):
     observer.on_motion(sid, 900)
     _quiet(sid)
     await observer.tick(sid)
-    assert "Looking for it?" in said[-1] and "Settings" in said[-1]
+    assert said[-1] == "Let me point at it."         # then the border, right after the words

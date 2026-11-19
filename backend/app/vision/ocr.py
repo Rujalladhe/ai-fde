@@ -141,6 +141,16 @@ def find_text(items: list[dict], target: str, strict: bool = False) -> dict | No
     return best if best_score >= 0.8 else None
 
 
+def find_any(items: list[dict], targets: str, strict: bool = False) -> dict | None:
+    """find_text for "a|b|c": the first alternative that is on screen (a step's proof can look different)."""
+    for alt in (targets or "").split("|"):
+        alt = alt.strip()
+        hit = find_text(items, alt, strict=strict) if alt else None
+        if hit:
+            return hit
+    return None
+
+
 def draw_circle(jpeg: bytes, box: list[int]) -> bytes:
     img = Image.open(io.BytesIO(jpeg)).convert("RGB")
     x, y, w, h = box

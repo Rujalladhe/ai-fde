@@ -50,6 +50,8 @@ async def test_unheard_speech_switches_to_english(monkeypatch):
     talk.report(sid, "customer", True)
     talk.report(sid, "customer", False, ms=1200)
     talk.get(sid).unheard = [time.time() - 3, time.time() - 2]
+    assert not await observer.check_unheard(sid)                         # two blips: not yet (less sensitive)
+    talk.get(sid).unheard = [time.time() - 4, time.time() - 3, time.time() - 2]
     assert await observer.check_unheard(sid)
     assert switched == ["en"] and "switch to English" in spoken[0]
 

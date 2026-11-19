@@ -100,7 +100,8 @@ async def step_check(name: str, items: list[dict], account_id: str = ACCOUNT) ->
     remember(account_id, text)
     now = parse(text)
     if name == "asr_hindi":
-        return asr_is_hindi(now.get("asr_language"))
+        # What's on screen now wins; otherwise what we saw earlier in this call (they may have closed the panel).
+        return asr_is_hindi(now.get("asr_language") or seen(account_id).get("asr_language"))
     if name == "murf_hindi_falcon":
         return bool(re.search(r"Streaming\s*Voices", text) and re.search(r"Hindi\s+-\s+India", text)
                     and not _GEN2_TAB.search(text))
@@ -109,10 +110,37 @@ async def step_check(name: str, items: list[dict], account_id: str = ACCOUNT) ->
             return True
         return now.get("unpublished") is False and bool(seen(account_id).get("had_changes"))
     if name == "tts_hindi_voice":
-        if not (now.get("voice") and now.get("locale")):
+        voice = now.get("voice") or seen(account_id).get("voice")
+        locale = now.get("locale") or seen(account_id).get("locale")
+        if not (voice and locale):
             return False
-        return (await murf.check(now["voice"], now["locale"]))["ok"]
+        return (await murf.check(voice, locale))["ok"]
     return False
+
+
+async def remembered(name: str, account_id: str = ACCOUNT) -> bool:
+    """Already done, going by what we've seen on their screen earlier in this call (no new screen needed)."""
+    cfg = seen(account_id)
+    if name == "asr_hindi":
+        return asr_is_hindi(cfg.get("asr_language"))
+    if name == "tts_hindi_voice":
+        return bool(cfg.get("voice") and cfg.get("locale")) and (await murf.check(cfg["voice"], cfg["locale"]))["ok"]
+    return False
+
+
+async def facts(account_id: str = ACCOUNT) -> str:
+    """For the AI's prompt: what's verified so far (done / not done), so it never asks to redo finished work."""
+    cfg = seen(account_id)
+    out = []
+    if cfg.get("asr_language"):
+        out.append("ears (ASR language) Hindi: DONE" if asr_is_hindi(cfg["asr_language"])
+                   else f"ears (ASR language) still '{cfg['asr_language']}': NOT done")
+    if cfg.get("voice") and cfg.get("locale"):
+        ok = (await murf.check(cfg["voice"], cfg["locale"]))["ok"]
+        out.append(f"voice {cfg['voice']} / locale {cfg['locale']}: " + ("DONE (speaks Hindi)" if ok else "NOT done"))
+    if cfg.get("unpublished") is not None:
+        out.append("published: " + ("NO, unpublished changes" if cfg["unpublished"] else "yes"))
+    return "; ".join(out)
 
 
 # ---------------- read + test ----------------
@@ -133,27 +161,32 @@ async def test_bot_speaks_hindi(account_id: str, sid: str) -> dict:
     start the PUBLISHED bot (in a private test channel: nobody hears it)."""
     from . import customer_bot  # local import: avoid cycle
     cfg = seen(account_id)
-    left = []
+    left: list[tuple[str, str]] = []          # (short line to say, full detail for the report)
     if cfg.get("asr_language") and not asr_is_hindi(cfg["asr_language"]):
-        left.append("its speech recognition is still English: set the ASR Language to Hindi (India)")
+        left.append(("The ears are still English: set ASR Language to Hindi.",
+                     "its speech recognition is still English: set the ASR Language to Hindi (India)"))
     voice_note = ""
     if cfg.get("voice") and cfg.get("locale"):
         chk = await murf.check(cfg["voice"], cfg["locale"])
         if not chk["ok"] and chk["problem"] != "unchecked":
-            left.append(chk["say"])
+            short = ("Set Locale to hi-IN." if chk["problem"] == "locale_not_hindi"
+                     else "That voice can't speak Hindi: use en-IN-samar with hi-IN.")
+            left.append((short, chk["say"]))
         elif chk["ok"]:
             voice_note = f" Voice {chk.get('voiceId', cfg['voice'])} speaks {murf.lang_name(cfg['locale'])} on Murf FALCON."
     if cfg.get("unpublished"):
-        left.append("the fix isn't published yet: click Re-Publish Agent at the top right, then Publish Agent")
+        left.append(("Not published yet: click Re-Publish Agent.",
+                     "the fix isn't published yet: click Re-Publish Agent at the top right, then Re-Publish Agent again"))
     if left:
-        return {"passed": False, "fixable": True, "detail": "Not ready yet: " + "; ".join(left) + "."}
+        return {"passed": False, "fixable": True, "say": f"Almost. {left[0][0]}",
+                "detail": "Not ready yet: " + "; ".join(d for _, d in left) + "."}
     res = await customer_bot.check_published(sid)
     if not res.get("started"):
         return {"passed": False, "detail": f"Agora couldn't start your published bot: "
                                            f"{res.get('error') or res.get('status') or 'unknown error'}"}
     ears = " Its ears are set to Hindi." if asr_is_hindi(cfg.get("asr_language")) else ""
-    return {"passed": True, "detail": (f"Agora started your published bot in {res['ms']} milliseconds.{voice_note}"
-                                       f"{ears}").strip()}
+    return {"passed": True, "say": "It works! Your bot hears and speaks Hindi.",
+            "detail": (f"Agora started your published bot in {res['ms']} milliseconds.{voice_note}{ears}").strip()}
 
 
 TESTS = {"bot_speaks_hindi": test_bot_speaks_hindi}

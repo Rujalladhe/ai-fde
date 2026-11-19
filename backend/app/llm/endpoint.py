@@ -22,9 +22,13 @@ def _chunk(cid: str, model: str, delta: dict, finish: str | None = None) -> str:
 
 async def sse(sid: str, messages: list[dict], model: str, phone: bool = False):
     cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    t0, first = time.time(), True
     yield _chunk(cid, model, {"role": "assistant", "content": ""})
     try:
         async for text in (phone_brain.respond(sid, messages) if phone else brain.respond(sid, messages)):
+            if first and text.strip():
+                first = False      # speed check: from Agora's turn to our first words (Agora + Murf then speak them)
+                log.info("first words for %s in %d ms: %s", sid, round((time.time() - t0) * 1000), text[:60])
             yield _chunk(cid, model, {"content": text})
     except Exception as e:
         log.exception("brain failed")
