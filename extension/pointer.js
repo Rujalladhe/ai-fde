@@ -100,7 +100,15 @@
       @media (prefers-reduced-motion: reduce) { .ring.on { animation: none; } }
     </style>`;
   const ring = document.createElement("div"); ring.className = "ring"; root.appendChild(ring);
-  document.documentElement.appendChild(host);
+  // Some apps rebuild the whole page as they load (React/Next hydrating <html>, e.g. Agora Console) and drop nodes they
+  // didn't render, our border layer included. Put it back whenever it's needed, and whenever it goes missing.
+  const attach = () => { if (!host.isConnected) (document.body || document.documentElement).appendChild(host); };
+  attach();
+  new MutationObserver(() => { if (!host.isConnected) attach(); })
+    .observe(document.documentElement, { childList: true, subtree: false });
+  document.addEventListener("DOMContentLoaded", attach);
+  addEventListener("load", attach);
+  setInterval(attach, 1000);          // cheap: a single isConnected check
 
   let targetEl = null, targetLabel = "", fallbackBox = null, hideTimer = null, raf = null;
   const IS_TOP = window === window.top;
@@ -143,6 +151,7 @@
   }
 
   function draw(label, el, box) {
+    attach();
     targetEl = el; targetLabel = label;
     fallbackBox = el ? null : box;
     console.info("[ImplementAI] highlight", JSON.stringify(label), el ? "found" : "using screen position");
