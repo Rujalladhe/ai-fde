@@ -160,16 +160,20 @@ async def on_click(sid: str, target: str) -> None:
 
 
 async def _continue_after_click(sid: str, target: str) -> None:
-    """Let the screen update after the click, then say what changed and give the next single instruction."""
-    await asyncio.sleep(1.8)
+    """Once the page has changed after the click (not a fixed wait), say what changed and the next single instruction,
+    sentence by sentence as Claude writes it."""
+    before = (await ocr.latest_frame(sid) or {}).get("text")
+    t0 = time.time()
+    while time.time() - t0 < 1.2:                     # the page snapshot / shared screen shows the change (~0.2-0.4 s)
+        await asyncio.sleep(0.1)
+        f = await ocr.latest_frame(sid)
+        if f and f.get("text") != before:
+            break
     from ..llm import brain  # local import: avoid cycle
     note = (f"[Event] The customer just clicked '{target}', which you highlighted. They were already thanked. "
-            "Look at the screen now: in one or two short sentences, say what changed and give the next single "
-            "instruction (with why, if it helps). "
+            "Look at the screen now: in one short sentence give the next single instruction, and call instruct for it. "
             "If this finished the current step, call mark_step_done first.")
-    text = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": note}], event=True)]).strip()
-    if text:
-        await voice.say_only(sid, text, interrupt=False)   # queue after the thank-you; transcript already added
+    await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True))
 
 
 # ---------- 4. Any click: say at once whether it was the right one ----------

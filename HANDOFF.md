@@ -534,3 +534,33 @@ next step's 7 lines ready 5.7 s / 9.3 s after it starts; step done -> next line 
 **NOT verified:** a real Agora call with all of this (page playback latency and echo, barge-in on a clip, the 5 s lead
 feeling natural, filler + Agora's sentence timing). Restart the backend, reload the meeting page, and use a NEW meeting
 link to test (old finished links now re-open too).
+
+## 25. Where the time really goes (Agora's own per-turn metrics) + "is it Cloudflare?" (2026-11-19, night)
+
+Agora keeps per-turn latency for 7 days (GET .../agents/{id}/turns, no join flag needed). New: every agent id is saved
+on the session (`agent_ids`), `GET /api/sessions/{sid}/turns` returns the turns + medians + a live tunnel check, and
+the specialist view has "⏱ Where the time goes" (Load after a call).
+
+**Rujal's 23:02 call (before thinking was turned off), 7 answered turns, medians:** end of speech 200 ms, speech ->
+text (ARES) 603 ms, **LLM first token 2634 ms** (tunnel + our brain + Claude thinking), first sentence 186 ms, Murf
+first audio 198 ms, **transport 428 ms**; first words 2.6-5.2 s after they stopped. All 114 turns of that session:
+answered e2e median 4.36 s, LLM 2.34 s, ASR 786 ms, transport 446 ms. Our own `/speak` lines: e2e 544 ms (Murf 94 +
+transport 448). Transport also appears on `/speak` lines, so it is the agent -> customer leg, not our tunnel; it was
+248 ms in an earlier call (19:xx), so it depends on where Agora placed the agent.
+
+**Cloudflare quick tunnel** (only on the Agora -> our brain request, never on the voice): laptop -> tunnel -> laptop
+median 0.14 s but p90 0.6-0.8 s, max 1.0-1.9 s (QUIC and HTTP2 alike; 1.1.1.1 ping steady at 21-35 ms, so it's the
+free tunnel service, not the Wi-Fi). Fix for the stage: a named Cloudflare tunnel or hosting the backend in the cloud.
+
+**Geofence test** (`properties.geofence.area`, two agents, 3 `/speak` lines each, nobody listening): default join
+1.6 s, Murf first audio 179-190 ms; INDIA join 4.3 s and Agora reported NO TTS metrics for its lines (maybe no audio).
+`AGORA_GEOFENCE` setting added, off by default; try INDIA on a real call and read transport in the panel.
+
+**Also changed:** a click on the highlighted button waited a fixed 1.8 s, then the whole Claude reply, then spoke:
+now it waits for the page to change (max 1.2 s) and speaks sentence by sentence (`voice.say_stream`, also used for
+the AI's reactions and taking the lead).
+
+**Expected now (not yet measured on a call):** speech -> first words ≈ 200 + ~600 (ASR) + ~150 (tunnel + filler) +
+~200 (Murf) + ~250-450 (transport) ≈ 1.4-1.6 s; the answer itself ~1 s later. Below ~1.2 s is not reachable while
+Agora's end of speech + ARES take ~0.8 s and transport ~0.25-0.45 s. Screen actions skip all of that: prepared line
+-> meeting page in ~0.05 s.

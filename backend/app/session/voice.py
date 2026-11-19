@@ -100,3 +100,25 @@ async def say_fast(sid: str, text: str, interrupt: bool = False, translate: bool
     await say_only(sid, text, interrupt, sess)
     from ..ws import fire
     fire(clips.warm(sid, text))
+
+
+async def say_stream(sid: str, chunks, interrupt: bool = False) -> str:
+    """Speak a reply while it's being written: each sentence goes to Agora the moment it's complete, so the first one
+    is heard ~0.5 s sooner than waiting for the whole reply. The brain records the transcript itself. Returns the text."""
+    import re
+    buf, said, first = "", [], True
+    async for c in chunks:
+        buf += c
+        while True:
+            m = re.search(r"[.!?।](?=\s)", buf)
+            if not m:
+                break
+            sentence, buf = buf[:m.end()].strip(), buf[m.end():]
+            if sentence:
+                await say_only(sid, sentence, interrupt=interrupt and first)
+                said.append(sentence)
+                first = False
+    if buf.strip():
+        await say_only(sid, buf.strip(), interrupt=interrupt and first)
+        said.append(buf.strip())
+    return " ".join(said)

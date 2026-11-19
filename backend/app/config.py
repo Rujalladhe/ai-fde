@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     # 500 (was 700, Agora's default is 640): the AI leads with yes/no questions, so answers are short; raise it if the
     # AI starts answering before people finish.
     end_of_speech_silence_ms: int = 500
+    # Agora join properties.geofence.area: GLOBAL | NORTH_AMERICA | EUROPE | ASIA | INDIA | JAPAN ("" = not sent).
+    # Agora's per-turn "transport" was ~450 ms in our calls (median). Tested 2026-11-19 with INDIA: the join took 4.3 s
+    # (1.6 s without) and Agora reported no TTS metrics for its lines, so it's off until heard on a real call.
+    agora_geofence: str = ""
     # Murf speaking speed (-50..50, Agora passes it to Murf). A little slower and clearer for first-time users.
     murf_rate: int = -5
     # Guide like a person watching the screen (session/expect.py): every instruction is drawn on the real page (arrow,

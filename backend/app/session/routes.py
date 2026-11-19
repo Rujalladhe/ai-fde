@@ -252,6 +252,51 @@ async def screen(sid: str, body: ScreenIn):
     return {"ok": True}
 
 
+@router.get("/api/sessions/{sid}/turns")
+async def session_turns(sid: str):
+    """Where each spoken turn's time went, from Agora's own metrics (works after the call; kept 7 days), plus a quick
+    check of the public tunnel Agora uses to reach our brain."""
+    import statistics
+    import time as _t
+    sess = await _sess(sid)
+    ids = [a["id"] for a in sess.get("agent_ids") or []]
+    if not ids:
+        try:                                         # calls before agent ids were saved: ask Agora for the channel's
+            ids = list(reversed(await agora.agents_in(sess["channel"], int(sess["created_at"]) - 60)))
+        except agora.AgoraError as e:
+            raise HTTPException(502, str(e)[:300])
+    rows = []
+    for aid in ids:
+        try:
+            for t in await agora.turns(aid, sess["channel"]):
+                m = t.get("metrics") or {}
+                seg = {x.get("name"): x.get("latency") for x in m.get("segmented_latency_ms") or []}
+                rows.append({"at": (t.get("start") or {}).get("start_at", 0) / 1000, "type": (t.get("start") or {}).get("type"),
+                             "end": (t.get("end") or {}).get("type"), "e2e": m.get("e2e_latency_ms"), **seg})
+        except agora.AgoraError as e:
+            log.info("turns for %s: %s", aid, e)
+    rows.sort(key=lambda r: r["at"])
+    keys = ("e2e", "algorithm_processing", "asr_ttlw", "llm_ttft", "llm_ftfs", "tts_ttfb", "transport")
+    answered = [r for r in rows if r.get("llm_ttft") is not None]
+    medians = {k: round(statistics.median([r[k] for r in answered if r.get(k) is not None]))
+               for k in keys if any(r.get(k) is not None for r in answered)}
+    tunnel = None
+    s = get_settings()
+    if s.public_base_url:
+        import httpx
+        times = []
+        async with httpx.AsyncClient(timeout=5) as c:
+            for _ in range(5):
+                t0 = _t.time()
+                try:
+                    await c.get(s.public_base_url.rstrip("/") + "/llm/ping")
+                    times.append(round((_t.time() - t0) * 1000))
+                except httpx.HTTPError:
+                    pass
+        tunnel = {"ms": times, "median": statistics.median(times) if times else None}
+    return {"turns": rows, "answered_medians": medians, "agents": len(ids), "tunnel": tunnel}
+
+
 @router.get("/api/sessions/{sid}/actions")
 async def session_actions(sid: str):
     """What the customer did in this call (the AI's short-term memory) and what it's waiting for now."""

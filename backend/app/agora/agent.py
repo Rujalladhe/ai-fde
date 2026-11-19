@@ -38,6 +38,7 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
             "agent_rtc_uid": str(AGENT_UID),
             "remote_rtc_uids": [str(CUSTOMER_UID)],
             "idle_timeout": 120,
+            **({"geofence": {"area": s.agora_geofence.upper()}} if s.agora_geofence else {}),
             "turn_detection": turn_detection(language),
             # The customer stops the AI by talking ("wait, where?"). Background sound must not: the speaker lock
             # keeps a TV, colleagues, a fan or a keyboard out of both interruptions and speech recognition.
@@ -213,3 +214,21 @@ async def speak(agent_id: str, channel: str, text: str, interrupt: bool = False)
             channel,
             {"text": piece, "priority": "INTERRUPT" if (interrupt and i == 0) else "APPEND", "interruptable": True},
         )
+
+
+async def turns(agent_id: str, channel: str) -> list[dict]:
+    """Agora's own per-turn latency for an agent (kept 7 days, also after it left): e2e and the segments
+    algorithm_processing, asr_ttlw, llm_ttft, llm_ftfs, tts_ttfb, transport (ms). Docs: api-ref/conversational-ai/turns."""
+    out: list[dict] = []
+    for page in range(1, 6):
+        r = await _get(f"/agents/{agent_id}/turns?page_index={page}&page_size=50", channel)
+        out += r.get("turns") or []
+        if (r.get("pagination") or {}).get("is_last_page", True):
+            break
+    return out
+
+
+async def agents_in(channel: str, since: int) -> list[str]:
+    """Agent ids that ran in a channel (also stopped ones) since a Unix time, newest first."""
+    r = await _get(f"/agents?channel={channel}&state=4&from_time={since}&limit=50", channel)
+    return [a["agent_id"] for a in ((r.get("data") or {}).get("list") or []) if a.get("agent_id")]

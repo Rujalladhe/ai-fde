@@ -377,9 +377,7 @@ async def react_done(sid: str, e: Expect) -> None:
     note = (f"[Event] The customer just did what you asked: {describe(e)}. They already heard \"Yes, that's it!\": "
             "don't thank them again. Look at the screen and give the next single instruction (and call instruct "
             "for it). If everything is done, say so.")
-    text = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": note}], event=True)]).strip()
-    if text:
-        await voice.say_only(sid, text, interrupt=False)
+    await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True))
 
 
 async def plan_next(sid: str, said: str) -> None:
@@ -683,9 +681,7 @@ async def drive(sid: str) -> None:
         from ..llm import brain  # local import: avoid cycle
         note = ("[Event] The customer has been quiet for a few seconds after your last line. Take the lead: give the "
                 "next single instruction and call instruct, or ask ONE short yes/no question if you need their answer.")
-        text = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": note}], event=True)]).strip()
-        if text:
-            await voice.say_only(sid, text)
+        await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True))
     except Exception:
         log.exception("taking the lead failed")
 

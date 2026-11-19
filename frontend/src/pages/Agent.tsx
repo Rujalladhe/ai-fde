@@ -8,6 +8,13 @@ import { AgentGraph } from "../components/AgentGraph";
 import { Events, ModeBadge, Steps, Transcript } from "../components/Panels";
 import { Markdown } from "../components/Markdown";
 
+type Turn = { at: number; type: string; end: string; e2e?: number; algorithm_processing?: number; asr_ttlw?: number;
+  llm_ttft?: number; llm_ftfs?: number; tts_ttfb?: number; transport?: number };
+type TurnsReport = { turns: Turn[]; answered_medians: Record<string, number>; agents: number;
+  tunnel: { ms: number[]; median: number | null } | null };
+const SEGMENTS: [keyof Turn, string][] = [["e2e", "total"], ["algorithm_processing", "end of speech"], ["asr_ttlw", "speech → text"],
+  ["llm_ttft", "brain (tunnel + Claude)"], ["llm_ftfs", "first sentence"], ["tts_ttfb", "Murf"], ["transport", "network"]];
+
 /** The human specialist's view: live screen, transcript, current step, everything the AI learned. */
 export default function Agent() {
   const { sid = "" } = useParams();
@@ -19,6 +26,8 @@ export default function Agent() {
   const [error, setError] = useState("");
   const [say, setSay] = useState("");
   const [pointAt, setPointAt] = useState("");
+  const [turns, setTurns] = useState<TurnsReport | null>(null);
+  const [turnsBusy, setTurnsBusy] = useState(false);
 
   useEffect(() => () => { leaveCall(call.current); }, []);
   useEffect(() => {
@@ -115,6 +124,21 @@ export default function Agent() {
               <li key={`${a.ts}-${i}`}><span className="muted">{new Date(a.ts * 1000).toLocaleTimeString()}</span> {a.text}</li>))}
             {acts.length === 0 && <li className="muted">No actions yet. They appear here as the customer clicks, types and switches tabs (needs the extension).</li>}
           </ol>
+        </section>
+        <section className="card latency">
+          <h3>⏱ Where the time goes <span className="muted small">(Agora's own numbers, per spoken turn)</span>{" "}
+            <button disabled={turnsBusy} onClick={() => { setTurnsBusy(true); api<TurnsReport>(`/api/sessions/${sid}/turns`)
+              .then(setTurns).catch((e) => setError(e.message)).finally(() => setTurnsBusy(false)); }}>
+              {turnsBusy ? "Loading…" : turns ? "Refresh" : "Load"}</button></h3>
+          {turns && (<>
+            <p className="small">Median of answered turns: {SEGMENTS.filter(([k]) => turns.answered_medians[k] !== undefined)
+              .map(([k, label]) => `${label} ${turns.answered_medians[k]} ms`).join(" · ") || "no answered turns yet"}
+              {turns.tunnel?.median != null && <> · public tunnel now {turns.tunnel.median} ms (samples {turns.tunnel.ms.join(", ")})</>}</p>
+            <table className="small turns"><thead><tr><th>time</th><th>turn</th>{SEGMENTS.map(([, l]) => <th key={l}>{l}</th>)}</tr></thead>
+              <tbody>{turns.turns.slice(-15).reverse().map((t, i) => (
+                <tr key={i}><td>{new Date(t.at * 1000).toLocaleTimeString()}</td><td>{t.type}{t.end !== "ok" ? ` (${t.end})` : ""}</td>
+                  {SEGMENTS.map(([k]) => <td key={k}>{t[k] ?? ""}</td>)}</tr>))}</tbody></table>
+          </>)}
         </section>
         {runs.filter((r) => r.graph === "investigate").slice(0, 1).map((r) => <AgentGraph key={r._id} run={r} />)}
         <section className="card">

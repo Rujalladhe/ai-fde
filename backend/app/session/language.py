@@ -56,6 +56,8 @@ async def start(sid: str, text: str | None = None) -> str:
     text = text or await greeting(sess)
     agent_id = await agora.start_agent(sid, sess["channel"], sess["llm_secret"], text, sess.get("language") or "en")
     await state.update(sid, {"agent_id": agent_id})
+    from ..db import get_db  # every agent this call had: Agora's per-turn latency is queried by agent id afterwards
+    await get_db().sessions.update_one({"_id": sid}, {"$push": {"agent_ids": {"id": agent_id, "ts": state.now()}}})
     await state.add_transcript(sid, "ai", text)
     from . import clips  # local import: avoid cycle
     if sess.get("kind") != "teach" and clips.enabled():
