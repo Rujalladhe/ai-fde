@@ -352,3 +352,19 @@ MakeMyTrip (Engineering); wanted a complex, real setup problem across Agora and 
   a real screen share + the extension's page snapshots; play_voice_sample in a live call.
 - Meet.tsx: the bot banner and voice-sample playback were merged into the parallel Google-Meet-style redesign
   (another session's work in progress, not committed here).
+
+### 20b. Rujal's feedback after testing (2026-11-19)
+- "Know the issue from the start": guides can carry an `intro` (cause + fix). Topic chosen when the meeting is made ->
+  in the greeting; otherwise select_guide returns it as `say_first`. The prompt always has it.
+- "The pizza bot shouldn't join the meeting, this is generic": listen_to_bot removed. The final test starts the
+  published agent in a private channel (bottest-<sid>-…), waits for RUNNING, stops it (customer_bot.check_published).
+- "Slow / wrong tab names": session/apps.py. Packs list `apps` (id, name, url, markers); steps say `app`. The
+  extension's snapshot of the tab that came to the front (~0.2 s) gives the URL -> "You're on Murf right now ... switch"
+  / "Now you're on Agora Console. <instruction>" (cut_in + INTERRUPT). No extension: that app's own words held 0.6 s.
+  Observer page-title narration is off for steps with an app. Exact page text goes to Claude without the screenshot.
+  Screen checked every 250 ms (was 400).
+- "The border doesn't come": Agora Console rebuilds the page while loading and dropped the extension's border layer
+  (every highlight was drawn invisibly). Extension 0.7.1 re-attaches it. Targets use real labels: "Open ASR settings",
+  "Open TTS settings".
+- NOT verified live: the backend running at the time (started by another session without --reload) still had the old
+  code, and restarting it was blocked; the extension must be reloaded to 0.7.1. 91 tests pass.

@@ -42,12 +42,13 @@ cd frontend && npm install
 ## Stage demo: the Hindi voice bot (Agora + Murf)
 
 The main stage story, written up in [DEMO.md](DEMO.md) (script, checklist, reset, Q&A). PizzaCo's Hindi voice bot is
-a real Agora Agent Studio agent with three hidden setup problems across Agora and Murf: English ears (ASR), an
-American-only Murf voice (`en-US-matthew`), and a locale Murf won't complain about. The AI brings PizzaCo's own bot
-into the call so everyone hears it (Agora join with `pipeline_id`; our AI stays quiet meanwhile), fixes each layer on
+a real Agora Agent Studio agent with hidden setup problems across Agora and Murf: English ears (ASR), an American-only
+Murf voice (`en-US-matthew`), and a locale Murf won't complain about. The AI knows the problem and its fix from its
+first word, says at once which tab the customer is on (packs list their apps; steps say which app), fixes each layer on
 the real Agora Console and Murf voice library (catching the Gen2-vs-FALCON trap and a wrong locale with Murf's live
-voice catalog), then proves it by bringing the published bot back. Set `CUSTOMER_BOT_PIPELINE_ID` in `.env` (Agent
-Studio, Code tab). Code: `app/agora/customer_bot.py`, `app/agora/connector.py`, `app/integrations/murf.py`.
+voice catalog), then checks it: Agora starts the published bot in a private test channel (it never joins the meeting).
+Set `CUSTOMER_BOT_PIPELINE_ID` in `.env` (Agent Studio, Code tab). Code: `app/session/apps.py`,
+`app/agora/connector.py`, `app/agora/customer_bot.py`, `app/integrations/murf.py`.
 
 Other stories:
 - **Setup:** "First-time setup" on account `newco`.
