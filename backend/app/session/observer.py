@@ -123,7 +123,7 @@ def find_errors(frame: dict) -> list[str]:
         glued = re.sub(r"\s+", "", t)
         if len(glued) < 14 or not _ERROR.search(glued):
             continue                      # a lone "Failed" label is not an error message
-        if _STRONG.search(glued) or _reddish(frame["jpeg"], it["box"]):
+        if _STRONG.search(glued) or it.get("red") or _reddish(frame["jpeg"], it["box"]):
             if t not in out:
                 out.append(t)
     return out[:3]
@@ -189,6 +189,22 @@ async def _page_logic(sid: str, sess: dict, guide: dict | None, frame: dict, tit
                     nxt = steps[j + 1]["instruction"] if j + 1 < len(steps) else guide.get("done_message", "")
                     await remark(sid, sess, f"Looks like you've already done that part, nice. {nxt}", gap=2)
                 return
+
+    if step and step.get("target_text"):
+        from ..vision import dom  # local import: avoid cycle
+        target = step["target_text"].split("|")[0]
+        side = dom.where(sid, step["target_text"]) if not _visible(items, step["target_text"]) else None
+        if side:
+            text = (f"{target} is further down the page. Could you scroll down a little?" if side == "below"
+                    else f"{target} is further up the page. Could you scroll up a bit?")
+            await remark(sid, sess, text, key=f"scroll:{i}:{side}:{mem(sid).last_title}", gap=3)
+            return
+        hit = next((it for it in items if it.get("disabled") and _visible([it], step["target_text"])), None)
+        if hit:
+            empty = dom.states(sid).get("empty_required") or []
+            why = f" because {empty[0]} is still empty" if empty else ", so something above it still needs filling in"
+            await remark(sid, sess, f"{target} is greyed out right now{why}.", key=f"disabled:{i}:{','.join(empty)}", gap=3)
+            return
 
     if not title or title == mem(sid).last_title:
         # Same page: the button they need may be below the fold.

@@ -24,6 +24,7 @@ function connect(session) {
   ws = new WebSocket(url);
   ws.onopen = () => {
     badge("ON", "#16a34a");
+    sendToActive({ type: "dom", on: true });     // start reading the product page for the AI
     pingTimer = setInterval(() => { try { ws.send("ping"); } catch {} }, 20000);   // keeps the worker awake
   };
   ws.onclose = () => {
@@ -72,6 +73,10 @@ async function sendToActive(message) {
 // The customer clicked the highlighted element: tell the server (the AI thanks them and moves forward).
 // In teach mode, every click / typed field the expert makes is forwarded too.
 chrome.runtime.onMessage.addListener((msg) => {
+  if (msg && msg.type === "dom" && msg.snap && ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ type: "dom", snap: msg.snap }));
+    return;
+  }
   if (msg && msg.type === "recorded" && recording && ws && ws.readyState === 1) {
     ws.send(JSON.stringify({ type: "recorded", action: msg.action }));
     return;
@@ -85,13 +90,19 @@ chrome.runtime.onMessage.addListener((msg) => {
 // Customer switches to the product tab after the AI highlighted something: show it there.
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   const t0 = await chrome.tabs.get(tabId).catch(() => null);
-  if (t0 && !isOurPage(t0.url)) deliver(tabId, { type: "record", on: recording });
+  if (t0 && !isOurPage(t0.url)) {
+    deliver(tabId, { type: "record", on: recording });
+    deliver(tabId, { type: "dom", on: !!(ws && ws.readyState === 1) });
+  }
   if (!lastPoint || Date.now() - lastPoint.at > 90000) return;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (tab && !isOurPage(tab.url)) deliver(tabId, lastPoint);
 });
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
-  if (info.status === "complete" && tab.active && !isOurPage(tab.url) && recording) deliver(tabId, { type: "record", on: true });
+  if (info.status === "complete" && tab.active && !isOurPage(tab.url)) {
+    if (recording) deliver(tabId, { type: "record", on: true });
+    if (ws && ws.readyState === 1) deliver(tabId, { type: "dom", on: true });
+  }
   if (info.status !== "complete" || !lastPoint || Date.now() - lastPoint.at > 90000) return;
   if (tab.active && !isOurPage(tab.url)) deliver(tabId, lastPoint);   // page navigated: re-point
 });

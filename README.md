@@ -93,9 +93,16 @@ It builds the trunk, imports the number into Agora, and writes the rest into `.e
 
 ## Eyes, voice and root-cause search
 
-- **Fast eyes:** the browser checks the shared screen every 400 ms and uploads only real changes. Measured on real
-  InvoiceFlow pages: the server knows what's on screen 356 ms (median) / 467 ms (p90) after receiving a frame. The
-  Agent view shows the live figure. (Agora's server-side options were checked and are slower or Linux-only.)
+- **Fast, exact eyes, three layers:**
+  1. **Reading the page itself:** the Chrome extension sends the product page's real text, with positions and
+     states (greyed-out buttons, switches, field values, headings, red text, what's above or below the fold),
+     ~120 ms after any change. It's used only after the shared screen confirms it's the same page. Click → AI knows:
+     **~200 ms**, exact.
+  2. **Apple Vision OCR on macOS** (`backend/bin/macocr`, built by `scripts/build_macocr.sh`; `dev.sh` builds it):
+     **159 ms median / 192 ms p90** per screen, exact words ("Workspace settings").
+  3. **RapidOCR** fallback anywhere else: ~360 ms, words sometimes glued. `OCR_ENGINE=auto|apple|rapid`.
+  The browser checks the shared screen every 400 ms and uploads only real changes. The Agent view shows the live
+  figure and which layer is in use. (Agora's server-side frame options were checked and are slower or Linux-only.)
 - **Privacy:** API keys, tokens, card numbers (Luhn), PAN/Aadhaar/IBAN and the value next to Password / Secret /
   Token / API key are blurred in the image and replaced by `[hidden]` before the frame is stored or seen by
   Claude, the specialist, reports or Jira (`vision/redact.py`).

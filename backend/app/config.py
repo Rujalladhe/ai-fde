@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     interrupt_while_speaking_ms: int = 500      # Agora default 160: how long the customer must talk to stop the AI
     interrupt_ms: int = 200                     # same, while the AI is silent (start of the customer's turn)
     end_of_speech_silence_ms: int = 700         # silence that ends the customer's turn (non-English languages)
+    # Screen reading: "auto" = Apple Vision on macOS (fast, exact; build with scripts/build_macocr.sh) else RapidOCR;
+    # "apple" or "rapid" to force one. ocr_languages: Apple Vision recognition languages, comma-separated.
+    ocr_engine: str = "auto"
+    ocr_languages: str = "en-US"
     mongo_url: str = "mongodb://localhost:27017"
     mongo_db: str = "implementai"
     public_base_url: str = ""

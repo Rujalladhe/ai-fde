@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 docker compose up -d
+[ "$(uname)" = "Darwin" ] && [ ! -x backend/bin/macocr ] && ./scripts/build_macocr.sh || true   # fast, exact OCR on macOS
 trap 'kill 0' EXIT
 ./scripts/tunnel.sh &
 for _ in $(seq 1 40); do grep -q '^PUBLIC_BASE_URL=https' .env && break; sleep 1; done

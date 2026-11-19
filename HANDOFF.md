@@ -255,3 +255,16 @@ Built from Rujal's list (plan: ~/.claude/plans/ethereal-hatching-robin.md):
   connected → short Slack question) all worked.
 - NOT checked: Jira/Sentry/Grafana with real keys (Rujal is creating the accounts); the observer on a live voice call.
 - The unfinished impact dashboard + Account Manager agent are in `git stash` ("WIP: impact dashboard ...").
+
+## 16. Faster, exact screen reading (2026-11-19)
+
+Measured on the same InvoiceFlow screenshots: RapidOCR ~370-420 ms with glued words; Apple Vision "accurate" ~142 ms,
+exact words ("fast" mode 24 ms but unusable text). Built:
+- `backend/tools/macocr.swift` → `backend/bin/macocr` (scripts/build_macocr.sh; no pip installs). Long-running helper;
+  `OCR_ENGINE=auto` uses it on macOS, RapidOCR otherwise. Through the server: 159 ms median / 192 ms p90 (was 356 / 467).
+- Extension 0.7.0 sends page snapshots (text, boxes, disabled/checked, field values, headings, red text, off-screen),
+  used only after the shared screen's OCR confirms it's the same page (vision/dom.py). Click → AI knows: ~196 ms.
+- Exact scroll hints ("further down / up the page") and "X is greyed out because Y is still empty".
+- Tested end to end by injecting pointer.js into a headless InvoiceFlow tab (Chrome 156 ignores --load-extension, so
+  the real extension couldn't be loaded headless). NOT checked: the packaged extension in Rujal's Chrome (reload it to
+  get 0.7.0).

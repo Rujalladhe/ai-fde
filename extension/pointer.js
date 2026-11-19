@@ -200,6 +200,79 @@
     send({ kind: "input", label: fieldLabel(el), field: fieldLabel(el), value });
   }, true);
 
+  // ---- Page reading: the page's real text, positions and states, so the AI doesn't have to OCR the screen ----
+  // Sent (debounced) when the page changes, scrolls or comes to the front, only while a meeting is connected.
+  let domOn = false, snapTimer = null, lastSnap = "", lastSent = 0;
+  const RED = (c) => { const m = /rgba?\((\d+), (\d+), (\d+)/.exec(c || ""); return !!m && +m[1] > 150 && +m[2] < 120 && +m[3] < 120 && +m[1] - Math.max(+m[2], +m[3]) > 50; };
+  function roots() {
+    const out = [document];
+    for (const el of document.querySelectorAll("*")) if (el.shadowRoot && el.id !== "implementai-pointer-host") out.push(el.shadowRoot);
+    return out;
+  }
+  function stateOf(el) {
+    const a = el.closest ? el.closest(INTERACTIVE) : null;
+    const o = {};
+    if (a) {
+      if (a.disabled || a.getAttribute("aria-disabled") === "true") o.d = 1;
+      if (a.matches("[type=checkbox],[type=radio],[role=switch],[role=checkbox]"))
+        o.c = (a.checked || a.getAttribute("aria-checked") === "true") ? 1 : 0;
+      o.k = a.getAttribute("role") || a.tagName.toLowerCase();
+    }
+    const h = el.closest ? el.closest("h1,h2,h3") : null;
+    if (h) o.h = +h.tagName[1];
+    return o;
+  }
+  function snapshot() {
+    const vh = innerHeight, items = [];
+    const push = (text, r, extra) => {
+      text = (text || "").replace(/\s+/g, " ").trim();
+      if (!text || r.width < 2 || r.height < 2 || items.length > 700) return;
+      const it = { t: text.slice(0, 200), b: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)], ...extra };
+      if (r.bottom < 0) it.o = "above"; else if (r.top > vh) it.o = "below";
+      items.push(it);
+    };
+    for (const root of roots()) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const parents = new Set();
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const p = n.parentElement;
+        if (!p || parents.has(p) || !n.textContent.trim() || p.closest("#implementai-pointer-host,script,style,noscript")) continue;
+        parents.add(p);
+        const cs = getComputedStyle(p);
+        if (cs.visibility === "hidden" || cs.display === "none" || +cs.opacity < 0.05) continue;
+        const own = [...p.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent).join(" ");
+        const range = document.createRange(); range.selectNodeContents(n);
+        const r = range.getBoundingClientRect();
+        push(own, r, { ...stateOf(p), ...(RED(cs.color) || RED(cs.backgroundColor) ? { r: 1 } : {}) });
+      }
+      for (const el of root.querySelectorAll("input:not([type=hidden]),textarea,select")) {
+        const r = el.getBoundingClientRect();
+        const secret = el.matches("[type=password]") || /password|secret|token|api.?key/i.test(el.name || el.id || "");
+        const value = secret ? (el.value ? "[hidden]" : "") : el.matches("select") ? (el.selectedOptions[0]?.text || "") : (el.value || "");
+        push(value || el.placeholder || "", r, { ...stateOf(el), f: fieldLabel(el) || undefined, v: value ? 1 : 0, req: el.required ? 1 : undefined });
+      }
+    }
+    return { url: location.href, title: document.title, vw: innerWidth, vh, dpr: devicePixelRatio,
+             sy: Math.round(scrollY), dh: document.documentElement.scrollHeight, items };
+  }
+  function sendSnapshot() {
+    snapTimer = null;
+    if (!domOn || !IS_TOP || document.visibilityState !== "visible") return;
+    const snap = snapshot();
+    const key = snap.sy + "|" + snap.items.map((i) => i.t + i.b.join(",") + (i.d || "") + (i.c ?? "")).join("|");
+    if (key === lastSnap && Date.now() - lastSent < 5000) return;
+    lastSnap = key; lastSent = Date.now();
+    chrome.runtime.sendMessage({ type: "dom", snap }).catch(() => {});
+  }
+  const scheduleSnap = (ms = 120) => { if (domOn && !snapTimer) snapTimer = setTimeout(sendSnapshot, ms); };
+  new MutationObserver(() => scheduleSnap()).observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "aria-checked", "class", "style", "value"] });
+  addEventListener("scroll", () => scheduleSnap(200), { passive: true, capture: true });
+  addEventListener("resize", () => scheduleSnap(300));
+  addEventListener("input", () => scheduleSnap(300), true);
+  document.addEventListener("visibilitychange", () => scheduleSnap(50));
+  addEventListener("focus", () => scheduleSnap(50));
+  setInterval(() => scheduleSnap(0), 5000);
+
   // The customer clicked the highlighted element: tell the AI (it thanks them and moves on), then remove the border.
   document.addEventListener("pointerdown", (e) => {
     if (targetEl && e.composedPath().includes(targetEl)) {
@@ -212,6 +285,7 @@
     if (msg.type === "point") show(msg.target, msg.box);
     if (msg.type === "clear") { if (pending) { clearInterval(pending.timer); pending = null; } hide(); }
     if (msg.type === "record") { recording = !!msg.on; badgeEl.classList.toggle("on", recording && IS_TOP); }
+    if (msg.type === "dom") { const was = domOn; domOn = !!msg.on; if (domOn && !was) { lastSnap = ""; scheduleSnap(50); } }
     reply({ ok: true });
   });
 })();

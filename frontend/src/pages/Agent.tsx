@@ -67,7 +67,9 @@ export default function Agent() {
         <section className="card screen-view">
           <h3>Customer's screen {liveVideo ? <span className="badge live">LIVE</span> : <span className="muted small">(latest snapshot)</span>}
             {latency.n > 0 && <span className="badge" title="From the screen changing to the AI knowing (capture, upload, OCR, privacy masking, checks)">
-              👁 sees changes in {latency.median_ms} ms (p90 {latency.p90_ms} ms)</span>}</h3>
+              👁 sees changes in {latency.median_ms} ms (p90 {latency.p90_ms} ms)</span>}
+            {latency.engine && <span className="badge" title="How the AI reads the screen">
+              {{ page: "📄 reading the page directly (exact)", apple: "🍎 Apple Vision OCR", rapid: "RapidOCR" }[latency.engine] || latency.engine}</span>}</h3>
           <div ref={videoEl} className="video" style={{ display: liveVideo ? "block" : "none" }} />
           {!liveVideo && (frameTick || session.screen_shared
             ? <img className="snapshot" src={withKey(`/api/sessions/${sid}/frame.jpg?t=${frameTick}`)} alt="Latest customer screen" />

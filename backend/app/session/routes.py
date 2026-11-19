@@ -10,7 +10,7 @@ from ..agora.token import AGENT_UID, CUSTOMER_UID, HUMAN_UID, SCREEN_UID, build_
 from ..config import get_settings
 from ..db import get_db
 from ..llm import brain
-from ..vision import latency, ocr
+from ..vision import dom, latency, ocr
 from ..ws import fire, hub
 from .. import i18n
 from ..learn import recorder
@@ -202,7 +202,10 @@ async def frame(sid: str, file: UploadFile = File(...), captured_at: float = For
     data = await file.read()
     if len(data) > 6 * 1024 * 1024:
         raise HTTPException(413, "frame too large")
+    prev = ocr._latest.get(sid)
     f = await ocr.store_frame(sid, data)
+    f = dom.merge(sid, f, prev)              # the shared screen shows the extension's page: use its exact text
+    ocr.put_latest(sid, f)
     if f["changed"]:
         if f["hidden"] and f["hidden"] != _hidden_said.get(sid):
             await state.add_event(sid, "privacy", f"🔒 Hid {f['hidden']} secret(s) on screen (blurred before anyone sees it)")
@@ -211,7 +214,7 @@ async def frame(sid: str, file: UploadFile = File(...), captured_at: float = For
     lat = latency.record(sid, captured_at)
     if f["changed"]:
         await hub.publish(sid, "frame", {"ts": f["ts"], "words": len(f["items"]), "latency_ms": lat,
-                                         "latency": latency.summary(sid)})
+                                         "latency": {**latency.summary(sid), "engine": f.get("engine")}})
     return {"changed": f["changed"], "words": len(f["items"]), "latency_ms": lat}
 
 
@@ -240,7 +243,8 @@ async def talking_state(sid: str):
 
 @router.get("/api/sessions/{sid}/latency")
 async def frame_latency(sid: str):
-    return latency.summary(sid)
+    f = ocr._latest.get(sid) or {}
+    return {**latency.summary(sid), "engine": f.get("engine")}
 
 
 @router.get("/api/sessions/{sid}/frame.jpg")
@@ -379,6 +383,8 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
                     continue
                 if msg.get("type") == "clicked" and isinstance(msg.get("target"), str):
                     fire(pinpoint.on_click(sid, msg["target"][:200]))
+                elif msg.get("type") == "dom" and isinstance(msg.get("snap"), dict):
+                    fire(dom.on_snapshot(sid, msg["snap"]))
                 elif msg.get("type") == "recorded" and isinstance(msg.get("action"), dict):
                     fire(recorder.on_action(sid, msg["action"]))
     except Exception:  # disconnect (any flavour)

@@ -46,6 +46,16 @@ def ocr_sync(jpeg: bytes) -> list[dict]:
     return items
 
 
+async def recognize(jpeg: bytes) -> tuple[list[dict], str]:
+    """Read the text on a screen image: Apple Vision when available (≈140 ms, exact), else RapidOCR (≈400 ms)."""
+    from .macocr import helper  # local import: keeps this module importable anywhere
+    items = await helper.recognize(jpeg)
+    if items is not None:
+        items.sort(key=lambda i: (i["box"][1] // 12, i["box"][0]))
+        return items, "apple"
+    return await asyncio.to_thread(ocr_sync, jpeg), "rapid"
+
+
 def ocr_text(items: list[dict]) -> str:
     lines, last_y, cur = [], None, []
     for it in items:
@@ -68,7 +78,7 @@ async def store_frame(sid: str, jpeg: bytes) -> dict:
     """OCR + privacy masking. Everything downstream (Claude, reports, tickets, teach screenshots) sees only this."""
     from . import redact  # local import: keeps OCR importable on its own
     jpeg, w, h = await asyncio.to_thread(_normalize, jpeg)
-    items = await asyncio.to_thread(ocr_sync, jpeg)
+    items, engine = await recognize(jpeg)
     items, boxes = redact.redact(items)
     if boxes:
         jpeg = await asyncio.to_thread(redact.blur, jpeg, boxes)
@@ -76,7 +86,7 @@ async def store_frame(sid: str, jpeg: bytes) -> dict:
     prev = _latest.get(sid)
     changed = prev is None or prev["text"] != text
     frame = {"jpeg": jpeg, "items": items, "text": text, "w": w, "h": h, "ts": time.time(), "changed": changed,
-             "hidden": len(boxes)}
+             "hidden": len(boxes), "engine": engine, "source": "screen"}
     _latest[sid] = frame
     await get_db().frames.update_one(
         {"_id": sid},
@@ -84,6 +94,11 @@ async def store_frame(sid: str, jpeg: bytes) -> dict:
         upsert=True,
     )
     return frame
+
+
+def put_latest(sid: str, frame: dict) -> None:
+    """Replace what the AI currently 'sees' (used when the page's exact text replaces OCR)."""
+    _latest[sid] = frame
 
 
 async def latest_frame(sid: str) -> dict | None:

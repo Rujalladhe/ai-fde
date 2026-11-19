@@ -10,7 +10,7 @@ export function useSession(sid: string) {
   const [pointerConnected, setPointerConnected] = useState(false);   // the extension is listening to THIS session
   const [runs, setRuns] = useState<Record<string, AgentRun>>({});     // agent teams working on this session
   const [actions, setActions] = useState<TeachAction[]>([]);           // teach mode: what the expert did
-  const [latency, setLatency] = useState<{ n: number; median_ms?: number; p90_ms?: number; last_ms?: number }>({ n: 0 });
+  const [latency, setLatency] = useState<{ n: number; median_ms?: number; p90_ms?: number; last_ms?: number; engine?: string }>({ n: 0 });
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {

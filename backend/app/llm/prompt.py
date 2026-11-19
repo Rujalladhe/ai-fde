@@ -110,6 +110,12 @@ async def build_parts(sid: str) -> tuple[str, str]:
 
     if sess.get("page_title"):
         parts.append(f"The customer's screen is on: {sess['page_title']}")
+    from ..vision import dom
+    st = dom.states(sid)
+    if st.get("disabled"):
+        parts.append(f"Greyed out (disabled) on their screen: {', '.join(st['disabled'])}")
+    if st.get("empty_required"):
+        parts.append(f"Required fields still empty: {', '.join(st['empty_required'])}")
     if sess.get("screen_error"):
         parts.append(f"Error seen on their screen: {sess['screen_error']}")
     if sess.get("offered_tour"):
