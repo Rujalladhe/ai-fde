@@ -48,6 +48,9 @@ async def _nag_loop(sid: str) -> None:
             last_ask = time.time()
             await asyncio.sleep(4)
             continue
+        tr = sess.get("transcript") or []
+        if tr and time.time() - tr[-1]["ts"] < 8:
+            last_ask = max(last_ask, tr[-1]["ts"] - NAG_EVERY_S + 8)   # someone just spoke: no reminder over it
         if sess["mode"] == "guiding" and not sess.get("screen_shared") and time.time() - last_ask > NAG_EVERY_S:
             n = sess.get("share_asks", 0)
             if n >= len(SHARE_ASKS):
