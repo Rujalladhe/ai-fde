@@ -144,3 +144,44 @@ async def test_a_refused_face_never_keeps_the_ai_out(monkeypatch):
     assert await agora.start_agent(s["_id"], "c", "x", "Hi", "en") == "voice-only"
     assert tries == [True, False]
     assert any("Agora refused it" in e for e in await _events(s["_id"]))
+
+
+async def test_lobby_switch_and_teach_mode_skip_the_face(monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+    from app.main import app
+    monkeypatch.setattr(get_settings(), "protoface_api_key", "sk_test_x")
+
+    async def ok():
+        return {"can_start_session": True, "balance_credits": 44, "plan_key": "free"}
+    monkeypatch.setattr(avatar, "quota", ok)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        info = (await c.get("/api/face")).json()
+    assert info["available"] and info["minutes"] == 7 and info["can_start"]
+    s = await state.create_session("invoiceflow", "Dana", None, "acme")
+    await state.update(s["_id"], {"face_off": True})                      # what agent/start?face=0 stores
+    assert await avatar.join_config(s["_id"], "c") == {}
+    t = await state.create_session("invoiceflow", "Expert", None, "acme")
+    await state.update(t["_id"], {"kind": "teach"})
+    assert await avatar.join_config(t["_id"], "c") == {}
+
+
+async def test_face_leaving_notices_at_once_rejoin_only_once(monkeypatch):
+    import asyncio
+    joins = []
+
+    async def fake_query(agent_id, channel):
+        return {"status": "RUNNING"}
+
+    async def fake_stop(agent_id, channel):
+        await asyncio.sleep(0.05)
+
+    async def fake_post(path, channel, body=None):
+        joins.append(1)
+        return {"agent_id": "a2"}
+    monkeypatch.setattr(agora, "query", fake_query)
+    monkeypatch.setattr(agora, "stop_agent", fake_stop)
+    monkeypatch.setattr(agora, "_post", fake_post)
+    s = await state.create_session("invoiceflow", "Dana", None, "acme")
+    await state.update(s["_id"], {"agent_id": "a1"})
+    await asyncio.gather(*[avatar.face_ended(s["_id"]) for _ in range(4)])   # audio, video, left, left (seen live)
+    assert joins == [1]

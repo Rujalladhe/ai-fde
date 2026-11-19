@@ -63,8 +63,9 @@ async def join_config(session_id: str, channel: str) -> dict:
     if not enabled():
         return {}
     from ..session import state  # local import: session imports agora
-    if ((await state.get_session(session_id)) or {}).get("face_off"):
-        return {}                                   # its session ended in this call (Free plan: 2 min): voice-only now
+    sess = (await state.get_session(session_id)) or {}
+    if sess.get("face_off") or sess.get("kind") == "teach":
+        return {}         # switched off in the lobby, its session ended in this call, or an expert recording a demo
     q = await quota()
     if q is None:
         await state.add_event(session_id, "agent", "Face off this time: Protoface didn't answer, the AI joins voice-only")
@@ -82,6 +83,19 @@ async def join_config(session_id: str, channel: str) -> dict:
     return {"avatar": params(channel)}
 
 
+async def summary() -> dict:
+    """For the meeting lobby's face switch: is a face available, and how many minutes of credits are left."""
+    if not enabled():
+        return {"available": False}
+    q = await quota()
+    if q is None:
+        return {"available": True, "reachable": False, "can_start": False}
+    left = int(q.get("balance_credits") or 0)
+    return {"available": True, "reachable": True, "can_start": bool(q.get("can_start_session")), "credits": left,
+            "minutes": left // CREDITS_PER_MINUTE, "plan": q.get("plan_key") or "",
+            "avatar_id": get_settings().protoface_avatar_id}
+
+
 async def note(session_id: str, text: str) -> None:
     from ..session import state
     await state.add_event(session_id, "agent", text)
@@ -97,17 +111,18 @@ async def face_ended(session_id: str) -> dict:
     from ..session import language, state
     from . import agent as agora
     sess = await state.get_session(session_id)
-    if (not sess or not sess.get("agent_id") or sess.get("face_off") or session_id in _rejoining
-            or sess.get("mode") in ("handoff", "done")):
-        return {"ok": True, "skipped": True}             # the call ended or a human took over: the face left with the AI
+    if session_id in _rejoining:
+        return {"ok": True, "skipped": True}
+    _rejoining.add(session_id)       # before any await: the face leaving sends several notices at once (seen live: 4)
     try:
-        status = (await agora.query(sess["agent_id"], sess["channel"])).get("status", "")
-    except agora.AgoraError:
-        status = ""
-    if status and status not in ("RUNNING", "STARTING", "IDLE", "RECOVERING"):
-        return {"ok": True, "skipped": True, "agent": status}
-    _rejoining.add(session_id)
-    try:
+        if (not sess or not sess.get("agent_id") or sess.get("face_off") or sess.get("mode") in ("handoff", "done")):
+            return {"ok": True, "skipped": True}         # the call ended or a human took over: the face left with the AI
+        try:
+            status = (await agora.query(sess["agent_id"], sess["channel"])).get("status", "")
+        except agora.AgoraError:
+            status = ""
+        if status and status not in ("RUNNING", "STARTING", "IDLE", "RECOVERING"):
+            return {"ok": True, "skipped": True, "agent": status}
         await state.update(session_id, {"face_off": True})
         await state.add_event(session_id, "agent", "The face's session ended: the AI carries on voice-only")
         try:

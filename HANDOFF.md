@@ -434,5 +434,18 @@ Rujal wanted the AI to look like a real person talking in the meeting, using Pro
 **Settings:** `PROTOFACE_API_KEY` (empty = off), `PROTOFACE_AVATAR_ID` (default `av_stock_001`, "Proton"),
 `AVATAR_ENABLED`. The key is created by Rujal in Protoface > Developer and goes only into `.env`.
 
-**Tests:** `tests/test_avatar.py` (7). Not yet seen live when this was written; see below.
+**Lobby switch:** "Show <assistant>'s face", with the minutes of face time left (`GET /api/face`). It is remembered per
+browser (localStorage `ia.face`) and sent as `agent/start?face=true|false`, so rehearsals can save credits. Teach-mode
+sessions never get the face.
+
+**Live test (2026-11-19, real Agora call, headless Chrome, free plan):**
+- The face's video (512x384) appeared in the AI tile ~6 s after the AI joined and played until the 2-minute limit.
+- The AI's speaking indicator followed the face's audio.
+- When the face left, the AI re-joined voice-only and said "Sorry, my video dropped, but I'm still here. Let's
+  continue: Click Settings in the left menu."
+- That first run re-joined 4 times: audio, video and "user-left" each reported the face leaving. Now the page asks once
+  and the server re-joins once (test with 4 notices at the same moment).
+- Credits went from 44 to 41 for that ~2-minute run.
+
+**Tests:** `tests/test_avatar.py` (10).
 

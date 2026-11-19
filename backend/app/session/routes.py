@@ -115,9 +115,18 @@ async def join_info(sid: str, role: str = "customer"):
             "avatar_uid": AVATAR_UID}
 
 
+@router.get("/api/face")
+async def face_info():
+    """The AI's face (Protoface): available? minutes of credits left? (for the lobby's switch)"""
+    from ..agora import avatar
+    return await avatar.summary()
+
+
 @router.post("/api/sessions/{sid}/agent/start")
-async def agent_start(sid: str):
+async def agent_start(sid: str, face: bool | None = None):
     sess = await _sess(sid)
+    if face is not None and not sess.get("agent_id"):
+        await state.update(sid, {"face_off": not face})    # the lobby's "show the AI's face" switch
     s = get_settings()
     if not s.public_base_url:
         raise HTTPException(503, "PUBLIC_BASE_URL is not set (start the tunnel: scripts/tunnel.sh)")

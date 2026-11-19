@@ -47,6 +47,11 @@ export default function Meet() {
   const [meSpeaking, setMeSpeaking] = useState(false);
   const [humanIn, setHumanIn] = useState(false);
   const [face, setFace] = useState<IRemoteVideoTrack | null>(null);   // the AI's face (Protoface avatar), when on
+  // The lobby's switch for that face (credits are limited, so rehearsals can switch it off). Remembered per browser.
+  const [faceInfo, setFaceInfo] = useState<{ available: boolean; can_start?: boolean; minutes?: number; plan?: string } | null>(null);
+  const [faceWanted, setFaceWanted] = useState(() => { try { return localStorage.getItem("ia.face") !== "off"; } catch { return true; } });
+  useEffect(() => { api<typeof faceInfo>("/api/face").then(setFaceInfo).catch(() => setFaceInfo(null)); }, []);
+  const pickFace = (on: boolean) => { setFaceWanted(on); try { localStorage.setItem("ia.face", on ? "on" : "off"); } catch { /* private window */ } };
   const [humanSpeaking, setHumanSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
   const [micGen, setMicGen] = useState(0);        // bumped when the mic device changes, so the voice detector re-attaches
@@ -255,6 +260,7 @@ export default function Meet() {
   const agentAudio = useRef<IAgoraRTCRemoteUser["audioTrack"] | null>(null);   // the AI as the customer hears it
   const voiceAudio = useRef<IRemoteAudioTrack | null>(null);
   const faceAudio = useRef<IRemoteAudioTrack | null>(null);
+  const faceGone = useRef(false);
   const humanAudio = useRef<IAgoraRTCRemoteUser["audioTrack"] | null>(null);
   const onUser = (u: IAgoraRTCRemoteUser, kind: string, on: boolean) => {
     if (!call.current) return;
@@ -269,13 +275,15 @@ export default function Meet() {
     if (kind === "video" && u.uid === info.avatar_uid) setFace(on ? u.videoTrack || null : null);
     // The face left but the AI is still in the call (Protoface ended its session: Free plan = 2 minutes). If no plain
     // voice is coming through either, the AI re-joins voice-only and carries on (POST face/ended).
-    if (!on && u.uid === info.avatar_uid) {
+    if (!on && u.uid === info.avatar_uid && !faceGone.current) {
+      faceGone.current = true;                     // audio, video and "left" each say so: ask once
       window.setTimeout(() => {
         if (call.current && !faceAudio.current && !voiceAudio.current) {
           void api(`/api/sessions/${sid}/face/ended`, { method: "POST" }).catch(() => {});
         }
       }, 1500);
     }
+    if (on && u.uid === info.avatar_uid) faceGone.current = false;
     if (u.uid === call.current.info.human_uid && kind === "audio") {
       humanAudio.current = on ? u.audioTrack || null : null;
       setHumanIn(on);
@@ -346,7 +354,8 @@ export default function Meet() {
       setJoined(true);
       setLeft(false);
       if (camWanted.current && !cam.on && !cam.starting) void cam.start();
-      await api(`/api/sessions/${sid}/agent/start`, { method: "POST" }).catch((e) => {
+      const withFace = !!faceInfo?.available && faceWanted;
+      await api(`/api/sessions/${sid}/agent/start?face=${withFace}`, { method: "POST" }).catch((e) => {
         setAiFailed(true);
         setError(`The assistant could not join: ${e.message}`);
       });
@@ -527,6 +536,17 @@ export default function Meet() {
                 <span className="gm-mini-ai"><AiPerson level={aiLevel} /></span>
                 <span>{assistant} will meet you in the call</span>
               </div>
+              {faceInfo?.available && (
+                <label className="gm-face-switch">
+                  <input type="checkbox" checked={faceWanted} onChange={(e) => pickFace(e.target.checked)} />
+                  <span>
+                    Show {assistant}'s face
+                    <small>{faceInfo.can_start
+                      ? `A realistic face speaks the AI's words · ${faceInfo.minutes} min of face time left${faceInfo.plan === "free" ? " (2 min per call on the free plan)" : ""}`
+                      : "No face time left right now: voice only"}</small>
+                  </span>
+                </label>
+              )}
               {session.returning && (
                 <p className="gm-ready-back">Welcome back! The assistant remembers your last call ({session.returning.last_topic}).</p>
               )}
