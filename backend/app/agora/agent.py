@@ -149,7 +149,15 @@ async def _post(path: str, channel: str, body: dict | None = None) -> dict:
 
 async def start_agent(session_id: str, channel: str, llm_secret: str, greeting: str, language: str = "en") -> str:
     body = build_join_body(session_id, channel, llm_secret, greeting, language)
-    body["properties"].update(await avatar.join_config(session_id, channel))   # the AI's face, when it's on
+    face = await avatar.join_config(session_id, channel)            # the AI's face, when it's on
+    if face:
+        try:
+            data = await _post("/join", channel, {**body, "properties": {**body["properties"], **face}})
+            log.info("agent started with a face %s", data)
+            return data["agent_id"]
+        except AgoraError as e:                                    # a face problem must never keep the AI out
+            log.warning("join with the face failed, joining voice-only: %s", e)
+            await avatar.note(session_id, f"Face off: Agora refused it ({str(e)[:160]}); the AI joins voice-only")
     data = await _post("/join", channel, body)
     log.info("agent started %s", data)
     return data["agent_id"]

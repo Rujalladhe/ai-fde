@@ -82,6 +82,11 @@ async def join_config(session_id: str, channel: str) -> dict:
     return {"avatar": params(channel)}
 
 
+async def note(session_id: str, text: str) -> None:
+    from ..session import state
+    await state.add_event(session_id, "agent", text)
+
+
 _rejoining: set[str] = set()
 
 

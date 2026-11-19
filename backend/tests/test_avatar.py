@@ -124,3 +124,23 @@ async def test_face_leaving_with_the_ai_does_not_bring_it_back(monkeypatch):
     monkeypatch.setattr(agora, "query", stopped)
     await state.update(s["_id"], {"mode": "guiding"})
     assert (await avatar.face_ended(s["_id"]))["skipped"]
+
+
+async def test_a_refused_face_never_keeps_the_ai_out(monkeypatch):
+    monkeypatch.setattr(get_settings(), "protoface_api_key", "sk_test_x")
+
+    async def ok():
+        return {"can_start_session": True, "balance_credits": 30, "plan_key": "free"}
+    tries = []
+
+    async def picky_post(path, channel, body=None):
+        tries.append("avatar" in body["properties"])
+        if "avatar" in body["properties"]:
+            raise agora.AgoraError("Agora /join failed 400: invalid avatar params")
+        return {"agent_id": "voice-only"}
+    monkeypatch.setattr(avatar, "quota", ok)
+    monkeypatch.setattr(agora, "_post", picky_post)
+    s = await state.create_session("invoiceflow", "Dana", None, "acme")
+    assert await agora.start_agent(s["_id"], "c", "x", "Hi", "en") == "voice-only"
+    assert tries == [True, False]
+    assert any("Agora refused it" in e for e in await _events(s["_id"]))
