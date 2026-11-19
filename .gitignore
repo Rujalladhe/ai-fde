@@ -10,3 +10,4 @@ dist/
 .pytest_cache/
 .campaign_contacts.csv
 backend/bin/
+backend/.models/

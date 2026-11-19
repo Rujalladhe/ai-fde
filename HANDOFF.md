@@ -368,3 +368,36 @@ MakeMyTrip (Engineering); wanted a complex, real setup problem across Agora and 
   "Open TTS settings".
 - NOT verified live: the backend running at the time (started by another session without --reload) still had the old
   code, and restarting it was blocked; the extension must be reloaded to 0.7.1. 91 tests pass.
+
+## 21. Meaning-based search (2026-11-19)
+
+Rujal asked whether we use RAG. We did, but only keyword matching. They then asked for meaning-based search ("build it").
+- **What it does:** help docs (`packs/docs.py`) and past cases (`agents/cases.py`) are now found by meaning plus exact
+  words. `app/vectors.py` turns text into vectors with a local model. Each search mixes meaning with a small boost for
+  matching words (`blend`: similarity + 0.1 × keyword score scaled to 0..1), so error codes and IDs still win.
+- **Model: Google EmbeddingGemma 300M** (ONNX via fastembed 0.9.1). No API key, no network after the first download
+  (~1.2 GB into `backend/.models`, gitignored). Chosen after testing 3 local models on the real seed docs:
+
+  | | Right page 1st (20 English) | In top 3 | Right page 1st (8 Tamil/Bengali/Telugu/Kannada) | Per question |
+  |---|---|---|---|---|
+  | Keyword only (before) | 12 | 16 | 0 | 2-4 ms |
+  | MiniLM multilingual (0.2 GB) | 17 | 19 | 5 | ~7 ms |
+  | potion multilingual (static) | 6 of 14 | – | – | 0.1 ms |
+  | **EmbeddingGemma + keyword boost** | **20** | **20** | **8** | **~15 ms** |
+
+  MiniLM was faster but missed Indian languages, and our calls switch languages, so EmbeddingGemma won. 15 ms is
+  nothing next to Claude's reply (~1 s). Measured end to end in the running backend: 20-26 ms per docs search.
+- **Cut-offs (measured):** a doc found only by meaning needs similarity ≥ 0.25 (`DOC_MIN_SIM`): off-topic questions
+  peaked at 0.27, and the right page was never below 0.30. A past case needs ≥ 0.40 (`CASE_MIN_SIM`): real matches were
+  0.49-0.55, unrelated problems 0.10-0.18. Without Claude, the investigator trusts a case at similarity ≥ 0.5 (or
+  keyword score ≥ 3, as before).
+- **Never slows a call:** the model loads in the background at startup (~2.4 s from disk). Until then, or if it can't
+  load, search is keyword-only, exactly as before. Questions and document embedding run in separate threads, so a big
+  upload never delays a live question. Each text is embedded once and saved in MongoDB (`embeddings`, keyed by a hash
+  of model + text), so re-seeding costs nothing. Documents are embedded one at a time (batches were 3× slower: padding).
+- **/health** shows `search: {engine: "meaning + keyword", ready, model}`. `SEARCH_EMBEDDINGS=false` turns it off.
+- **Tests:** `tests/test_vectors.py`. A fake encoder covers paraphrases, the cache, off-topic questions, cases and the
+  verdict; one test with the real model checks English and Tamil (skipped if the model isn't downloaded). Other tests
+  run keyword-only (conftest).
+- **NOT checked:** a live call where Claude itself calls search_docs with a non-English query; very large packs (vectors
+  are compared in Python, which is fine up to tens of thousands of chunks).

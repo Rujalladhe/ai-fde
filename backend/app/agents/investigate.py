@@ -118,7 +118,7 @@ def build(run: dict):
 def _rule_verdict(st: InvState) -> Verdict:
     """Without Claude: a strong past case is the only answer we trust."""
     hits = st.get("cases") or []
-    if hits and hits[0]["score"] >= 3:
+    if hits and (hits[0]["score"] >= 3 or (hits[0].get("similarity") or 0) >= 0.5):
         c = hits[0]
         return Verdict(found=True, source="a past case", cause=c["root_cause"] or "", fix_steps=c.get("steps") or [],
                        confidence="medium", say=f"We've seen this before: {c['root_cause']}. {c['fix']}")

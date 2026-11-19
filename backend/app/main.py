@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from . import vectors
 from .config import get_settings
 from .db import ensure_indexes, get_db
 from .invoiceflow.routes import router as invoiceflow_router
@@ -21,6 +22,7 @@ async def lifespan(app: FastAPI):
     await ensure_indexes()
     if not await get_db().packs.find_one({"_id": "invoiceflow"}):
         await seed()
+    vectors.start()     # meaning search: loads the model in the background; keyword search until it's ready
     yield
 
 
@@ -49,7 +51,7 @@ app.include_router(learn_router)
 @app.get("/health")
 async def health():
     ping = await get_db().command("ping")
-    return {"ok": True, "mongo": ping.get("ok") == 1.0}
+    return {"ok": True, "mongo": ping.get("ok") == 1.0, "search": vectors.status()}
 
 
 @app.post("/api/demo/reset")

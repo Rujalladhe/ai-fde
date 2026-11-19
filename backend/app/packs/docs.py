@@ -1,4 +1,4 @@
-"""Pack documents: upload (PDF/text), chunk, keyword search. Packs are small, so search runs in Python."""
+"""Pack documents: upload (PDF/text), chunk, search by keyword + meaning (app/vectors.py). Packs are small: Python."""
 import io
 import re
 import secrets
@@ -6,7 +6,12 @@ from collections import Counter
 
 from pypdf import PdfReader
 
+from .. import vectors
 from ..db import get_db
+
+# A help page found only by meaning must be at least this similar. Measured on the seed docs: off-topic questions
+# peaked at 0.27, the right page was never below 0.30.
+DOC_MIN_SIM = 0.25
 
 STOP = set("the a an and or to of in on for is are be it this that with you your how do does what can i my we at by from as".split())
 
@@ -47,15 +52,17 @@ def _terms(s: str) -> list[str]:
 
 
 async def search(pack_id: str, query: str, k: int = 3) -> list[dict]:
+    """Keyword + meaning (app/vectors.py). Without the embedding model it is keyword-only, as before."""
     q = Counter(_terms(query))
-    if not q:
+    if not q and not query.strip():
         return []
-    chunks = await get_db().doc_chunks.find({"pack_id": pack_id}).to_list(2000)
-    scored = []
-    for c in chunks:
-        words = Counter(_terms(c["title"] + " " + c["text"]))
-        score = sum(min(words[t], 3) for t in q)
-        if score:
-            scored.append((score, c))
-    scored.sort(key=lambda x: -x[0])
-    return [{"title": c["title"], "text": c["text"]} for _, c in scored[:k]]
+    chunks = await get_db().doc_chunks.find({"pack_id": pack_id}, {"title": 1, "text": 1}).to_list(2000)
+    kw = [sum(min(Counter(_terms(c["title"] + " " + c["text"]))[t], 3) for t in q) for c in chunks]
+    sims = await vectors.similarities(query, [vectors.doc_text(c["text"], c["title"]) for c in chunks])
+    if sims is None:
+        scored = sorted(((s, c) for s, c in zip(kw, chunks) if s), key=lambda x: -x[0])
+        return [{"title": c["title"], "text": c["text"]} for _, c in scored[:k]]
+    rank = vectors.blend(sims, kw)
+    keep = [i for i in range(len(chunks)) if sims[i] >= DOC_MIN_SIM or kw[i] > 0]
+    keep.sort(key=lambda i: -rank[i])
+    return [{"title": chunks[i]["title"], "text": chunks[i]["text"]} for i in keep[:k]]

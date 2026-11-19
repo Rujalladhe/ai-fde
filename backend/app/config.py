@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     # "apple" or "rapid" to force one. ocr_languages: Apple Vision recognition languages, comma-separated.
     ocr_engine: str = "auto"
     ocr_languages: str = "en-US"
+    # Meaning-based search of help docs and past cases (app/vectors.py): a local embedding model, no API key.
+    # Off -> keyword search only. The model downloads once (~1.2 GB) into backend/.models.
+    search_embeddings: bool = True
+    embed_model: str = "google/embeddinggemma-300m"
     # The customer's own voice bot (demo: "PizzaCo Hindi Bot", an Agora Agent Studio agent). The final check starts its
     # PUBLISHED version in a private test channel (Agora join with pipeline_id); it never joins the meeting.
     customer_bot_pipeline_id: str = ""

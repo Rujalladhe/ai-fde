@@ -1,11 +1,16 @@
 """Past cases: "we solved this issue like this before". Written by the reflection team after resolved calls,
-searched by the investigator before anyone is asked. Keyword search, like the help docs (small data, in Python)."""
+searched by the investigator before anyone is asked. Keyword + meaning search, like the help docs (app/vectors.py)."""
 import re
 import secrets
 import time
 from collections import Counter
 
+from .. import vectors
 from ..db import get_db
+
+# A past case found only by meaning must be at least this similar (measured: real matches 0.49-0.53, unrelated
+# problems 0.10-0.18). The investigator's Analyst still decides whether it really explains this customer's problem.
+CASE_MIN_SIM = 0.40
 
 STOP = set("the a an and or to of in on for is are be it this that with you your how do does what can i my we at by "
            "from as not was were they them their customer customers".split())
@@ -23,20 +28,22 @@ async def add(pack_id: str, case: dict, session_id: str, guide_id: str | None = 
 
 
 async def search(pack_id: str, text: str, k: int = 3, min_score: int = 2) -> list[dict]:
+    """Keyword + meaning. `score` = keyword score (as before), `similarity` = meaning (None without the model)."""
     q = Counter(_terms(text))
-    if not q:
+    if not q and not (text or "").strip():
         return []
     rows = await get_db().cases.find({"pack_id": pack_id}).to_list(2000)
-    scored = []
-    for c in rows:
-        words = Counter(_terms(" ".join([c.get("symptom", ""), c.get("root_cause", ""), c.get("keywords", "")])))
-        score = sum(min(words[t], 3) for t in q)
-        if score >= min_score:
-            scored.append((score, c))
-    scored.sort(key=lambda x: -x[0])
-    return [{"id": c["_id"], "score": s, "symptom": c.get("symptom"), "root_cause": c.get("root_cause"),
-             "fix": c.get("fix"), "steps": c.get("steps", []), "solved_at": c.get("created_at"),
-             "session_id": c.get("session_id")} for s, c in scored[:k]]
+    kw = [sum(min(Counter(_terms(" ".join([c.get("symptom") or "", c.get("root_cause") or "",
+                                            c.get("keywords") or ""])))[t], 3) for t in q) for c in rows]
+    sims = await vectors.similarities(text, [vectors.case_text(c) for c in rows])
+    rank = vectors.blend(sims, kw)
+    keep = [i for i in range(len(rows))
+            if kw[i] >= min_score or (sims is not None and sims[i] >= CASE_MIN_SIM)]
+    keep.sort(key=lambda i: -rank[i])
+    return [{"id": rows[i]["_id"], "score": kw[i], "similarity": None if sims is None else round(float(sims[i]), 3),
+             "symptom": rows[i].get("symptom"), "root_cause": rows[i].get("root_cause"), "fix": rows[i].get("fix"),
+             "steps": rows[i].get("steps", []), "solved_at": rows[i].get("created_at"),
+             "session_id": rows[i].get("session_id")} for i in keep[:k]]
 
 
 async def used(case_id: str) -> None:

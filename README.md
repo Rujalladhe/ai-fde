@@ -126,6 +126,12 @@ It builds the trunk, imports the number into Agora, and writes the rest into `.e
   Sentry errors and Grafana Loki logs for the account, all searched in parallel. A Claude analyst decides. If it's
   found, the AI tells the customer and guides them; if not, Slack → phone after a minute → a human. After every
   resolved call, a Case writer stores how it was solved.
+- **Meaning-based search, any language** (`app/vectors.py`): help docs and past cases are found by what the question
+  means, not only its words ("my customers never get the bills I send" → the Email delivery page), in Hindi, Marathi,
+  Tamil, Bengali and more. A local model (EmbeddingGemma, no API key) runs on the machine in **~15 ms per question**.
+  On the seed docs it put the right page first for **28 of 28** test questions; keyword search alone managed 12 of 20
+  English and 0 of 8 Indian-language ones. Exact words (error codes, IDs) still count. `SEARCH_EMBEDDINGS=false` →
+  keyword only.
 - **Interruptions that feel human** (measured on real Agora calls, fake mic with a TV, typing, a fan and coughs):
   - The customer starts talking → the meeting page turns the AI down in **~100-130 ms**; Agora stops it ~0.8-1.2 s later.
   - **Agora's speaker lock (SAL)** locks onto the customer's voice: the TV, typing and fan no longer stop the AI or get

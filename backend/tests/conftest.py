@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from motor.motor_asyncio import AsyncIOMotorClient
 
@@ -16,8 +18,9 @@ async def test_db():
                   "loki_push_url", "loki_token", "murf_api_key", "customer_bot_pipeline_id"):
         setattr(s, field, "")
     s.ocr_engine = "rapid"          # deterministic OCR in tests (Apple Vision has its own test)
+    s.search_embeddings = False     # keyword search, no model download (meaning search has its own tests)
     client = AsyncIOMotorClient("mongodb://localhost:27017")
-    name = "implementai_test"
+    name = f"implementai_test_{os.getpid()}"   # own database per run: parallel runs don't wipe each other's data
     await client.drop_database(name)
     dbmod.set_db(client[name])
     await seed()
