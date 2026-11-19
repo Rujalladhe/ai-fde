@@ -20,9 +20,12 @@ class Settings(BaseSettings):
     # Claude Haiku 5.5 list price per million tokens (prompts up to 100K), for the impact dashboard's AI cost.
     claude_input_usd_per_mtok: float = 0.10
     claude_output_usd_per_mtok: float = 0.50   # lightweight + cheap; vision-capable
-    # Interruptions (Agora turn detection). Raise these if background noise cuts the AI off.
+    # Interruptions. The meeting page turns the AI down the moment the customer starts talking (~150 ms) and Agora then
+    # stops it (~0.8 s, measured). Agora's speaker lock (SAL) keeps other voices and room noise from interrupting or
+    # being transcribed as the customer. A noise that still cuts the AI off -> it carries on (session/resume.py).
+    voice_speaker_lock: bool = True             # Agora Selective Attention Locking: ignore ~95% of background voices/noise
     vad_speech_threshold: float = 0.65          # 0-1, Agora default 0.5: higher = needs a clearer voice to count as speech
-    interrupt_while_speaking_ms: int = 500      # Agora default 160: how long the customer must talk to stop the AI
+    interrupt_while_speaking_ms: int = 250      # Agora default 160. The meeting page turns the AI down at once anyway
     interrupt_ms: int = 200                     # same, while the AI is silent (start of the customer's turn)
     end_of_speech_silence_ms: int = 700         # silence that ends the customer's turn (non-English languages)
     # Screen reading: "auto" = Apple Vision on macOS (fast, exact; build with scripts/build_macocr.sh) else RapidOCR;

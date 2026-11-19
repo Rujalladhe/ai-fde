@@ -43,42 +43,98 @@ export default function Meet() {
 
   useEffect(() => () => { stopFrames.current?.(); leaveCall(call.current); }, []);
 
-  // Who is talking, from Agora's live audio levels: the AI's voice and the customer's mic. The server uses it so the
-  // AI never talks over anyone, and to notice speech that recognition missed (wrong language, bad mic).
+  // Who is talking: the AI from Agora's audio level of its voice, the customer from their mic measured here in 20 ms
+  // slices. The server uses it so the AI never talks over anyone, to notice speech that recognition missed, and to
+  // carry on after a noise cut the AI off.
+  // Barge-in: ~200 ms after the customer starts talking over the AI, its voice is turned down here. Agora's own stop
+  // takes ~0.8-1.2 s (measured), so without this the customer would hear the AI talk over them meanwhile.
+  // Speech vs noise (measured on a call, 20 ms slices): a voice is ~0.1 and above 0.06 in 60-70% of slices; a TV in the
+  // room + typing + a fan were 0.02-0.05 and above 0.06 in 0-37%. So the customer counts as talking only when most of
+  // the last 8 slices are well above the room's noise level (2.5x), which keeps adapting, and about as loud as their own
+  // voice (a TV after the browser's gain control was 0.42x the customer's voice; the customer cutting in was 0.72x).
   useEffect(() => {
     if (!joined) return;
     type Sp = { talking: boolean; start: number; lastLoud: number; loudSince: number };
     const ai: Sp = { talking: false, start: 0, lastLoud: 0, loudSince: 0 };
     const me: Sp = { talking: false, start: 0, lastLoud: 0, loudSince: 0 };
-    const send = (who: string, talking: boolean, ms = 0) =>
+    let ducked = 0;     // when the AI was turned down for the customer (0 = normal volume)
+    let voice = 0;      // how loud this customer's own voice is (learned while they talk and the AI is quiet)
+    const slices: number[] = [];                     // mic level of the last 1.5 s, in 20 ms slices
+    const send = (who: string, talking: boolean, ms = 0, extra: Record<string, unknown> = {}) =>
       fetch(`/api/sessions/${sid}/talk`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ who, talking, ms: Math.round(ms) }) }).catch(() => {});
-    const step = (who: "ai" | "customer", sp: Sp, level: number, threshold: number, blocked: boolean) => {
-      const now = Date.now();
-      if (level > threshold && !blocked) {
+        body: JSON.stringify({ who, talking, ms: Math.round(ms), ...extra }) }).catch(() => {});
+    const volume = (v: number) => { try { agentAudio.current?.setVolume(v); } catch {} };
+    const step = (sp: Sp, loud: boolean, minMs: number, now: number): "start" | "stop" | null => {
+      if (loud) {
         if (!sp.loudSince) sp.loudSince = now;
         sp.lastLoud = now;
-        if (!sp.talking && now - sp.loudSince >= 150) {
-          sp.talking = true; sp.start = sp.loudSince; send(who, true);
-          if (who === "ai") setAiSpeaking(true);
-        }
+        if (!sp.talking && now - sp.loudSince >= minMs) { sp.talking = true; sp.start = sp.loudSince; return "start"; }
       } else {
         sp.loudSince = 0;
-        if (sp.talking && now - sp.lastLoud > 700) {
-          sp.talking = false; send(who, false, sp.lastLoud - sp.start);
-          if (who === "ai") setAiSpeaking(false);
-        }
+        if (sp.talking && now - sp.lastLoud > 700) { sp.talking = false; return "stop"; }
       }
+      return null;
+    };
+    let ctx: AudioContext | null = null, an: AnalyserNode | null = null;
+    const buf = new Float32Array(1024);              // ~21 ms at 48 kHz
+    try {
+      const track = call.current?.mic?.getMediaStreamTrack();
+      if (track) {
+        ctx = new AudioContext();
+        an = ctx.createAnalyser(); an.fftSize = buf.length;
+        ctx.createMediaStreamSource(new MediaStream([track])).connect(an);
+        void ctx.resume();
+      }
+    } catch { an = null; }
+    const micSlice = () => {
+      if (!an || muted) return 0;
+      an.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (const v of buf) sum += v * v;
+      return Math.sqrt(sum / buf.length);
     };
     const id = window.setInterval(() => {
-      let aiLevel = 0, micLevel = 0;
+      const now = Date.now();
+      let aiLevel = 0;
       try { aiLevel = agentAudio.current?.getVolumeLevel() ?? 0; } catch {}
-      try { micLevel = muted ? 0 : call.current?.mic?.getVolumeLevel() ?? 0; } catch {}
-      step("ai", ai, aiLevel, 0.03, false);
-      // While the AI talks (and just after), the mic may pick up its echo: don't count that as the customer.
-      step("customer", me, micLevel, 0.12, ai.talking || Date.now() - ai.lastLoud < 400);
-    }, 100);
-    return () => window.clearInterval(id);
+      // The AI's voice (Agora measures it before the playback volume, so turning it down doesn't hide it).
+      const a = step(ai, aiLevel > 0.03, 150, now);
+      if (a === "start") { send("ai", true); setAiSpeaking(true); }
+      if (a === "stop") {
+        send("ai", false, ai.lastLoud - ai.start, { quiet_ms: now - ai.lastLoud });
+        setAiSpeaking(false);
+        if (ducked) { volume(100); ducked = 0; }
+      }
+      // The customer. Room noise and the AI's echo = the quieter 30% of the last 1.5 s (speech always has gaps between
+      // words, so this keeps adapting even while someone talks). Nothing counts in the first 300 ms of an AI line,
+      // while its echo starts.
+      slices.push(micSlice());
+      if (slices.length > 75) slices.shift();
+      const floor = [...slices].sort((x, y) => x - y)[Math.floor(slices.length * 0.3)] ?? 0;
+      const need = Math.max(0.05, floor * 2.5);
+      const learning = ai.talking && now - ai.start < 300;
+      const last8 = slices.slice(-8);
+      const typical = [...last8].sort((x, y) => x - y)[4] ?? 0;
+      // A TV or a colleague is speech too: it counts only if about as loud as this customer's own voice.
+      const aiOn = ai.talking || now - ai.lastLoud < 400;
+      const voiced = !learning && last8.filter((v) => v > need).length >= 5 && (!voice || typical >= 0.5 * voice);
+      if (voiced && me.talking && !aiOn) voice = voice ? voice * 0.98 + typical * 0.02 : typical;
+      const c = step(me, voiced, 0, now);
+      if (c === "start") {
+        const barge = ai.talking;
+        send("customer", true, 0, { barge });
+        if (barge && !ducked) { volume(10); ducked = now; }
+      }
+      if (c === "stop") send("customer", false, me.lastLoud - me.start);
+      // Stay turned down while the customer talks (Agora's stop took 0.5-2.6 s with its speaker lock). If they've gone
+      // quiet and the AI is still talking, Agora decided it wasn't the customer's voice (a cough, a knock): bring the
+      // AI back up. Never longer than 3 s: by then Agora has stopped the AI if it's going to.
+      if (ducked && ai.talking && now - ai.lastLoud < 150 &&
+          ((!me.talking && now - ducked > 800) || now - ducked > 3000)) {
+        volume(100); ducked = 0;
+      }
+    }, 20);
+    return () => { window.clearInterval(id); volume(100); void ctx?.close(); };
   }, [joined, muted, sid]);
 
   const agentAudio = useRef<IAgoraRTCRemoteUser["audioTrack"] | null>(null);

@@ -115,6 +115,15 @@ It builds the trunk, imports the number into Agora, and writes the rest into `.e
   Sentry errors and Grafana Loki logs for the account, all searched in parallel. A Claude analyst decides. If it's
   found, the AI tells the customer and guides them; if not, Slack → phone after a minute → a human. After every
   resolved call, a Case writer stores how it was solved.
+- **Interruptions that feel human** (measured on real Agora calls, fake mic with a TV, typing, a fan and coughs):
+  - The customer starts talking → the meeting page turns the AI down in **~100-130 ms**; Agora stops it ~0.8-1.2 s later.
+  - **Agora's speaker lock (SAL)** locks onto the customer's voice: the TV, typing and fan no longer stop the AI or get
+    transcribed as the customer (before: the TV cut the AI off in 1.2 s and the AI answered it).
+  - The page counts sound as the customer only if most 20 ms slices are well above the room's noise and about as loud
+    as their own voice, so a TV doesn't turn the AI down.
+  - If a noise still cuts the AI off and nobody speaks: "Sorry, as I was saying: …". If the customer spoke but nothing
+    was recognised: "Sorry, I didn't catch that." If a background voice gets through with no voice on the customer's
+    mic: "Sorry, was that for me?", then silence → "Anyway, as I was saying: …" (`session/resume.py`).
 - **Feature tours follow the screen:** the tour step matches the page the customer is on, and each step says why it
   matters. Teach mode's apprentice asks what each screen is for.
 

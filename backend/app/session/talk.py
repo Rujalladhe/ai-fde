@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 AFTER_SPEECH_S = 1.5          # quiet gap after anyone stops talking before the AI volunteers a remark
 MIN_UTTERANCE_MS = 700        # shorter sounds (a cough, "hm") don't count as an utterance
+PAGE_HANGOVER_S = 0.7         # the page reports "stopped" after 700 ms of quiet (older pages don't send quiet_ms)
 
 
 @dataclass
@@ -18,6 +19,11 @@ class Talk:
     customer: bool = False
     ai_end: float = 0.0
     customer_end: float = 0.0
+    customer_ms: int = 0          # how long the customer's last sound lasted
+    ai_start: float = 0.0
+    barge_at: float = 0.0         # the customer started talking over the AI (the page turned the AI down)
+    heard_at: float = 0.0         # last time a customer line was recognised
+    background_at: float = 0.0    # ...and when such a line came without any voice on the customer's mic (a TV?)
     unheard: list[float] = field(default_factory=list)   # end times of utterances nobody recognised
 
 
@@ -30,25 +36,45 @@ def get(sid: str) -> Talk:
     return _t[sid]
 
 
-def report(sid: str, who: str, talking: bool, ms: int = 0) -> None:
+def report(sid: str, who: str, talking: bool, ms: int = 0, quiet_ms: int | None = None, barge: bool = False) -> None:
     t = get(sid)
     t.known = True
     now = time.time()
     if who == "ai":
         t.ai = talking
-        if not talking:
+        if talking:
+            t.ai_start = now
+        else:
             t.ai_end = now
+            if ms > 0:            # did a noise cut it off mid-sentence? (it carries on if so)
+                from . import resume  # local import: avoid cycle
+                stopped = now - (quiet_ms / 1000 if quiet_ms is not None else PAGE_HANGOVER_S)
+                resume.ai_stopped(sid, stopped - ms / 1000, stopped)
     elif who == "customer":
         t.customer = talking
+        if talking and barge:
+            t.barge_at = now
         if not talking:
             t.customer_end = now
+            t.customer_ms = ms
             if ms >= MIN_UTTERANCE_MS:
                 t.unheard.append(now)
 
 
 def heard(sid: str) -> None:
     """A customer line was recognised: their speech is getting through."""
-    get(sid).unheard.clear()
+    t = get(sid)
+    t.unheard.clear()
+    t.heard_at = time.time()
+
+
+def spoke_recently(sid: str, window: float = 8.0, min_ms: int = 300) -> bool:
+    """Did the customer's mic show speech lately? A recognised line without it is probably a TV or someone else in the
+    room that Agora's speaker lock let through. True when we can't tell (no meeting page: phone, typed chat)."""
+    t = get(sid)
+    if not t.known or t.customer:
+        return True
+    return t.customer_end > time.time() - window and t.customer_ms >= min_ms
 
 
 def estimate_ai_end(transcript: list[dict]) -> float:

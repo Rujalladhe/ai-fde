@@ -268,3 +268,23 @@ exact words ("fast" mode 24 ms but unusable text). Built:
 - Tested end to end by injecting pointer.js into a headless InvoiceFlow tab (Chrome 156 ignores --load-extension, so
   the real extension couldn't be loaded headless). NOT checked: the packaged extension in Rujal's Chrome (reload it to
   get 0.7.0).
+
+## 17. Interruptions: instant for the customer, deaf to the room (2026-11-19)
+
+Rujal: "as soon as someone speaks it should stop; a little background noise causes issues". Measured on real Agora
+calls (headless Chrome, fake mic WAV: customer speaks, then TV + typing + fan + 2 coughs while the AI talks, then the
+customer cuts in; harness in the session scratchpad, not in the repo):
+- Before: the TV cut the AI off within 1.2 s and was transcribed and answered as the customer ("Good evening, Dana").
+- Agora SAL `locking` (`advanced_features.enable_sal` + `sal`, agora/agent.py `speaker_lock()`): TV/typing/fan ignored
+  in 4 of 6 runs; in 2 a TV phrase still got through (SAL claims ~95%). Interrupt delay with SAL 0.5-2.6 s (varies),
+  without ~0.8 s. `INTERRUPT_WHILE_SPEAKING_MS` 500 → 250.
+- Meeting page (pages/Meet.tsx): mic measured in 20 ms slices; customer = most of the last 8 slices > 2.5x room noise
+  (30th percentile of 1.5 s) and ≥ 0.5x their own learned voice level. Barge-in → AI volume 10% within ~100-130 ms,
+  kept down while they talk, max 3 s. Talk reports now carry `quiet_ms` and `barge`.
+- session/resume.py: AI cut off + nobody spoke → "Sorry, as I was saying: <cut sentence>…"; customer spoke but nothing
+  recognised → "Sorry, I didn't catch that"; recognised line with no voice on the mic → brain adds a note → "Sorry, was
+  that for me?" → silence → "Anyway, as I was saying…". Murf Falcon speaks ~20 characters/s (measured).
+- Final runs: AI talked through 11 s of noise; barge-in turned down in 100-130 ms; "Wait, stop." (never recognised by
+  ARES, with or without SAL) → "Sorry, I didn't catch that."
+- NOT checked: laptop speakers without headphones (echo). The page learns the echo in the first 300 ms of each AI line
+  and Agora's AEC is on, but a loud echo could dip the AI at the start of lines. Test once on a real call.

@@ -95,6 +95,11 @@ async def _with_screen(sid: str, msgs: list[dict], screen_shared: bool) -> list[
     return msgs[:-1] + [{"role": "user", "content": content}]
 
 
+BACKGROUND_NOTE = ("[The customer's microphone showed no speech just now, so this line may be a TV or another person in "
+                   "the room. If it doesn't fit this conversation, reply only: \"Sorry, was that for me?\" Otherwise "
+                   "answer it normally.]")
+
+
 def _append_note(messages: list[dict], note: str) -> list[dict]:
     msgs = [dict(m) for m in messages]
     for m in reversed(msgs):
@@ -122,7 +127,12 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         await state.add_transcript(sid, "ai", "".join(out))
         return
     if not event:
+        from ..session import talk  # local import: avoid cycle
+        heard_voice = talk.spoke_recently(sid)
         await state.add_transcript(sid, "customer", user_text)
+        if not heard_voice:
+            talk.get(sid).background_at = time.time()
+            messages = _append_note(messages, BACKGROUND_NOTE)
         messages, asked_lang = await _language_turn(sid, sess, user_text, messages)
         if asked_lang and not get_settings().anthropic_api_key:
             yield asked_lang

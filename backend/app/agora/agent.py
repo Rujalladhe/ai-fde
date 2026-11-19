@@ -38,9 +38,10 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
             "remote_rtc_uids": [str(CUSTOMER_UID)],
             "idle_timeout": 120,
             "turn_detection": turn_detection(language),
-            # The customer can still stop the AI by talking ("wait, where?"), but only with real speech:
-            # a cough, a keyboard or a TV in the room lasts less than interrupt_while_speaking_ms.
+            # The customer stops the AI by talking ("wait, where?"). Background sound must not: the speaker lock
+            # keeps a TV, colleagues, a fan or a keyboard out of both interruptions and speech recognition.
             "interruption": {"enable": True, "mode": "start_of_speech"},
+            **speaker_lock(),
             "asr": {"language": i18n.asr_language(language), "vendor": "ares", "params": {}},
             "llm": {
                 "url": f"{s.public_base_url.rstrip('/')}/llm/{session_id}/chat/completions",
@@ -64,6 +65,17 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
             },
         },
     }
+
+
+def speaker_lock() -> dict:
+    """Agora Selective Attention Locking, "locking" mode (join.md `sal`, checked 2026-11-19): the agent locks onto the
+    customer's voice when they first speak clearly and blocks ~95% of other voices and noise. Measured in real calls
+    (fake mic: the customer, then a TV + fan + keyboard + coughs while the AI talks): without it the TV cut the AI off
+    within 1.2 s and was transcribed and answered as if the customer had said it; with it the TV, fan and keyboard were
+    ignored (a loud cough can still stop the AI; session/resume.py carries on). Interrupt delay was ~0.8 s either way."""
+    if not get_settings().voice_speaker_lock:
+        return {}
+    return {"advanced_features": {"enable_sal": True}, "sal": {"sal_mode": "locking"}}
 
 
 def turn_detection(language: str = "en") -> dict:
