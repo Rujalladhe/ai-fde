@@ -1,8 +1,9 @@
-# ImplementAI Pointer (Chrome extension) 0.8.0
+# ImplementAI Pointer (Chrome extension) 0.9.0
 
 The AI's eyes and pointer on the customer's real browser. Works on **any website**; the SaaS product changes nothing.
 
-**What the customer sees** (every instruction, as the AI says it):
+**What the customer sees** (only when it helps: they're confused, ask where, click the wrong thing or get stuck;
+every instruction with `POINTER_ALWAYS=true`):
 - the page dims around the button, a red circle pulses on it, a big arrow bounces towards it, and a label says
   "Click here" (in the customer's language) with "Step 2 of 6";
 - a green tick when they get it right, a red cross where they clicked wrong;
@@ -17,7 +18,11 @@ The AI's eyes and pointer on the customer's real browser. Works on **any website
 - typing: once they pause for 1.5 s, press Enter or leave the field. Password, secret, token, key, OTP and PIN fields
   never send their value;
 - dropdowns, checkboxes and switches; popups opening and closing; the mouse resting on the right button;
-- the page's text, positions and states (so the AI doesn't have to OCR the screen).
+- the page's text, positions and states (so the AI doesn't have to OCR the screen);
+- whether their hand is on the mouse or keyboard: "busy", then "idle" after 1 s without input (2 s after typing; not
+  while a button is held or the page is still changing), which is when the AI checks whether the step is done.
+
+ImplementAI's own pages (the meeting, the specialist view) are never read, pointed at or reported.
 
 Install (developer mode):
 1. Open `chrome://extensions` and turn on **Developer mode**.
@@ -26,6 +31,9 @@ Install (developer mode):
 3. Open your meeting link (`/meet/<id>`). The meeting page tells the extension which meeting it's in. The meeting's
    details panel shows **Connected** once the server confirms the extension is listening to *this* meeting.
 
-The pointer finds the element by its visible text, follows it as the page scrolls or re-renders, waits up to 30 s for
-it to appear (page still loading), and stays until the step is done (at most 2 minutes). It sits in the browser's top
-layer, above the page's own popups, and never blocks a click.
+The pointer finds the element by its visible text and checks it the way Playwright checks a click target: visible,
+not covered (the element under its centre must be it or inside it), inside the open popup if there is one, and not
+moving (two equal animation frames) before it's drawn. It follows the element as the page scrolls or re-renders,
+moves into a popup that covers it (or hides rather than point at something covered), waits up to 30 s for it to
+appear, and stays until the step is done (at most 2 minutes). It sits in the browser's top layer and never blocks a
+click. No guessing from the shared screen's pixels: with a whole-window share they don't match the page.

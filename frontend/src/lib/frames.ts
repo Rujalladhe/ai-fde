@@ -11,6 +11,8 @@ export function startFrameCapture(track: MediaStreamTrack, sid: string, everyMs 
   const tiny = document.createElement("canvas");
   tiny.width = 64; tiny.height = 36;
   let last: Uint8ClampedArray | null = null;
+  let uploaded: Uint8ClampedArray | null = null;   // the thumbnail of the last frame the AI got
+  let stillTicks = 0;
   let lastSent = 0;
   let lastMotion = 0;
   let motionAcc = 0;
@@ -21,10 +23,20 @@ export function startFrameCapture(track: MediaStreamTrack, sid: string, everyMs 
     const tctx = tiny.getContext("2d", { willReadFrequently: true })!;
     tctx.drawImage(video, 0, 0, 64, 36);
     const px = tctx.getImageData(0, 0, 64, 36).data;
-    let diff = Infinity;
-    if (last) { diff = 0; for (let i = 0; i < px.length; i += 4) diff += Math.abs(px[i] - last[i]); }
+    const delta = (a: Uint8ClampedArray | null) => {
+      if (!a) return Infinity;
+      let d = 0;
+      for (let i = 0; i < px.length; i += 4) d += Math.abs(px[i] - a[i]);
+      return d;
+    };
+    const diff = delta(last);
     const stale = Date.now() - lastSent > 5000;
-    if (diff < 300 && !stale) {
+    // A small change that has settled (typed a value, ticked a box, then the screen held still for 0.5 s): send it.
+    // Measured: typing "Hindi" in a field is ~79 on this thumbnail and a checkbox ~41, under the 300 of a new screen,
+    // so before this the AI saw them only on the 5 s refresh. That's the moment the hand stops: the AI checks then.
+    stillTicks = diff < 15 ? stillTicks + 1 : 0;
+    const settled = stillTicks >= 2 && delta(uploaded) > 40;
+    if (diff < 300 && !stale && !settled) {
       // Not a new screen. Small differences = the mouse is moving; report it every 2 s (no image).
       if (diff > 15) motionAcc += diff;
       if (Date.now() - lastMotion > 2000) {
@@ -38,6 +50,7 @@ export function startFrameCapture(track: MediaStreamTrack, sid: string, everyMs 
     }
     if (busy) return;                        // one upload at a time; the next tick catches the newest screen
     last = px;
+    uploaded = px;
     const capturedAt = Date.now();
     const scale = Math.min(1, 1280 / video.videoWidth);
     canvas.width = Math.round(video.videoWidth * scale);

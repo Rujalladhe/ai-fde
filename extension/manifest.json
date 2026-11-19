@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ImplementAI Pointer",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Shows where to click (arrow, red circle) while the ImplementAI assistant guides you, tells it what you did so you never have to, and records an expert's clicks in teach mode. Works on any website.",
   "permissions": [
     "storage",

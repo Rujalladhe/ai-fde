@@ -36,6 +36,8 @@ class _Mem:
         self.closed: dict[int, dict] = {}     # recently closed tabs (their last title/url)
         self.active: int | None = None
         self.last_at = 0.0                    # last real action (not a page load)
+        self.busy_since = 0.0                 # their hand is on the mouse / keyboard since (0 = not now)
+        self.idle_at = 0.0                    # when it last left
 
 
 _mem: dict[str, _Mem] = {}
@@ -53,6 +55,20 @@ def forget(sid: str) -> None:
 
 def last_action_at(sid: str) -> float:
     return mem(sid).last_at
+
+
+def busy(sid: str) -> bool:
+    """Is their hand on the mouse or keyboard right now? (the extension says when it starts and when it stops)"""
+    m = mem(sid)
+    return m.busy_since > m.idle_at and time.time() - m.busy_since < 60
+
+
+REAL = ("click", "typed", "choose", "toggle", "tab", "dialog")
+
+
+def since(sid: str, t: float) -> list[str]:
+    """What they did after time t (clicks, typing, choices, tabs, popups), oldest first."""
+    return [e["text"] for e in mem(sid).events if e["ts"] > t and e["kind"] in REAL]
 
 
 def _clean(s, n: int = 80) -> str:
@@ -243,11 +259,25 @@ async def on_act(sid: str, msg: dict) -> dict | None:
         state_ = "on" if msg.get("on") else "off"
         await record(sid, "toggle", f"turned '{field}' {state_}{on}", {"field": field, "on": bool(msg.get("on"))})
         return {"type": "click", "label": field, "nav": False}
+    if kind == "busy":
+        m = mem(sid)
+        m.busy_since = time.time()
+        return {"type": "busy"}
+    if kind == "idle":
+        mem(sid).idle_at = time.time()
+        try:
+            ms = int(msg.get("busy_ms") or 0)
+        except (TypeError, ValueError):
+            ms = 0
+        return {"type": "idle", "busy_ms": max(0, min(ms, 600000))}
     if kind == "dialog":
         title = _clean(msg.get("title"), 60)
         if msg.get("open"):
-            await record(sid, "dialog", f"a popup opened{f': {title}' if title else ''}", {"title": title}, real=False)
-            return {"type": "dialog_open", "title": title}
+            labels = [_clean(x, 60) for x in (msg.get("labels") or [])[:20] if isinstance(x, str) and x.strip()]
+            await record(sid, "dialog", f"a popup opened{f': {title}' if title else ''}"
+                                        + (f" (with {', '.join(repr(x) for x in labels[:6])})" if labels else ""),
+                         {"title": title, "labels": labels}, real=False)
+            return {"type": "dialog_open", "title": title, "labels": labels}
         await record(sid, "dialog", f"the popup closed{f' ({title})' if title else ''}", {"title": title})
         return {"type": "dialog_closed", "title": title}
     if kind == "hover_target":
@@ -263,9 +293,11 @@ def _ago(s: float) -> str:
     return f"{s} s ago" if s < 90 else f"{s // 60} min ago"
 
 
-def timeline(sid: str, n: int = 8) -> list[str]:
+def timeline(sid: str, n: int = 14, window_s: float = 120) -> list[str]:
+    """The last couple of minutes of what they did (at most n entries), oldest first."""
     now = time.time()
-    return [f"{_ago(now - e['ts'])}: {e['text']}" for e in list(mem(sid).events)[-n:]]
+    recent = [e for e in mem(sid).events if now - e["ts"] <= window_s][-n:]
+    return [f"{_ago(now - e['ts'])}: {e['text']}" for e in recent]
 
 
 def tabs_line(sid: str) -> str:

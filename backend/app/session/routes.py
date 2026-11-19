@@ -102,7 +102,10 @@ async def create(body: SessionIn):
                                                 "ticket_summary": prepared["summary"], "phase": "confirm"},
                                   publish=False)
         await state.add_event(sess["_id"], "ticket", f"Ticket read: {prepared['summary']}"
-                              + (f" (guide: {guide_id})" if guide_id else " (no matching guide: the AI will ask)"))
+                              + (f" (guide: {guide_id})" if guide_id else " (no guide fits: the AI works out the fix)"))
+        if not guide_id and get_settings().auto_plan:
+            from ..agents import plan
+            fire(plan.make_plan(sess["_id"], body.ticket.strip()))      # think the whole fix through before the call
     await state.add_event(sess["_id"], "session", f"Session created for {sess['customer_name']}")
     return state.public(sess)
 
@@ -295,6 +298,36 @@ async def session_turns(sid: str):
                     pass
         tunnel = {"ms": times, "median": statistics.median(times) if times else None}
     return {"turns": rows, "answered_medians": medians, "agents": len(ids), "tunnel": tunnel}
+
+
+@router.get("/api/sessions/{sid}/keyframes")
+async def session_keyframes(sid: str):
+    """The screen memory: what the screen looked like at the moments that mattered (newest last)."""
+    await _sess(sid)
+    from . import keyframes
+    return keyframes.listing(sid)
+
+
+@router.get("/api/sessions/{sid}/keyframes/{kf_id}.jpg")
+async def session_keyframe_jpg(sid: str, kf_id: str):
+    await _sess(sid)
+    if not kf_id.startswith(sid + "-"):
+        raise HTTPException(404)
+    from . import keyframes
+    data = await keyframes.jpeg(kf_id)
+    if not data:
+        raise HTTPException(404)
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/api/sessions/{sid}/guide")
+async def session_guide(sid: str):
+    """The guide this call follows (also one the AI worked out itself for this call)."""
+    sess = await _sess(sid)
+    g = await state.get_guide(sess)
+    if not g:
+        raise HTTPException(404)
+    return g
 
 
 @router.get("/api/sessions/{sid}/actions")
@@ -560,6 +593,17 @@ async def _on_act(sid: str, msg: dict) -> None:
     if ev["type"] == "hover_target":
         await pinpoint.on_hover(sid, ev["label"])
         return
+    if ev["type"] == "busy":
+        return                                       # hand on the mouse: the AI watches quietly
+    if ev["type"] == "idle":
+        await expect.on_pause(sid, ev.get("busy_ms", 0))   # hand off: check whether it's done, say what's next
+        return
+    if ev["type"] == "dialog_open":
+        await expect.on_dialog(sid, ev.get("title", ""), ev.get("labels") or [])
+        return
+    if ev["type"] == "dialog_closed":
+        from . import keyframes
+        await keyframes.capture(sid, "popup closed")
     await expect.on_event(sid, ev)
 
 

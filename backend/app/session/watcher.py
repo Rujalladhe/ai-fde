@@ -160,7 +160,9 @@ def _now(text: str) -> str:
 
 async def _say_next(sid: str, text: str) -> None:
     # say_fast: these lines were prepared while the customer worked on the step (expect.warm_next), so the meeting page
-    # plays them at once (~0.1 s); otherwise Agora speaks them (~1 s).
+    # plays them at once (~0.1 s); otherwise Agora speaks them (~1 s). The guide moving on outranks everything else
+    # that wanted to speak about this moment (voice.claim).
+    voice.claim(sid, voice.P_STEP, "step")
     if _after_click(sid):
         await voice.say_fast(sid, _OPENER.sub("", text), interrupt=False)    # right after the thank-you
     elif await voice.cut_in(sid):
@@ -193,6 +195,7 @@ def _test_intro(step: dict) -> str:
 async def _test_and_finish(sid: str, idx: int, guide: dict) -> None:
     from ..llm import tools  # local import: avoid cycle
     res = await tools.run_test_core(sid, guide["steps"][idx]["test_id"])
+    voice.claim(sid, voice.P_STEP, "step")
     if res.get("passed"):
         await state.advance_if(sid, idx)
         await voice.say(sid, f"{res.get('say') or 'It works!'} {guide.get('done_message', '')}".strip())

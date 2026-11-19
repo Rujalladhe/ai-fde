@@ -564,3 +564,54 @@ the AI's reactions and taking the lead).
 ~200 (Murf) + ~250-450 (transport) ≈ 1.4-1.6 s; the answer itself ~1 s later. Below ~1.2 s is not reachable while
 Agora's end of speech + ARES take ~0.8 s and transport ~0.25-0.45 s. Screen actions skip all of that: prepared line
 -> meeting page in ~0.05 s.
+
+## 26. Watch, check, guide: pauses, popups, one voice, memory, plans (2026-11-20)
+
+Rujal (after a real call, session 2608b83d): the AI should notice when the customer stops (hand off the mouse) and
+check whether the step is done; the bot sometimes spoke twice; arrows/circles landed in the wrong place and stayed
+behind popups; popups should move the pointer to the next step inside them; think the fix through first; and NO
+icons in the normal flow, only when the customer is confused or asks. Then: research open-source repos, use RAG and
+screen memory.
+
+**Evidence from 2608b83d:** two different next steps 4 s apart (guide auto-advance vs Claude's follow-up after a
+click); "Yes, that's it!" x2 + "didn't open yet" (Claude saw the old screen) + "Good. Now pick FALCON" in 3 s;
+"Not that page" on every page while Claude walked them there; "Sure. Yes."; "Oops, not that one" on 'Streaming
+Voices' (the right way to FALCON); old pointer left on screen for instructions with nothing to draw; meeting-page
+clicks (mic on/off) counted as their actions (pointer.js stayed on after the app's in-page navigation to /meet).
+
+**Research used** (two agents, repos read at current heads): Playwright actionability (strict hit test, stable =
+two equal rAF boxes, retarget), driver.js / Shepherd (top layer, re-find, generation counters), LiveKit speech
+priorities, Pipecat idle, Whatfix typing pause, screenpipe (event-driven capture, dedup on text not pixels, FTS),
+OpenAdapt (before/after frames), OmniParser/UFO2 (not needed with a DOM), Mem0/Zep/Letta (too heavy for one call).
+
+**Built:**
+- Extension 0.9.0: strict Playwright-style hit test (`hittable`: the hit must be the target or inside it; `[inert]`
+  and aria-hidden-behind-a-modal rejected); prefers the topmost open dialog; draws only after the box is stable
+  (two equal frames, max 600 ms); re-finds a covered/detached target every 300 ms and moves into the popup, or hides;
+  no OCR-coordinate fallback (wrong pixels with a window share); popups detected also by class/style changes, sent
+  with their button labels; busy/idle activity (idle after 1 s, 2 s after typing, not while a button is held, page
+  quiet 300 ms); never reads or reports ImplementAI's own pages.
+- `voice.claim` / `spoken_since` / `say_stream(who, priority, started)`: one voice per moment (P_STEP > P_REACT >
+  P_FOLLOW, 3 s window, same priority from another source dropped within 1.5 s; a reaction's own follow-up shares
+  its `who`). Used by watcher, apps, pinpoint, expect (done/wrong/popup/share/ladder/drive/pause) and customer turns.
+- `expect.on_pause`: did something since the instruction -> deterministic verify, then Claude with "since then they:
+  ..." + the keyframe diff ("now shows / no longer shows"), at most every 5 s, 3 per instruction; only mouse movement
+  for 2.5 s -> "Looking for it?" + shown. `expect.on_dialog`: awaited button in the popup -> "In the box that opened,
+  click X" + re-point. A guide step's click no longer pops its expectation (the step finishes on its own check).
+  "text" expectations already on screen can't complete. `from_ai` refuses screen-sharing instructions.
+- Conversational default (`POINTER_ALWAYS=false`): `show_now` on confusion ("dikha ke batao", "show me", "samjha"),
+  where, wrong click, searching, ladder level 1; the next instruction is drawn too (`_visual_left`).
+- `keyframes.py`: screen memory (in memory + Mongo TTL 1 day), text-deduped, before/after diffs, `search()` = keyword
+  + EmbeddingGemma meaning, reciprocal rank fusion (k=60), 10-min recency half-life; `recall_screen` tool; auto-injected
+  for "pehle / before / where was" questions; specialist filmstrip. `docs.relevant()` (similarity >= 0.45) injected
+  into every question (RAG). frames.ts: a small change that settles for 0.5 s is uploaded at once (was up to 5 s).
+- `agents/plan.py`: no guide -> Claude (thinking on, effort medium, matching docs) writes a per-call guide
+  (`plan-<sid>`, `generated: true`, hidden from pack listings; `GET /api/sessions/{sid}/guide`), selected and followed.
+  `AUTO_PLAN` (tests turn it off: its background work changed the timing of a racy resume test).
+- Filter: Claude's bookkeeping sentences ("Marking that done.") and a bare "Yes." after a filler are never spoken.
+
+**Verified:** 176 tests. Headless Chrome with pointer.js: ring exactly around the button (6 px pad); a modal opening
+over the target moves the ring to the modal's button by itself (1035,6 -> 501,352), also with Radix-style
+pointer-events:none on the page; popup act with labels ["Cancel","Re-Publish Agent"]; busy/idle; secrets not sent.
+Live real Claude: pause check "Hindi is set. Close that panel." (~3 s) then waits for Close; planner 8 s, 4 steps.
+**NOT verified:** all of it on a real Agora call with the packaged extension 0.9.0 (reload it).

@@ -166,9 +166,10 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         return                         # no words recognised: nothing to answer (talk/observer handle "didn't catch that")
     plain_turn = True             # an ordinary question or answer (not a language check, not maybe-the-TV)
     if not event:
-        from ..session import talk  # local import: avoid cycle
+        from ..session import talk, voice  # local import: avoid cycle
         heard_voice = talk.spoke_recently(sid)
         await state.add_transcript(sid, "customer", user_text)
+        voice.claim(sid, voice.P_FOLLOW, "answer")    # they spoke: slower remarks from before are out of date
         if not heard_voice:
             last_ai = next((l for l in reversed(sess.get("transcript") or []) if l["role"] == "ai"), None)
             if len(user_text.split()) <= 3 and not (last_ai and last_ai["text"].rstrip().endswith("?")):
@@ -222,12 +223,21 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
                                                   "tell them how to get to it. Call point_at only once it's visible.]")
     out = []
     turn_at = time.time()
+    if not event and plain_turn and get_settings().anthropic_api_key and intents.words(user_text) >= 4:
+        # RAG: the help docs that match what they just said (meaning search, ~20 ms) go with the question, so the
+        # answer is grounded without a search_docs round trip (~1 s).
+        messages = await _with_docs(sid, sess, user_text, messages)
+        if _PAST.search(user_text):                 # "where was it before?" -> what the screen showed back then
+            messages = await _with_memory(sid, user_text, messages)
+        from ..agents import plan  # local import: avoid cycle
+        plan.maybe_start(sid, sess, user_text)      # no guide for this problem yet: think the whole fix through once
     if not event and plain_turn and get_settings().instant_filler and get_settings().anthropic_api_key \
             and intents.words(user_text) > 2:
         # Heard you: a one-word reaction now (Agora speaks it at once), the answer follows from Claude.
         filler = await _filler(sess.get("language"))
         out.append(filler)
         yield filler
+        _acked[sid] = time.time()                 # (Claude's own "Yes." / "Okay." right after it is dropped)
         messages = _append_note(messages, f"[You already said \"{filler.strip()}\" aloud: go straight to the answer, "
                                           "no acknowledgement first.]")
     gen = _claude(sid, sess, messages) if get_settings().anthropic_api_key else _scripted(sid, user_text, event)
@@ -304,14 +314,25 @@ async def _language_turn(sid: str, sess: dict, user_text: str, messages: list[di
 # guide. Current step 1: open the Models tab."). Never spoken.
 _META = re.compile(r"(current step|\bstep \d+\s*[:(]|\bthe customer\b|\bcustomer is\b|speaking guide|\bthe guide\b|"
                    r"\binstruct\b|mark_step_done|select_guide|point_at|\btool\b|\[event\]|waiting for:|open tabs|"
-                   r"recent actions|verified on|screen fact)", re.I)
+                   r"recent actions|verified on|screen fact|"
+                   # narrating its own bookkeeping (seen live: "Marking this step done.")
+                   r"\bmarking\b[^.!?।]*\b(done|complete|completed|finished)\b|\bmark(ed)? (this|the|that) step\b|"
+                   r"\b(this|that) step (is )?(done|complete)|"
+                   r"\bi'?ll (call|mark|use|record)\b|\blet me (mark|call|record)\b)", re.I)
+
+
+_ACK = re.compile(r"^\s*(yes|yeah|yep|okay|ok|sure|right|alright|got it|great|perfect|of course|hmm+|"
+                  r"हाँ|हां|जी|जी हाँ|ठीक है|अच्छा|बिल्कुल)\s*[.!।]?\s*$", re.I)
+_acked: dict[str, float] = {}
 
 
 class _Sentences:
-    """Streamed text -> whole sentences (Agora speaks per sentence anyway), dropping any that narrate the plan."""
+    """Streamed text -> whole sentences (Agora speaks per sentence anyway), dropping any that narrate the plan, and
+    (after a filler) a bare first "Yes." (seen live: "Sure. Yes. Click the sliders...")."""
 
-    def __init__(self) -> None:
+    def __init__(self, drop_ack: bool = False) -> None:
         self.buf = ""
+        self.drop_ack = drop_ack
 
     def feed(self, text: str) -> list[str]:
         self.buf += text
@@ -324,6 +345,10 @@ class _Sentences:
             if _META.search(sentence):
                 log.info("not speaking a plan sentence: %s", sentence.strip()[:120])
                 continue
+            if self.drop_ack:
+                self.drop_ack = False
+                if _ACK.match(sentence):
+                    continue
             out.append(sentence)
 
     def flush(self) -> str:
@@ -344,6 +369,38 @@ async def _filler(code: str | None) -> str:
     if options:
         return options[_filler_n[0] % len(options)] + " "
     return (await i18n.translate("Okay.", code)) + " "
+
+
+_PAST = re.compile(r"\b(before|earlier|previous(ly)?|last time|went back|go back|where was|was there|used to|"
+                   r"pehle|pehele|pichle|pichhle|wapas|waapas|kahan tha|kaha tha|tha na|abhi tak)\b|पहले|पिछले|वापस|कहाँ था",
+                   re.I)
+
+
+async def _with_memory(sid: str, user_text: str, messages: list[dict]) -> list[dict]:
+    """Retrieval over the screen memory (keyframes) for a question about earlier."""
+    from ..session import keyframes
+    found = await keyframes.search(sid, user_text, k=2)
+    if not found:
+        return messages
+    block = " | ".join(f"{m['ago_s']} s ago ({m['why']}): " + "; ".join(m["lines"][:3]) for m in found)
+    await state.add_event(sid, "rag", "🎞 Matched earlier screens: " + ", ".join(f"{m['ago_s']} s ago" for m in found))
+    return _append_note(messages, f"[Earlier on their screen (screen memory): {block}]")
+
+
+async def _with_docs(sid: str, sess: dict, user_text: str, messages: list[dict]) -> list[dict]:
+    """Add the best-matching help docs (only clear matches) to the customer's turn."""
+    try:
+        from ..packs import docs
+        hits = await docs.relevant(sess["pack_id"], user_text, k=2)
+    except Exception as e:  # retrieval must never break a turn
+        log.info("docs retrieval skipped: %s", e)
+        return messages
+    if not hits:
+        return messages
+    block = " | ".join(f"{h['title']}: {h['text'][:350]}" for h in hits)
+    await state.add_event(sid, "rag", "📚 Matched help docs: " + ", ".join(h["title"] for h in hits))
+    return _append_note(messages, f"[Help docs that match what they said (use only if relevant, in your own short "
+                                  f"words): {block}]")
 
 
 # Tools after which the model has nothing more to say this turn (saves a second round: ~1 s and tokens).
@@ -401,10 +458,8 @@ async def _intent_turn(sid: str, sess: dict, intent: str, messages: list[dict]) 
             return "", messages
         if not i18n.is_english(lang) and (step or {}).get("simpler_hint"):
             what = await i18n.translate(what, lang)
-        await expect.nudge(sid, 2)
-        if e:
-            await expect._show(sid, e, None)
-        await state.add_event(sid, "intent", "Customer didn't understand: simpler words + bigger pointer")
+        await expect.show_now(sid, more=2)          # they need to SEE it: drawn now, and the next instruction too
+        await state.add_event(sid, "intent", "Customer didn't understand: simpler words + shown on their screen")
         return f"{await intents.line('confused', lang)} {what}", messages
     # "done": check it ourselves before believing or doubting it
     seen = await expect.verify_now(sid)
@@ -459,8 +514,9 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
     # No thinking before speaking: first words in ~0.66 s instead of ~2.1 s (measured). Sentences are checked before
     # they're spoken, so a model that narrates its plan ("Current step 1: ...") is never heard.
     think = {} if get_settings().claude_thinking else {"thinking": {"type": "disabled"}}
+    drop_ack = time.time() - _acked.pop(sid, 0.0) < 5     # a filler was just said: no second acknowledgement
     while rounds < MAX_ROUNDS:
-        sentences = _Sentences()
+        sentences = _Sentences(drop_ack=drop_ack and rounds == 0 and not spoken)
         try:
             async with client.messages.stream(
                 model=get_settings().claude_model, max_tokens=MAX_TOKENS, system=system,
@@ -596,7 +652,7 @@ async def _scripted(sid: str, user_text: str, event: bool = False) -> AsyncItera
         return
     guide = await state.get_guide(sess)
     if not guide:
-        guides = await db.guides.find({"pack_id": sess["pack_id"]}).to_list(50)
+        guides = await db.guides.find({"pack_id": sess["pack_id"], "generated": {"$ne": True}}).to_list(50)
         words = set(re.findall(r"[a-z]+", (user_text or "").lower()))
         best = max(guides, key=lambda g: len(words & set(g.get("keywords", "").split())), default=None)
         if best and words & set(best.get("keywords", "").split()):

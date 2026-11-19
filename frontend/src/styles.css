@@ -240,3 +240,9 @@ table.turns { border-collapse: collapse; width: 100%; font-variant-numeric: tabu
 table.turns th, table.turns td { padding: 3px 6px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
 table.turns th:nth-child(-n+2), table.turns td:nth-child(-n+2) { text-align: left; }
 .card.latency { overflow-x: auto; }
+
+/* Screen memory filmstrip (specialist view). */
+.filmstrip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.filmstrip a { flex: 0 0 auto; width: 120px; text-decoration: none; color: inherit; font-size: 11px; }
+.filmstrip img { width: 120px; height: 72px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); display: block; }
+.filmstrip span { display: block; margin-top: 2px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

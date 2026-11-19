@@ -32,3 +32,5 @@ async def ensure_indexes() -> None:
     # What customers did in their calls (tabs, clicks, typing): temporary memory, MongoDB deletes it after a day.
     await db.actions.create_index("expire_at", expireAfterSeconds=0)
     await db.actions.create_index([("session_id", 1), ("ts", 1)])
+    await db.keyframes.create_index("expire_at", expireAfterSeconds=0)     # screen memory: also a day
+    await db.keyframes.create_index([("session_id", 1), ("ts", 1)])

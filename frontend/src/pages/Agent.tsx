@@ -18,7 +18,7 @@ const SEGMENTS: [keyof Turn, string][] = [["e2e", "total"], ["algorithm_processi
 /** The human specialist's view: live screen, transcript, current step, everything the AI learned. */
 export default function Agent() {
   const { sid = "" } = useParams();
-  const { session, guide, frameTick, runs, latency, acts, tabs, expecting } = useSession(sid);
+  const { session, guide, frameTick, runs, latency, acts, tabs, expecting, keyframes } = useSession(sid);
   const call = useRef<Call | null>(null);
   const videoEl = useRef<HTMLDivElement>(null);
   const [joined, setJoined] = useState(false);
@@ -124,6 +124,16 @@ export default function Agent() {
               <li key={`${a.ts}-${i}`}><span className="muted">{new Date(a.ts * 1000).toLocaleTimeString()}</span> {a.text}</li>))}
             {acts.length === 0 && <li className="muted">No actions yet. They appear here as the customer clicks, types and switches tabs (needs the extension).</li>}
           </ol>
+          {keyframes.length > 0 && (<>
+            <p className="small"><b>🎞 Screen memory</b> <span className="muted">(what the screen looked like at each moment; compared before/after when they pause)</span></p>
+            <div className="filmstrip">
+              {keyframes.slice(-8).map((k) => (
+                <a key={k.id} href={withKey(`/api/sessions/${sid}/keyframes/${k.id}.jpg`)} target="_blank" title={`${k.why}: ${k.note}`}>
+                  <img src={withKey(`/api/sessions/${sid}/keyframes/${k.id}.jpg`)} alt={`${k.why} at ${new Date(k.ts * 1000).toLocaleTimeString()}`} loading="lazy" />
+                  <span>{k.why}</span>
+                </a>))}
+            </div>
+          </>)}
         </section>
         <section className="card latency">
           <h3>⏱ Where the time goes <span className="muted small">(Agora's own numbers, per spoken turn)</span>{" "}

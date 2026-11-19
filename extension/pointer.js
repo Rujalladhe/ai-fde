@@ -18,6 +18,7 @@
   function visible(el) {
     const r = el.getBoundingClientRect();
     if (r.width < 4 || r.height < 4) return false;
+    if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
     const cs = getComputedStyle(el);
     return cs.visibility !== "hidden" && cs.display !== "none" && +cs.opacity > 0.05;
   }
@@ -49,6 +50,41 @@
   const area = (el) => { const r = el.getBoundingClientRect(); return r.width * r.height; };
   const inView = (el) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth; };
 
+  // ImplementAI's own pages (the meeting, the specialist view) are never read, pointed at or reported. The app can
+  // move from Home to /meet/… without a reload, so this is checked at the moment, against the paired app's origin.
+  let ourOrigin = "";
+  try { chrome.storage.local.get("session").then(({ session }) => { ourOrigin = (session && session.origin) || ""; }); } catch {}
+  const ours = () => location.origin === ourOrigin && /^\/(meet|agent|teach|expert|oncall)(\/|$)/.test(location.pathname);
+
+  // Open popups (modals, drawers, dialogs), topmost last. Things behind a modal can't be clicked, so the pointer
+  // goes to the one in the popup (Playwright's "receives events" idea, plus a preference for the open dialog).
+  const DIALOGS = "dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]";
+  function openDialogs() {
+    return [...document.querySelectorAll(DIALOGS)].filter((d) => visible(d) && !d.closest("#implementai-pointer-host"));
+  }
+  // Is `el` the thing a click at its centre would reach (not covered by a popup, a backdrop or a sticky bar)?
+  // Playwright's "receives events" rule: the element hit must be the target or inside it. (Not an ancestor: behind a
+  // modal that turns off pointer events on the page, the hit is <html>, which merely contains the target.)
+  function hittable(el) {
+    if (el.closest("[inert]")) return false;
+    const r = (el.getClientRects()[0]) || el.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) return null;   // off screen: unknown
+    const x = Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 2);
+    const y = Math.min(Math.max(r.top + Math.min(r.height / 2, 20), 1), innerHeight - 2);
+    let hit = document.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot && hit !== el) {           // look inside web components
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    for (let n = hit; n; n = n.assignedSlot || n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
+      if (n === el) return true;                        // climbed from the hit up to the target
+    }
+    return false;
+  }
+  // Hidden from assistive tech while a modal is open = the page behind it (modal libraries mark it so).
+  const behindModal = (el) => !!el.closest("[aria-hidden=true]") && !!document.querySelector("[aria-modal=true],dialog:modal");
+
   // The thing to put the border on: the clickable element around the text (a link/button/tab), if it's not huge.
   function clickable(el) {
     if (el.tagName === "LABEL" && el.control) return el.control;
@@ -60,6 +96,9 @@
   function find(target) {
     const t = compact(target);
     if (!t) return null;
+    const dialogs = openDialogs();
+    const top = dialogs[dialogs.length - 1] || null;
+    const modal = dialogs.some((d) => d.matches("dialog:modal,[aria-modal=true]"));
     const scored = [];
     for (const el of candidates()) {
       if (el.closest("#implementai-pointer-host")) continue;
@@ -74,10 +113,15 @@
       const box = clickable(el);
       if (box.matches(INTERACTIVE)) score += 2;                  // prefer things you can actually click
       if (inView(box)) score += 1;
+      if (top && top.contains(box)) score += 4;                  // the popup that just opened is where they are
+      else if (modal || behindModal(box)) score -= 8;            // behind a modal: can't be clicked
+      const hit = hittable(box);
+      if (hit === true) score += 2;
+      else if (hit === false) score -= 6;                        // covered by something else right now
       scored.push({ box, score, area: area(box) });
     }
     scored.sort((a, b) => b.score - a.score || a.area - b.area);
-    return scored.length ? scored[0].box : null;
+    return scored.length && scored[0].score > 0 ? scored[0].box : null;
   }
 
   // target may list alternative labels: "Create project|Create New" (consoles word things differently).
@@ -187,14 +231,23 @@
     return null;
   }
 
+  let covered = false;
   function place() {
-    if (targetEl && !targetEl.isConnected && targetLabel && Date.now() - refind > 300) {
-      refind = Date.now();                      // the app re-rendered it: find it again by its text
-      const hit = findAny(targetLabel);
-      if (hit) targetEl = hit[1];
+    if (targetEl && targetLabel && Date.now() - refind > 300) {
+      refind = Date.now();
+      // Re-rendered (detached) or now behind a popup: find it again (a popup's own button wins); if nothing
+      // clickable has that label, keep the pointer out of sight instead of drawing it on something hidden.
+      const gone = !targetEl.isConnected;
+      const blocked = !gone && hittable(targetEl) === false;
+      if (gone || blocked) {
+        const hit = findAny(targetLabel);
+        if (hit && hit[1] !== targetEl && hittable(hit[1]) !== false) { targetEl = hit[1]; covered = false; }
+        else covered = gone || blocked;
+      } else covered = false;
+      for (const el of [ring, arrow, bubble, dim]) el.style.visibility = covered ? "hidden" : "";
     }
     const r = rectOf();
-    if (!r) return;
+    if (!r || covered) return;
     const pad = 6, W = innerWidth, H = innerHeight;
     const x = r.left - pad, y = r.top - pad, w = r.width + pad * 2, h = r.height + pad * 2;
     Object.assign(ring.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
@@ -239,21 +292,49 @@
       const hit2 = findAny(pending.target);
       if (hit2) { const p = pending; clearInterval(p.timer); pending = null; return draw(hit2[0], hit2[1], null, p.opts); }
       if (Date.now() > pending.until) {
+        // (No guessing from the shared screen's coordinates: with a whole-window share they don't match the page,
+        // so a circle there lands on the wrong pixels. Better no pointer than a wrong one.)
         const p = pending; clearInterval(p.timer); pending = null;
-        const first = String(p.target).split("|")[0].trim();
-        if (IS_TOP && p.box) return draw(first, null, p.box, p.opts);   // last resort: where OCR saw it on the screen
         console.info("[ImplementAI] gave up on", JSON.stringify(p.target));
       }
     }, 500);
   }
 
+  // Playwright's "stable" check: the target's box is the same over two animation frames (a popup sliding in, a smooth
+  // scroll, a re-layout), at most 600 ms. Drawing before that puts the circle on the wrong pixels.
+  let drawSeq = 0;
+  function whenStable(el, cb) {
+    const seq = ++drawSeq;
+    let prev = null, same = 0;
+    const t0 = performance.now();
+    const step = () => {
+      if (seq !== drawSeq) return;                  // a newer pointer replaced this one
+      if (!el || !el.isConnected) return cb();
+      const r = el.getBoundingClientRect();
+      const still = prev && Math.abs(r.left - prev.left) < 0.5 && Math.abs(r.top - prev.top) < 0.5 &&
+                    Math.abs(r.width - prev.width) < 0.5 && Math.abs(r.height - prev.height) < 0.5;
+      same = still ? same + 1 : 0;
+      prev = r;
+      if (same >= 2 || performance.now() - t0 > 600) return cb();
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
   function draw(label, el, box, opts = {}) {
     attach();
     toTop();
-    targetEl = el; targetLabel = label; hovered = "";
+    targetEl = el; targetLabel = label; hovered = ""; covered = false;
     fallbackBox = el ? null : box;
     console.info("[ImplementAI] pointer on", JSON.stringify(label), el ? "found" : "using screen position");
     if (targetEl && !inView(targetEl)) targetEl.scrollIntoView({ block: "center", behavior: "smooth", inline: "nearest" });
+    for (const x of [ring, arrow, bubble, dim]) x.style.visibility = "hidden";
+    whenStable(el, () => reveal(opts));
+  }
+
+  function reveal(opts = {}) {
+    if (!targetEl && !fallbackBox) return;
+    for (const x of [ring, arrow, bubble, dim]) x.style.visibility = "";
     ring.classList.add("on");
     arrow.classList.add("on");
     arrow.classList.remove("n1", "n2");
@@ -270,6 +351,7 @@
   }
 
   function hide() {
+    drawSeq++;                                      // a pending reveal must not bring it back
     cancelAnimationFrame(raf);
     ring.classList.remove("on", "big");
     arrow.classList.remove("on", "n1", "n2");
@@ -441,7 +523,7 @@
   }
   function sendSnapshot() {
     snapTimer = null;
-    if (!domOn || !IS_TOP || document.visibilityState !== "visible") return;
+    if (!domOn || !IS_TOP || document.visibilityState !== "visible" || ours()) return;
     const snap = snapshot();
     const key = snap.sy + "|" + snap.items.map((i) => i.t + i.b.join(",") + (i.d || "") + (i.c ?? "")).join("|");
     if (key === lastSnap && Date.now() - lastSent < 5000) return;
@@ -458,7 +540,10 @@
   setInterval(() => scheduleSnap(0), 5000);
 
   // ---- What the customer does, as a person watching would notice it (sent while a meeting is connected) ----
-  function act(a) { chrome.runtime.sendMessage({ type: "act", act: { ...a, url: location.href } }).catch(() => {}); }
+  function act(a) {
+    if (ours()) return;
+    chrome.runtime.sendMessage({ type: "act", act: { ...a, url: location.href } }).catch(() => {});
+  }
   const isField = (el) => el.matches("input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox])" +
                                      ":not([type=radio]):not([type=range]):not([type=color]),textarea,[contenteditable=''],[contenteditable=true]");
 
@@ -514,19 +599,25 @@
 
   // Popups opening and closing.
   let dialogs = 0, dialogTimer = null;
-  const DIALOG = "dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]";
   function checkDialogs() {
     dialogTimer = null;
-    const open = [...document.querySelectorAll(DIALOG)].filter((d) => visible(d));
+    const open = openDialogs();
     if (open.length > dialogs) {
-      const h = open[open.length - 1].querySelector("h1,h2,h3,[role=heading]");
-      act({ kind: "dialog", open: true, title: clean(h ? h.innerText : open[open.length - 1].getAttribute("aria-label")) });
-      if (ring.classList.contains("on")) toTop();           // stay above the popup
+      const d = open[open.length - 1];
+      const h = d.querySelector("h1,h2,h3,h4,[role=heading],.ant-modal-title,.ant-drawer-title");
+      // What's in it (button and link labels): the AI knows at once whether its next step is in this popup.
+      const labels = [...d.querySelectorAll(INTERACTIVE)].filter(visible)
+        .map((el) => clean(el.getAttribute("aria-label") || el.innerText || el.value || el.placeholder || "")).filter(Boolean);
+      act({ kind: "dialog", open: true, title: clean(h ? h.innerText : d.getAttribute("aria-label")),
+            labels: [...new Set(labels)].slice(0, 20) });
     } else if (open.length < dialogs) act({ kind: "dialog", open: false });
     dialogs = open.length;
+    if (ring.classList.contains("on")) { toTop(); refind = 0; }   // stay above the popup, and re-check the target
   }
+  // (Popups appear by being added to the page, or by a class / style change on one that's already there.)
   new MutationObserver(() => { if (domOn && IS_TOP && !dialogTimer) dialogTimer = setTimeout(checkDialogs, 250); })
-    .observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "aria-modal", "role"] });
+    .observe(document.documentElement, { subtree: true, childList: true, attributes: true,
+                                         attributeFilter: ["open", "aria-modal", "role", "class", "style", "hidden"] });
 
   // The mouse rests on the button we pointed at, but no click: "Yes, that one. Click it." (once per target).
   // A resting mouse sends no more events, so a timer decides; moving away or clicking cancels it.
@@ -551,6 +642,50 @@
     }, 900);
   }, { capture: true, passive: true });
   document.addEventListener("pointerdown", stopHover, true);
+
+  // ---- Is their hand on the mouse or keyboard? Busy -> the AI watches quietly; 1 s without any input after being
+  // busy -> "idle": the AI checks whether what it asked is done and says what's next (the customer never has to say
+  // "done"). Like a voice turn ending, but for what they do.
+  // Not a pause while a mouse button is held, while typing is mid-word (2 s after a key, like Whatfix's typing rule),
+  // or while the page is still changing (300 ms after the last change), so the check sees the finished result.
+  const IDLE_MS = 1000, TYPING_IDLE_MS = 2000, DOM_QUIET_MS = 300;
+  let busySince = 0, lastInput = 0, idleTimer = null, busySent = 0, moveSeen = 0, buttonDown = false, lastKey = 0;
+  let lastMutation = 0;
+  new MutationObserver(() => { lastMutation = Date.now(); })
+    .observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+  function armIdle(ms) {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      const now = Date.now();
+      if (buttonDown) return armIdle(IDLE_MS);                       // dragging / holding: still busy
+      const quietFor = now - lastMutation;
+      if (quietFor < DOM_QUIET_MS) return armIdle(DOM_QUIET_MS - quietFor + 20);
+      const ms = lastInput - busySince;
+      busySince = 0;
+      act({ kind: "idle", busy_ms: ms });
+    }, ms);
+  }
+  function onInput(kind, e) {
+    if (!domOn || recording || ours() || document.visibilityState !== "visible") return;
+    const now = Date.now();
+    if (kind === "move") { if (now - moveSeen < 100) return; moveSeen = now; }
+    if (kind === "key") lastKey = now;
+    if (!busySince) {
+      busySince = now;
+      if (now - busySent > 1500) { busySent = now; act({ kind: "busy" }); }
+    }
+    lastInput = now;
+    armIdle(now - lastKey < TYPING_IDLE_MS || (e && e.isComposing) ? TYPING_IDLE_MS : IDLE_MS);
+  }
+  addEventListener("pointermove", () => onInput("move"), { capture: true, passive: true });
+  addEventListener("pointerdown", () => { buttonDown = true; onInput("down"); }, { capture: true, passive: true });
+  addEventListener("pointerup", () => { buttonDown = false; onInput("up"); }, { capture: true, passive: true });
+  addEventListener("pointercancel", () => { buttonDown = false; }, { capture: true, passive: true });
+  addEventListener("wheel", () => onInput("wheel"), { capture: true, passive: true });
+  addEventListener("keydown", (e) => onInput("key", e), { capture: true, passive: true });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") { clearTimeout(idleTimer); busySince = 0; }   // they went to another tab
+  });
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg.type === "point") show(msg.target, msg.box, { label: msg.label, step: msg.step, action: msg.action });

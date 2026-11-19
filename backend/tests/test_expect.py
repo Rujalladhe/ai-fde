@@ -52,6 +52,10 @@ def _tabs(sid):
     ])
 
 
+async def _no_wait(sid, max_s=1.2):
+    return None
+
+
 def pub(log, name):
     """The data of every published event called `name`, in order."""
     return [x[1] for x in log if len(x) == 2 and x[0] == name]
@@ -64,7 +68,8 @@ async def _settle():
 
 # ---------------- the bug Rujal hit: "close the tab", closed, and the AI stayed silent ----------------
 
-async def test_closing_the_tab_the_ai_asked_for_gets_an_instant_reaction(log):
+async def test_closing_the_tab_the_ai_asked_for_gets_an_instant_reaction(log, monkeypatch):
+    monkeypatch.setattr(get_settings(), "pointer_always", True)        # (drawn: to check the red tab too)
     sid = await _call()
     _tabs(sid)
     await expect.from_ai(sid, "tab_closed", "Agent Analytics", say="Close the Agent Analytics tab.",
@@ -104,6 +109,7 @@ async def test_without_a_prepared_line_the_ai_is_asked_what_next(log, monkeypatc
         yield "Now click Models at the top."
     monkeypatch.setattr(brain, "respond", respond)
     await expect.from_ai(sid, "tab_open", "Murf")
+    monkeypatch.setattr(expect, "_settled", _no_wait)
     ev = await actions.on_tab(sid, {"kind": "activated", "tabId": 3, "windowId": 1, "title": "Murf API Dashboard",
                                     "url": "https://murf.ai/api/dashboard"})
     assert await expect.on_event(sid, ev) is True
@@ -140,16 +146,20 @@ async def test_wrong_navigation_click_says_so_and_points_again(log):
     assert pub(log, "point")[-1]["target"] == "Voice Library"
 
 
-async def test_instruct_tool_sets_the_watch_and_draws_it(log):
+async def test_instruct_tool_sets_the_watch_conversationally(log):
     sid = await _call()
     res = await tools.run_tool(sid, "instruct", {"expect": "click", "value": "Voice Library", "_said": "Open Voice Library."})
     assert res["ok"] and "Voice Library" in res["watching_for"]
+    assert not pub(log, "point") and pub(log, "unpoint")               # normal flow: nothing drawn, old pointer gone
+    assert await expect.show_now(sid)                                   # they need to see it -> drawn
     point = pub(log, "point")[-1]
     assert point["target"] == "Voice Library" and point["label"] == "Click here"
     assert (await tools.run_tool(sid, "instruct", {"expect": "dance", "value": "x"})).get("error")
+    assert "noticed by itself" in (await tools.run_tool(sid, "instruct", {"expect": "click", "value": "Present now"}))["error"]
 
 
-async def test_guide_steps_are_drawn_with_a_step_counter(log):
+async def test_guide_steps_are_drawn_with_a_step_counter(log, monkeypatch):
+    monkeypatch.setattr(get_settings(), "pointer_always", True)
     sid = await _call()
     await tools.run_tool(sid, "select_guide", {"guide_id": "agora-murf-hindi-fix"})
     e = expect.current(sid)
@@ -158,8 +168,7 @@ async def test_guide_steps_are_drawn_with_a_step_counter(log):
     assert point["target"].startswith("Models") and point["step"].startswith("Step 1 of")
 
 
-async def test_old_rule_border_only_when_asked(log, monkeypatch):
-    monkeypatch.setattr(get_settings(), "pointer_always", False)
+async def test_conversational_by_default_guide_steps_not_drawn(log):
     sid = await _call()
     await tools.run_tool(sid, "select_guide", {"guide_id": "agora-murf-hindi-fix"})
     assert not pub(log, "point")
@@ -176,11 +185,13 @@ async def test_help_ladder(log, monkeypatch):
     t = talk.get(sid)
     e.set_at = t.ai_end = time.time() - 5                               # the AI stopped talking 5 s ago
     await expect.tick(sid)
-    assert [d["level"] for d in pub(log, "nudge")] == [1]           # silent: bigger arrow
+    assert not pub(log, "nudge") and not pub(log, "point")             # conversational: nothing drawn yet
     await state.update(sid, {"transcript": []})
     e.set_at = t.ai_end = time.time() - 11
-    await expect.tick(sid)
-    assert any(x[0] == "speak" and "red circle" in x[1] for x in log)
+    await expect.tick(sid)                                              # stuck: now it's shown, and said
+    assert any(x[0] == "speak" and x[1].startswith("Let me show you on your screen: the red circle. Click Voice")
+               for x in log)
+    assert pub(log, "point")[-1]["target"] == "Voice Library"
     e.set_at = t.ai_end = time.time() - 21
     from app.session import observer
     observer.mem(sid).last_remark = 0
@@ -431,3 +442,203 @@ async def test_instant_filler_before_claude(monkeypatch):
     chunks = [c async for c in brain.respond(sid, [{"role": "user", "content": "can you explain the models tab please"}])]
     assert chunks[0].strip() in ("Okay.", "Sure.", "Right.") and chunks[1] == "The Models tab is at the top."
     assert "go straight to the answer" in notes[0]
+
+
+# ---------------- one voice at a time ----------------
+
+def test_one_voice_per_moment():
+    from app.session import voice as v
+    sid = "claims-test"
+    v._claims.pop(sid, None)
+    assert v.claim(sid, v.P_REACT, "done")
+    assert v.claim(sid, v.P_REACT, "done")                     # its own follow-up: same moment
+    assert not v.claim(sid, v.P_REACT, "tab")                  # another reaction to the same moment
+    assert not v.claim(sid, v.P_FOLLOW, "ladder")              # a lower priority waits
+    assert v.claim(sid, v.P_STEP, "step")                      # the guide moving on always speaks
+    assert not v.claim(sid, v.P_REACT, "click")
+    t0 = time.time() - 10
+    assert v.spoken_since(sid, t0, "pause-check") and not v.spoken_since(sid, time.time(), "x")
+
+
+async def test_a_slow_follow_up_is_dropped_if_something_else_spoke(log):
+    from app.session import voice as v
+    sid = await _call()
+    started = time.time()
+
+    async def slow():
+        v.claim(sid, v.P_STEP, "step")                         # the guide moved on while Claude was writing
+        yield "Now click Models. "
+    said = await v.say_stream(sid, slow(), who="click", priority=v.P_REACT, started=started)
+    assert said == "" and not [x for x in log if x[0] == "speak"]
+
+
+# ---------------- their hand left the mouse: check ----------------
+
+async def test_pause_after_doing_something_checks_and_guides(log, monkeypatch):
+    sid = await _call()
+    _tabs(sid)
+    await expect.from_ai(sid, "click", "Voice Library", say="Click Voice Library on the left.")
+    notes = []
+
+    async def respond(sid_, messages, event=False):
+        notes.append(messages[-1]["content"])
+        yield "Not yet: the Voice Library button is in the left menu. "
+    monkeypatch.setattr(brain, "respond", respond)
+    await actions.on_act(sid, {"kind": "click", "label": "Pricing", "nav": False})
+    await expect.on_pause(sid, 2400)
+    await _settle()
+    checks = [n for n in notes if "just stopped" in n]          # (other tests' background reactions may land here)
+    assert len(checks) == 1 and "clicked 'Pricing'" in checks[0] and "Click Voice Library" in checks[0]
+    assert [x for x in log if x[0] == "speak"][-1][1].startswith("Not yet")
+    await expect.on_pause(sid, 2400)                            # not again right away
+    assert len([n for n in notes if "just stopped" in n]) == 1
+
+
+async def test_pause_with_only_mouse_movement_means_they_are_looking_for_it(log):
+    sid = await _call()
+    await expect.from_ai(sid, "click", "Voice Library", say="Click Voice Library on the left.")
+    await expect.on_pause(sid, 800)                             # a short move: nothing
+    assert not pub(log, "point")
+    await expect.on_pause(sid, 3200)                            # moving around for 3 s, nothing clicked
+    assert pub(log, "point")[-1]["target"] == "Voice Library"
+    assert [x for x in log if x[0] == "speak"][-1][1] == "Looking for it? Click Voice Library on the left."
+
+
+async def test_pause_when_it_is_visibly_done_completes_it(log):
+    sid = await _call()
+    _tabs(sid)
+    await expect.from_ai(sid, "tab_closed", "Agent Analytics", then_say="Now open the Agents tab.")
+    await actions.on_act(sid, {"kind": "click", "label": "x", "nav": False})
+    actions.mem(sid).tabs.pop(2)                                # closed, but the close event never came
+    await expect.on_pause(sid, 1500)
+    await _settle()
+    assert [x for x in log if x[0] == "speak"][-1][1] == "Yes, that's it! Now open the Agents tab."
+
+
+async def test_hand_on_the_mouse_keeps_the_ai_quiet(log):
+    sid = await _call()
+    await expect.from_ai(sid, "click", "Voice Library", say="Click Voice Library on the left.")
+    e = expect.current(sid)
+    await actions.on_act(sid, {"kind": "busy"})
+    assert actions.busy(sid)
+    e.set_at = talk.get(sid).ai_end = time.time() - 30
+    e.level = 1
+    await expect.tick(sid)
+    assert not [x for x in log if x[0] == "speak"]
+    await actions.on_act(sid, {"kind": "idle", "busy_ms": 500})
+    assert not actions.busy(sid)
+
+
+# ---------------- popups ----------------
+
+async def test_popup_with_the_awaited_button_says_click_it_there(log):
+    sid = await _call("agora-murf-hindi-fix")
+    await expect.set_expect(sid, "click", "Re-Publish Agent", target="Re-Publish Agent", say="Click Re-Publish Agent.",
+                            source="step", step_index=0)
+    assert await expect.on_event(sid, {"type": "click", "label": "Re-Publish Agent"}) is False
+    assert expect.current(sid) is not None                     # a guide step's click keeps waiting for the step
+    await expect.on_dialog(sid, "Re-Publish Agent?", ["Cancel", "Re-Publish Agent"])
+    assert [x for x in log if x[0] == "speak"][-1][1] == 'In the box that opened, click "Re-Publish Agent".'
+
+
+async def test_popup_without_it_says_nothing(log):
+    sid = await _call()
+    await expect.from_ai(sid, "click", "Voice Library")
+    await expect.on_dialog(sid, "Cookies", ["Accept all", "Reject"])
+    assert not [x for x in log if x[0] == "speak"]
+
+
+# ---------------- smaller fixes seen in the live call ----------------
+
+async def test_text_already_on_screen_proves_nothing(log):
+    sid = await _call()
+    from app.vision import ocr
+    ocr.put_latest(sid, {"ts": time.time(), "text": "Hindi", "items": [{"text": "Hindi", "box": [0, 0, 10, 10],
+                                                                       "score": 1}], "jpeg": b"", "w": 100, "h": 100})
+    await expect.from_ai(sid, "text", "Hindi")
+    e = expect.current(sid)
+    assert e.present_at_set and not expect.matches(e, {"type": "screen", "items": [{"text": "Hindi", "box": [0, 0, 1, 1]}]})
+
+
+async def test_a_click_on_the_guides_way_is_not_wrong(log):
+    sid = await _call("agora-murf-hindi-fix", step_index=2)    # step 3: Murf voice library (ok: Streaming Voices)
+    await expect.from_ai(sid, "click", "FALCON 2", say="Pick the FALCON tab.")
+    assert await expect.on_wrong_click(sid, {"type": "click", "label": "Streaming Voices", "nav": True}) is False
+
+
+def test_keyframe_diff():
+    from app.session import keyframes
+    d = keyframes.diff("Models\nLanguage: English (US)\nSave", "Models\nLanguage: Hindi (India)\nSave")
+    assert d == {"added": ["Language: Hindi (India)"], "removed": ["Language: English (US)"]}
+    assert "now shows" in keyframes.describe_change({"text": "Agents\nModels"}, "Agents\nVoice Library")
+
+
+async def test_screen_memory_keeps_moments(log):
+    sid = await _call()
+    from app.session import keyframes
+    from app.vision import ocr
+    ocr.put_latest(sid, {"ts": time.time(), "text": "Agents\nPizzaCo Hindi Bot", "items": [], "jpeg": b"x", "w": 1, "h": 1})
+    a = await keyframes.capture(sid, "instruction")
+    assert await keyframes.capture(sid, "instruction") is a     # same screen, same reason: kept once
+    ocr.put_latest(sid, {"ts": time.time(), "text": "Models\nASR", "items": [], "jpeg": b"y", "w": 1, "h": 1})
+    b = await keyframes.capture(sid, "pause")
+    assert b is not a and [k["why"] for k in keyframes.listing(sid)][-2:] == ["instruction", "pause"]
+
+
+async def test_filler_then_no_second_yes():
+    s = brain._Sentences(drop_ack=True)
+    assert [x.strip() for x in s.feed("Yes. Click the sliders icon. ")] == ["Click the sliders icon."]
+
+
+async def test_show_me_phrases_count_as_confused():
+    for t in ("dikha ke kar", "show me", "mujhe properly samjha", "guide kar na", "दिखाओ"):
+        assert intents.classify(t) == "confused", t
+
+
+# ---------------- think first: a plan when there's no guide ----------------
+
+async def test_no_guide_the_ai_plans_the_fix_and_follows_it(monkeypatch):
+    sid = await _call(None, pack="invoiceflow", account="acme")
+    from app.agents import plan as planner
+    from app.agents import llm as agents_llm
+
+    async def fake_ask(model_cls, system, content, **kw):
+        assert "WHAT THE CUSTOMER SAID" in content
+        return planner.Plan(title="Turn on automatic reminders", cause="Reminders are off in Settings.", steps=[
+            planner.PlanStep(title="Open Settings", instruction="Click Settings in the left menu.", target_text="Settings"),
+            planner.PlanStep(title="Turn on reminders", instruction="Switch on Automatic reminders.",
+                             target_text="Automatic reminders", success_text="Reminders on")])
+    monkeypatch.setattr(agents_llm, "ask", fake_ask)
+    monkeypatch.setattr(agents_llm, "enabled", lambda: True)
+    gid = await planner.make_plan(sid, "my customers never get payment reminders, how do I send them")
+    sess = await state.get_session(sid)
+    assert gid == f"plan-{sid}" and sess["guide_id"] == gid
+    e = expect.current(sid)
+    assert e and e.source == "step" and e.value == "Settings"
+    res = await routes_mod.session_guide(sid)
+    assert res["generated"] and len(res["steps"]) == 2
+    from app.packs import routes as pack_routes
+    listed = await pack_routes.get_pack("invoiceflow")
+    assert gid not in [g["_id"] for g in listed["guides"]]      # a per-call plan isn't offered to others
+
+
+async def test_rag_finds_clear_matches_only():
+    from app.packs import docs
+    hits = await docs.relevant("invoiceflow", "invoices are not being delivered to customers email sender domain")
+    assert hits and all("score" in h for h in hits)
+    assert await docs.relevant("invoiceflow", "what is the weather like on mars today") == []
+
+
+async def test_looking_back_finds_the_earlier_screen(log):
+    sid = await _call()
+    from app.session import keyframes
+    from app.vision import ocr
+    ocr.put_latest(sid, {"ts": time.time(), "text": "Models\nASR\nLanguage: English (US)", "items": [], "jpeg": b"x",
+                         "w": 1, "h": 1})
+    await keyframes.capture(sid, "instruction", "click 'Open ASR settings'")
+    ocr.put_latest(sid, {"ts": time.time(), "text": "Voice Library\nFALCON\nHindi", "items": [], "jpeg": b"y", "w": 1, "h": 1})
+    await keyframes.capture(sid, "page")
+    found = await keyframes.search(sid, "what language was it set to before")
+    assert found and any("Language: English (US)" in x for x in found[0]["lines"])
+    res = await tools.run_tool(sid, "recall_screen", {"query": "FALCON"})
+    assert res["moments"][0]["why"] == "page"

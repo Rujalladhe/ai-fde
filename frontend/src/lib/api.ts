@@ -76,6 +76,8 @@ export type Session = {
 };
 /** Something the customer did (tab, click, typing...): the AI's short-term memory. */
 export type Action = { ts: number; kind: string; text: string; data?: any };
+/** A moment the AI kept from the customer's screen (an instruction, a popup, a pause, a step done...). */
+export type Keyframe = { id: string; ts: number; why: string; note: string };
 /** What the AI is waiting for the customer to do right now. */
 export type Expectation = { kind: string; value: string; text: string; source: "ai" | "step"; ts: number };
 export type PlayAudio = { url: string; seconds: number; label: string; ts: number };

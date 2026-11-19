@@ -1,18 +1,21 @@
-"""Say it, show it, watch for it: what the AI is waiting for the customer to do, and reacting the moment they do.
+"""Watch, check, guide: what the AI is waiting for the customer to do, and reacting the way a person would.
 
 Every instruction comes with an expectation: what will happen once it's done ("the tab 'Agent Analytics' closes",
 "they click 'Models'", "the address has /models", "'Saved' appears", "they type in 'Email'"). Each action the
-extension reports (session/actions.py) is checked against it here, with no model on the way. When it matches:
-  - the page shows a green tick and a Murf clip says "Yes, that's it!" (session/clips.py, ~0.1 s), and
-  - the next instruction follows at once: the one the AI prepared (then_say), the guide's next step, or Claude's.
-The customer never has to say "done".
+extension reports (session/actions.py) is checked against it here, with no model on the way. When it matches, the AI
+says "Yes, that's it!" (an instant Murf clip) and what's next. The customer never has to say "done".
 
-While waiting, the instruction is drawn on the real page (arrow, red circle, dimmed surroundings, a label), the tab to
-go to (or close) is marked red in the tab strip, and a customer who seems lost gets more help, step by step: a bigger
-arrow (8 s), "see the red circle?" (16 s), simpler words (28 s), a close look at what's blocking them (45 s).
+When their hand leaves the mouse and keyboard (1 s without any input after being busy), the AI checks, like a person
+watching over their shoulder: it compares the screen now with the screen when it gave the instruction (keyframes),
+and says what's next, or exactly what's still missing (on_pause). While their hand is on the mouse it watches quietly.
 
-Guide steps (from the admin form) set their expectation automatically; for anything else Claude asks ("close that
-tab"), it calls the `instruct` tool. One expectation at a time: the latest instruction.
+Conversational by default (Rujal, 2026-11-20): no arrows or circles in the normal flow. The pointer (arrow, red circle,
+label; a red tab in the tab strip) appears when it helps: they say they don't understand or ask where, they click the
+wrong thing, they look around for a while, or they're stuck (help ladder). POINTER_ALWAYS=true draws every instruction.
+A popup that opens with the awaited button in it gets "In the box that opened, click ..." and the pointer moves there.
+
+Guide steps set their expectation automatically; for anything else Claude asks ("close that tab") it calls `instruct`.
+One expectation at a time: the latest instruction. Only one part of the AI speaks per moment (voice.claim).
 """
 import asyncio
 import logging
@@ -22,7 +25,7 @@ from dataclasses import dataclass, field
 
 from ..config import get_settings
 from ..ws import fire, hub
-from . import actions, clips, state
+from . import actions, clips, keyframes, state
 
 log = logging.getLogger("expect")
 
@@ -37,6 +40,10 @@ _ALIASES = {"close_tab": "tab_closed", "tab_close": "tab_closed", "closed_tab": 
 LADDER_S = (4, 10, 20, 35)
 DRIVE_S = 5.0                       # quiet this long after the AI's last line (and no expectation): it takes the lead
 WRONG_GAP_S = 4
+PAUSE_GAP_S = 5.0                   # at most one pause check this often, and MAX_PAUSE_CHECKS per instruction
+MAX_PAUSE_CHECKS = 3
+SEARCHING_MS = 2500                 # mouse moving this long without doing anything: they're looking for it
+_SHARE = re.compile(r"\b(share|present)\b|screen ?shar|स्क्रीन|शेयर", re.I)
 
 
 @dataclass
@@ -53,10 +60,17 @@ class Expect:
     level: int = 0                # how far up the help ladder we are
     paused_until: float = 0.0     # "wait a minute" from the customer
     done: bool = False
+    shown: bool = False           # drawn on their screen (pointer / red tab)
+    present_at_set: bool = False  # a "text" expectation whose words were already on screen: can't prove anything
+    clicked_at: float = 0.0       # a guide step's button was clicked (the step itself finishes on its own check)
+    checked_at: float = 0.0       # last pause check
+    checks: int = 0
+    before: dict | None = None    # keyframe: the screen when the instruction was given
 
 
 _cur: dict[str, Expect] = {}
 _wrong_at: dict[str, float] = {}
+_visual_left: dict[str, int] = {}   # instructions still to draw because the customer needed it (confused / stuck)
 
 
 def current(sid: str) -> Expect | None:
@@ -67,6 +81,13 @@ def current(sid: str) -> Expect | None:
 def forget(sid: str) -> None:
     _cur.pop(sid, None)
     _wrong_at.pop(sid, None)
+    _visual_left.pop(sid, None)
+
+
+def visual(sid: str) -> bool:
+    """Draw instructions on their screen right now? (always, or because they needed it a moment ago)"""
+    e = current(sid)
+    return get_settings().pointer_always or _visual_left.get(sid, 0) > 0 or bool(e and e.shown)
 
 
 def normalize(kind: str) -> str:
@@ -133,6 +154,9 @@ _LINES: dict[str, dict[str, str]] = {
                         "hi": "ऊपर इस टैब पर छोटे क्रॉस पर क्लिक कीजिए, टैब बंद हो जाएगा।"},
     "again": {"en": "Let me say it again: ", "hi": "एक बार फिर से: "},
     "wrong": {"en": "Oops, not that one. ", "hi": "अरे, वो वाला नहीं। "},
+    "show_you": {"en": "Let me show you on your screen: the red circle. ", "hi": "देखिए, स्क्रीन पर लाल गोला दिखा दिया है। "},
+    "in_popup": {"en": "In the box that opened, click \"{label}\".", "hi": "जो बॉक्स खुला है, उसमें \"{label}\" पर क्लिक कीजिए।"},
+    "here_it_is": {"en": "Looking for it? ", "hi": "ढूँढ रहे हैं? "},
 }
 
 
@@ -165,14 +189,26 @@ async def set_expect(sid: str, kind: str, value: str, *, target: str = "", say: 
     old = current(sid)
     e = Expect(kind=kind, value=value, target=(target or "").strip()[:200], say=(say or "").strip()[:400],
                then_say=(then_say or "").strip()[:400], source=source, step_index=step_index, step_no=step_no)
+    if kind == "text":
+        from ..vision import ocr
+        frame = await ocr.latest_frame(sid)
+        # Already on screen: its appearing can't prove the instruction was done (seen live: "Hindi" was already
+        # there, so "Yes, that's it!" came before they had done anything). A pause check decides instead.
+        e.present_at_set = bool(frame and ocr.find_any(frame["items"], value, strict=True))
     _cur[sid] = e
+    e.before = await keyframes.capture(sid, "instruction", describe(e))   # the screen as it was when asked
     fire(warm_next(sid, e))                         # what will be said next, made ready while they work on it
     await state.add_event(sid, "expect", f"👀 Waiting for the customer to {describe(e)}",
                           {"kind": kind, "value": value, "source": source})
     await hub.publish(sid, "expect", {"kind": kind, "value": value, "text": describe(e), "source": source,
                                       "ts": e.set_at})
-    if show:
+    left = _visual_left.get(sid, 0)
+    if show and (get_settings().pointer_always or left > 0):
+        if left > 0:
+            _visual_left[sid] = left - 1
         await _show(sid, e, old)
+    else:
+        await _hide(sid)                            # conversational: nothing drawn, and no old pointer left behind
     return e
 
 
@@ -197,15 +233,17 @@ async def for_step(sid: str) -> Expect | None:
         return None
     idx = sess.get("step_index", 0)
     e = await set_expect(sid, kind, value, target=target, say=spoken(step), source="step", step_index=idx,
-                         step_no=(idx + 1, len(guide.get("steps") or [])),
-                         show=get_settings().pointer_always)
-    if step.get("app"):
+                         step_no=(idx + 1, len(guide.get("steps") or [])))
+    if step.get("app") and e.shown:
         await mark_app_tab(sid, sess, step["app"])
     return e
 
 
 async def from_ai(sid: str, kind: str, value: str, target: str = "", say: str = "", then_say: str = "") -> Expect:
     """Claude's `instruct`. If it's the current guide step's own action, the guide's checks finish it (source=step)."""
+    if _SHARE.search(f"{value} {target}"):
+        raise ValueError("Screen sharing is noticed by itself (the meeting page shows them the Present button): "
+                         "don't call instruct for it.")
     sess = await state.get_session(sid)
     guide = await state.get_guide(sess) if sess else None
     step = state.current_step(sess, guide) if sess else None
@@ -229,11 +267,38 @@ def pause(sid: str, seconds: float = 40) -> None:
 
 async def clear(sid: str) -> None:
     e = _cur.pop(sid, None)
-    if e and not e.done and e.kind in TAB_KINDS:
-        await hub.publish(sid, "clear_tab", {"ts": time.time()})
+    if e and e.shown:
+        await _hide(sid)
+
+
+async def _hide(sid: str) -> None:
+    """Take any pointer and red tab off their screen (a new instruction that isn't drawn mustn't leave the last one's
+    pointer behind: seen live, an old arrow stayed on a button behind a popup)."""
+    await hub.publish(sid, "unpoint", {"ts": time.time()})
+    await hub.publish(sid, "clear_tab", {"ts": time.time()})
+
+
+async def show_now(sid: str, more: int = 1) -> bool:
+    """They need to see it (don't understand, asked where, looked around, clicked wrong): draw the current instruction
+    now, and the next `more` instructions too. Returns True if something was drawn."""
+    _visual_left[sid] = max(_visual_left.get(sid, 0), more)
+    e = current(sid)
+    if not e:
+        return False
+    if e.shown:
+        await nudge(sid, 2)
+        return True
+    await _show(sid, e, None)
+    sess = await state.get_session(sid)
+    guide = await state.get_guide(sess) if sess else None
+    step = state.current_step(sess, guide) if sess else None
+    if e.source == "step" and step and step.get("app"):
+        await mark_app_tab(sid, sess, step["app"])
+    return True
 
 
 async def _show(sid: str, e: Expect, old: Expect | None) -> None:
+    e.shown = True
     lang = await _lang(sid)
     if old and old.kind in TAB_KINDS:
         await hub.publish(sid, "clear_tab", {"ts": time.time()})
@@ -260,10 +325,11 @@ async def _show(sid: str, e: Expect, old: Expect | None) -> None:
 
 
 async def mark_app_tab(sid: str, sess: dict | None, app_id: str) -> None:
-    """The step happens in another app's tab than the one in front: mark that tab red in the tab strip."""
+    """The step happens in another app's tab than the one in front: mark that tab red in the tab strip (only when
+    instructions are being drawn: conversational calls just say it)."""
     from . import apps  # local import: avoid cycle
     here = apps.current(sid)
-    if not here or here == app_id or not sess:
+    if not here or here == app_id or not sess or not visual(sid):
         return
     pack = await apps._pack(sess["pack_id"])
     app = next((a for a in pack.get("apps") or [] if a["id"] == app_id), None)
@@ -297,7 +363,7 @@ def matches(e: Expect, ev: dict) -> bool:
         return t in ("tab_active", "url") and ev.get("active", True) and \
             any(_norm(a) and _norm(a) in _norm(url) for a in _alts(e.value))
     if e.kind == "text":
-        if t != "screen":
+        if t != "screen" or e.present_at_set:
             return False
         from ..vision import ocr
         return ocr.find_any(ev.get("items") or [], e.value, strict=True) is not None
@@ -314,6 +380,12 @@ async def on_event(sid: str, ev: dict) -> bool:
     e = current(sid)
     if not e or not matches(e, ev):
         return False
+    if e.source == "step" and e.kind == "click":
+        # The guide step's button was clicked; the step finishes on its own check (watcher / pinpoint say it). Keep
+        # waiting for it, so a popup that opens next ("Re-Publish Agent" again) or a pause is still handled.
+        e.clicked_at = time.time()
+        await hub.publish(sid, "feedback", {"ok": True, "ts": time.time()})
+        return False
     e.done = True
     if _cur.get(sid) is e:
         _cur.pop(sid, None)
@@ -326,10 +398,9 @@ async def _on_done(sid: str, e: Expect, ev: dict) -> None:
         took = time.time() - e.set_at
         await state.add_event(sid, "done", f"✓ The customer did it: {describe(e)} ({took:.1f} s after asking)")
         await hub.publish(sid, "feedback", {"ok": True, "ts": time.time()})
-        if e.kind in TAB_KINDS:
-            await hub.publish(sid, "clear_tab", {"ts": time.time()})
-        elif e.kind != "click":
-            await hub.publish(sid, "unpoint", {"ts": time.time()})     # (a clicked target hides by itself)
+        if e.shown:
+            await _hide(sid)
+        fire(keyframes.capture(sid, "done", describe(e)))
         sess = await state.get_session(sid)
         if not sess or sess.get("mode") != "guiding" or state.listening(sess) or not sess.get("agent_id"):
             return
@@ -347,7 +418,7 @@ async def _on_done(sid: str, e: Expect, ev: dict) -> None:
 async def react_done(sid: str, e: Expect) -> None:
     """Like a person watching: "Yes, that's it!" at once, then what's next."""
     from . import pinpoint, voice, watcher  # local import: avoid cycle
-    if sid in watcher._busy:
+    if sid in watcher._busy or not voice.claim(sid, voice.P_REACT, "done"):
         return
     pinpoint.last_ack_at[sid] = time.time()
     await voice.cut_in(sid)
@@ -373,11 +444,28 @@ async def react_done(sid: str, e: Expect) -> None:
     if ack:
         await state.add_transcript(sid, "ai", ack)
         await voice.say_only(sid, ack, interrupt=True)
+    started = time.time()
+    await _settled(sid)                             # look at the page after it has changed, not the old one
     from ..llm import brain  # local import: avoid cycle
     note = (f"[Event] The customer just did what you asked: {describe(e)}. They already heard \"Yes, that's it!\": "
             "don't thank them again. Look at the screen and give the next single instruction (and call instruct "
             "for it). If everything is done, say so.")
-    await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True))
+    await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
+                           who="done", priority=voice.P_REACT, started=started)   # same moment as "Yes, that's it!"
+
+
+async def _settled(sid: str, max_s: float = 1.2) -> None:
+    """Wait until the screen has updated after an action (a new page snapshot or frame), at most max_s. Seen live:
+    Claude looked right after a click, saw the old screen, and said "the Models tab hasn't opened yet"."""
+    from ..vision import ocr
+    before = (await ocr.latest_frame(sid) or {}).get("ts", 0)
+    t0 = time.time()
+    while time.time() - t0 < max_s:
+        await asyncio.sleep(0.1)
+        f = await ocr.latest_frame(sid)
+        if f and f.get("ts", 0) > before:
+            await asyncio.sleep(0.15)           # let it finish drawing
+            return
 
 
 async def plan_next(sid: str, said: str) -> None:
@@ -403,15 +491,21 @@ async def on_wrong_click(sid: str, ev: dict) -> bool:
     sess = await state.get_session(sid)
     if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):
         return False
-    _wrong_at[sid] = now
+    step = state.current_step(sess, await state.get_guide(sess))
+    if step and (label_match(ev.get("label", ""), step.get("target_text", "")) or
+                 label_match(ev.get("label", ""), step.get("ok_clicks", ""))):
+        return False                                # on the guide's own way there (seen live: "Streaming Voices")
     from . import voice  # local import: avoid cycle
+    if not voice.claim(sid, voice.P_REACT, "wrong"):
+        return False
+    _wrong_at[sid] = now
     await hub.publish(sid, "feedback", {"ok": False, "ts": now})
     await state.add_event(sid, "click", f"Wrong click: '{ev.get('label', '')}' (asked: {describe(e)})")
     await voice.cut_in(sid)
     secs = await clips.play(sid, "wrong")
     lang = (sess.get("language") or "en")
     line = (("" if secs else await _text(_LINES, "wrong", lang)) + (e.say or describe(e))).strip()
-    await _show(sid, e, None)
+    await show_now(sid)                              # unsure where it is: now it's drawn
     await voice.say_fast(sid, line, interrupt=True, translate=False)   # right after the clip (prepared: instant)
     return True
 
@@ -465,21 +559,28 @@ async def tick(sid: str) -> None:
         if e.source == "step" and sess.get("step_index") != e.step_index:
             _cur.pop(sid, None)                     # the guide moved on another way
             return
+        if actions.busy(sid):
+            return                                  # their hand is on the mouse / keyboard: watch quietly
         tr = sess.get("transcript") or []
         last_customer = next((l["ts"] for l in reversed(tr) if l["role"] == "customer"), 0.0)
-        t0 = max(e.set_at, _ai_done_at(sid, tr), actions.last_action_at(sid), last_customer, e.paused_until)
+        t0 = max(e.set_at, _ai_done_at(sid, tr), actions.last_action_at(sid), last_customer, e.paused_until,
+                 e.checked_at)
         idle = time.time() - t0
         if e.level >= len(LADDER_S) or idle < LADDER_S[e.level]:
             return
         lang = sess.get("language") or "en"
         if e.level == 0:
-            await nudge(sid, 1)                     # silent: the arrow grows and bounces harder
+            if e.shown:
+                await nudge(sid, 1)                 # silent: the arrow grows and bounces harder
             e.level = 1
             return
         if e.level == 1:
+            # Stuck: now it's shown on their screen (conversational calls draw nothing until here).
             kind = e.kind if e.kind in ("typed", "tab_open", "tab_closed") else "click"
-            if await _say_if_quiet(sid, sess, await _text(_LINES, f"look_{kind}", lang)):
-                await nudge(sid, 2)
+            line = await _text(_LINES, f"look_{kind}", lang) if e.shown else \
+                (await _text(_LINES, "show_you", lang) + (e.say or "")).strip()
+            if await _say_if_quiet(sid, sess, line):
+                await show_now(sid)
                 e.level = 2
             return
         if e.level == 2:
@@ -493,6 +594,7 @@ async def tick(sid: str) -> None:
                 simpler = await i18n.translate(simpler, lang)
             if await _say_if_quiet(sid, sess, await _text(_LINES, "again", lang) + simpler):
                 await _show(sid, e, None)           # point again (it may have scrolled away)
+                await nudge(sid, 2)
                 e.level = 3
             return
         if e.level == 3:
@@ -514,7 +616,9 @@ async def tick(sid: str) -> None:
 async def _say_if_quiet(sid: str, sess: dict, text: str) -> bool:
     """A nudge, only when nobody is talking (the observer's etiquette). The text is already in their language."""
     from . import observer, voice  # local import: avoid cycle
-    if not text or not observer._quiet_enough(sid, sess):
+    if not text or not observer._quiet_enough(sid, sess) or actions.busy(sid):
+        return False
+    if not voice.claim(sid, voice.P_FOLLOW, "ladder"):
         return False
     observer.mem(sid).last_remark = time.time()
     await state.add_event(sid, "remark", f"AI helps a stuck customer: {text}")
@@ -531,8 +635,10 @@ def prompt_line(sid: str) -> str:
         return ""
     ago = int(time.time() - e.set_at)
     said = f" (you said: \"{e.say[:160]}\")" if e.say else ""
-    return (f"WAITING FOR: them to {describe(e)}, asked {ago} s ago{said}. It's drawn on their screen. The moment "
-            "they do it you get an [Event]; they never have to tell you. Don't ask whether they've done it.")
+    drawn = ("It's drawn on their screen (arrow + red circle)." if e.shown else
+             "Nothing is drawn on their screen (conversational); it gets drawn if they're confused or stuck.")
+    return (f"WAITING FOR: them to {describe(e)}, asked {ago} s ago{said}. {drawn} The moment they do it you get an "
+            "[Event]; when they pause you get a check. They never have to tell you. Don't ask whether they've done it.")
 
 
 async def after_share(sid: str) -> None:
@@ -554,7 +660,7 @@ async def after_share(sid: str) -> None:
         if tr and tr[-1]["role"] == "ai" and time.time() - tr[-1]["ts"] < 3:
             return                                   # something was just said about the screen already
         from . import apps, voice, watcher  # local import: avoid cycle
-        if sid in watcher._busy:
+        if sid in watcher._busy or not voice.claim(sid, voice.P_REACT, "share"):
             return
         here = apps.current(sid)
         if step.get("app") and here and here != step["app"]:
@@ -650,7 +756,7 @@ async def drive(sid: str) -> None:
         last_customer = next((l["ts"] for l in reversed(tr) if l["role"] == "customer"), 0.0)
         if not last_ai or last_customer > last_ai["ts"]:
             return                                  # they spoke last: that's being answered
-        if not talk.quiet(sid, tr, gap=0.5):
+        if not talk.quiet(sid, tr, gap=0.5) or actions.busy(sid):
             return
         acted = actions.last_action_at(sid)
         if time.time() - max(_ai_done_at(sid, tr), acted, last_customer) < DRIVE_S:
@@ -661,6 +767,8 @@ async def drive(sid: str) -> None:
         if max(last_customer, acted) > st["seen"]:
             st["n"] = 0                             # they responded since the last time
         if st["n"] >= 2:
+            return
+        if not voice.claim(sid, voice.P_FOLLOW, "drive"):
             return
         st.update(after=last_ai["ts"], n=st["n"] + 1, seen=max(last_customer, acted))
         lang = sess.get("language") or "en"
@@ -681,7 +789,8 @@ async def drive(sid: str) -> None:
         from ..llm import brain  # local import: avoid cycle
         note = ("[Event] The customer has been quiet for a few seconds after your last line. Take the lead: give the "
                 "next single instruction and call instruct, or ask ONE short yes/no question if you need their answer.")
-        await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True))
+        await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
+                               who="drive")
     except Exception:
         log.exception("taking the lead failed")
 
@@ -694,3 +803,94 @@ async def _text_line(key: str, lang: str) -> str:
 async def i18n_translate(text: str, lang: str) -> str:
     from .. import i18n
     return text if i18n.is_english(lang) else await i18n.translate(text, lang)
+
+
+# ---------------- their hand left the mouse: check, like a person watching ----------------
+
+async def on_pause(sid: str, busy_ms: int) -> None:
+    """1 s without any input after being busy. If they did something since the instruction, check whether it's done:
+    the deterministic checks first (tabs, address, words on screen), then Claude looks at the screen with what changed
+    since the instruction (keyframes), and says what's next or exactly what's missing. If they only moved the mouse
+    around for a while, they're looking for it: show it."""
+    e = current(sid)
+    if not e:
+        return
+    try:
+        sess = await state.get_session(sid)
+        if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess) \
+                or not sess.get("screen_shared") or sess.get("phase") == "confirm":
+            return
+        from . import talk, voice, watcher  # local import: avoid cycle
+        if sid in watcher._busy or talk.get(sid).customer or talk.ai_busy(sid, sess.get("transcript")):
+            return
+        tr = sess.get("transcript") or []
+        if any(l["role"] == "customer" and time.time() - l["ts"] < 3 for l in tr[-3:]):
+            return                                  # they just said something: that's being answered
+        now = time.time()
+        if now - e.checked_at < PAUSE_GAP_S or e.checks >= MAX_PAUSE_CHECKS:
+            return
+        did = actions.since(sid, max(e.set_at, e.checked_at))
+        lang = sess.get("language") or "en"
+        if not did:
+            if busy_ms >= SEARCHING_MS and not e.shown and e.level < 2:
+                # Mouse moving around for a while, nothing clicked: they're looking for it. Show it.
+                if voice.claim(sid, voice.P_FOLLOW, "searching"):
+                    e.checked_at = now
+                    e.level = max(e.level, 2)
+                    await show_now(sid)
+                    line = (await _text(_LINES, "here_it_is", lang) + (e.say or "")).strip()
+                    await state.add_transcript(sid, "ai", line)
+                    await voice.say_only(sid, line)
+            return
+        e.checked_at, e.checks = now, e.checks + 1
+        if await verify_now(sid) is True:
+            await complete(sid, "seen when they paused")
+            return
+        await asyncio.sleep(0.4)                    # the guide's own checks may still be finishing this step
+        if current(sid) is not e or sid in watcher._busy:
+            return
+        kf = await keyframes.capture(sid, "pause", describe(e))
+        change = keyframes.describe_change(e.before, kf["text"]) if kf else ""
+        note = (f"[Event] The customer was busy for {busy_ms / 1000:.1f} s and just stopped (hand off the mouse and "
+                f"keyboard). You had asked them to {describe(e)}" + (f" (\"{e.say[:160]}\")" if e.say else "") +
+                f". Since then they: {'; '.join(did[-6:])}." + (f" Compared with then, the screen {change}." if change
+                                                                 else "") +
+                " Look at the screen now. If what you asked is done: say so in 2-3 words and give the next single "
+                "instruction (call mark_step_done first if a guide step is done, and call instruct). If it isn't "
+                "done: say exactly what's still missing in one short sentence (quote the button or field). Don't ask "
+                "whether they did it.")
+        from ..llm import brain  # local import: avoid cycle
+        await state.add_event(sid, "pause", f"⏸ The customer paused after: {'; '.join(did[-3:])}. Checking.")
+        await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
+                               who="pause-check")
+    except Exception:
+        log.exception("pause check failed")
+
+
+async def on_dialog(sid: str, title: str, labels: list[str]) -> None:
+    """A popup opened. If the button being waited for is in it (seen live: "Re-Publish Agent", then "Re-Publish Agent"
+    again in the box that opens), say so at once and point there; the pointer never stays behind the popup."""
+    fire(keyframes.capture(sid, "popup", title or "popup opened"))
+    e = current(sid)
+    if not e or not labels:
+        return
+    target = e.target or (e.value if e.kind in ("click", "typed") else "")
+    hit = next((lab for lab in labels if target and label_match(lab, target)), None)
+    if not hit:
+        return                                      # what to do in it: the follow-up or the pause check says
+    try:
+        sess = await state.get_session(sid)
+        if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):
+            return
+        from . import voice  # local import: avoid cycle
+        if not voice.claim(sid, voice.P_REACT, "popup"):
+            return
+        e.set_at, e.level, e.clicked_at = time.time(), 0, 0.0      # a fresh wait, for the popup's button
+        if e.shown:
+            await _show(sid, e, None)               # the extension prefers the popup's own button
+        line = await _text(_LINES, "in_popup", sess.get("language") or "en", label=hit)
+        await state.add_event(sid, "popup", f"Popup '{title}' has '{hit}': told them to click it there")
+        await voice.cut_in(sid)
+        await voice.say_fast(sid, line, interrupt=True, translate=False)
+    except Exception:
+        log.exception("popup handling failed")

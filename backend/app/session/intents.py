@@ -21,7 +21,10 @@ _CONFUSED = re.compile(
     r"\b(samajh|samjh|samjha|samjhi|samaj)\s*(nahi|nahin|na)\b|\b(nahi|nahin)\s*(samajh|samjh|samjha|samjhi)|"
     r"\bkuch\s*samajh|didn'?t\s*(get|understand|catch)|don'?t\s*(get|understand)|not\s*clear|confus|"
     r"\bkya\s*matlab|\bmatlab\s*kya|what\s*do\s*you\s*mean|"
-    r"समझ\s*नहीं|समझा\s*नहीं|समझी\s*नहीं|क्या\s*मतलब", re.I)
+    # "show me / guide me properly / do it by showing": they want to SEE it (the pointer is drawn)
+    r"\bdikha(o|iye|ke|kar|na|\s*do)?\b|\bshow\s*me\b|\bguide\s*(me|kar)\b|\b(properly|achhe\s*se)\s*(samjha|bata|guide)|"
+    r"\bsamjha(o|iye|\s*do|\s*ke)\b|"
+    r"समझ\s*नहीं|समझा\s*नहीं|समझी\s*नहीं|क्या\s*मतलब|दिखा(ओ|इए|\s*के|\s*दो)?|समझाओ|समझाइए", re.I)
 _DONE = re.compile(
     r"\b(ho\s*gaya|ho\s*gya|hogaya|kar\s*diya|kar\s*liya|kardiya|done|did\s*it|finished|i\s*clicked|closed\s*it|"
     r"band\s*kar\s*diya|band\s*ho\s*gaya)\b|हो\s*गया|कर\s*दिया|कर\s*लिया|बंद\s*कर\s*दिया", re.I)

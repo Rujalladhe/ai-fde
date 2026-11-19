@@ -49,6 +49,39 @@ async def say_only(sid: str, text: str, interrupt: bool = False, sess: dict | No
 _cutting: dict[str, float] = {}
 
 
+# ---------------- one voice at a time ----------------
+# Several parts of the AI react to the same moment: the guide moving on, the tab checker, the "done" matcher, Claude's
+# follow-up after a click, the help ladder. Seen live (2026-11-19, session 2608b83d): "Now in Murf: Open Voice Library"
+# and, 4 s later, Claude's "Close that panel..."; "Yes, that's it!" x2 + "didn't open yet" + "Good. Now pick FALCON" in
+# 3 s. Like a person, the AI says ONE thing per moment, the most important one (LiveKit Agents does the same with
+# speech priorities). A reaction claims the moment; within CLAIM_S a lower priority is dropped, and the same priority
+# from a different source within SAME_S too. A Claude follow-up that took a while is dropped if something else has
+# spoken since it started.
+P_STEP, P_REACT, P_FOLLOW = 3, 2, 1      # the guide moved on / a reaction to what they just did / an extra remark
+CLAIM_S = 3.0
+SAME_S = 1.5
+_claims: dict[str, list[tuple[float, int, str]]] = {}
+
+
+def claim(sid: str, priority: int, who: str) -> bool:
+    """May `who` speak now? Records the claim if so. A reaction's own follow-up uses the same `who` (it's the same
+    moment: "Yes, that's it!" then the next instruction), so it's never blocked by its own claim."""
+    now = time.time()
+    recent = [c for c in _claims.get(sid, []) if now - c[0] < CLAIM_S]
+    for ts, pr, w in recent:
+        if pr > priority or (pr == priority and w != who and now - ts < SAME_S):
+            log.info("%s stays quiet: %s spoke %.1f s ago (priority %d vs %d)", who, w, now - ts, pr, priority)
+            return False
+    recent.append((now, priority, who))
+    _claims[sid] = recent[-8:]
+    return True
+
+
+def spoken_since(sid: str, t0: float, who: str = "") -> bool:
+    """Has anyone else claimed a moment since t0? (Then a slow follow-up is out of date.)"""
+    return any(ts > t0 and w != who for ts, _, w in _claims.get(sid, []))
+
+
 async def cut_in(sid: str) -> bool:
     """The customer just did what the AI is talking about. If the AI is mid-line, it stops at once, like a person who
     sees it happen: the meeting page mutes its voice right away (Agora's own stop takes longer), and Agora stops the
@@ -102,23 +135,40 @@ async def say_fast(sid: str, text: str, interrupt: bool = False, translate: bool
     fire(clips.warm(sid, text))
 
 
-async def say_stream(sid: str, chunks, interrupt: bool = False) -> str:
+async def say_stream(sid: str, chunks, interrupt: bool = False, who: str = "follow-up",
+                     priority: int = P_FOLLOW, started: float | None = None, still=None) -> str:
     """Speak a reply while it's being written: each sentence goes to Agora the moment it's complete, so the first one
-    is heard ~0.5 s sooner than waiting for the whole reply. The brain records the transcript itself. Returns the text."""
+    is heard ~0.5 s sooner than waiting for the whole reply. The brain records the transcript itself. Returns the text.
+    It claims the moment before its first sentence, and stops if someone else spoke since `started` or still() is False
+    (the guide moved on while Claude was writing)."""
     import re
-    buf, said, first = "", [], True
+    started = started or time.time()
+    buf, said, first, dropped = "", [], True, False
+
+    async def ok() -> bool:
+        if spoken_since(sid, started, who) or (still and not await still()):
+            return False
+        return not first or claim(sid, priority, who)
+
     async for c in chunks:
+        if dropped:
+            continue                      # let the generator finish (it records the transcript), say nothing more
         buf += c
         while True:
             m = re.search(r"[.!?।](?=\s)", buf)
             if not m:
                 break
             sentence, buf = buf[:m.end()].strip(), buf[m.end():]
-            if sentence:
-                await say_only(sid, sentence, interrupt=interrupt and first)
-                said.append(sentence)
-                first = False
-    if buf.strip():
+            if not sentence:
+                continue
+            if not await ok():
+                dropped = True
+                log.info("%s dropped (out of date): %s", who, sentence[:80])
+                break
+            await say_only(sid, sentence, interrupt=interrupt and first)
+            said.append(sentence)
+            first = False
+    if buf.strip() and not dropped and await ok():
         await say_only(sid, buf.strip(), interrupt=interrupt and first)
         said.append(buf.strip())
     return " ".join(said)

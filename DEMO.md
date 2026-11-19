@@ -15,8 +15,8 @@ live, and the problems are real ones their support teams see (checked on the liv
    "Unpublished changes". If not, do the reset below.
 3. One Chrome window with three tabs, all logged in:
    (1) the meeting, (2) Agora Console on the **Agents** list, (3) murf.ai/api/dashboard.
-4. The ImplementAI Pointer extension is **0.8.0** (chrome://extensions, reload it, allow "tab groups"): it reports
-   every tab and click to the AI and draws the arrow, red circle and red tab. Older versions can't.
+4. The ImplementAI Pointer extension is **0.9.0** (chrome://extensions, reload it, allow "tab groups"): it reports
+   every tab, click and pause to the AI and draws the pointer when it's needed. Older versions can't.
 5. Home page: **Reset demo**. Product **Agora Console**, **Use a sample ticket** (PizzaCo's email; the topic is then
    picked from it), a customer name that hasn't been used before. Creating the link takes ~4 s (it reads the ticket).
 6. Have the backup screen recording ready.
@@ -28,11 +28,11 @@ live, and the problems are real ones their support teams see (checked on the liv
 | 0:00 | Join the call. | *"Hi Priya! I'm the Agora Console AI support engineer... We got your ticket: your Hindi pizza-ordering bot has an American accent... Is that the problem?"* | |
 | 0:08 | *"Haan."* | *"Great, let's fix it together. First, please share your screen: click Present now, at the bottom."* A red arrow points at Present. | |
 | 0:12 | **Present now: the whole Chrome window** (the picker opens on Window), on the **Murf** tab on purpose. | *"Thanks, I can see your screen. That's Murf. Go to the Agora Console tab."* The Agora tab turns red and blinks in the tab strip. | |
-| 0:15 | Switch to Agora. | *"Good. Open PizzaCo Hindi Bot, then the Models tab."* Arrow + red circle + "Step 1 of 6" on the page. | Agora |
+| 0:15 | Switch to Agora. | *"Good. Open PizzaCo Hindi Bot, then the Models tab."* (conversation only: nothing drawn) | Agora |
 | 0:18 | (Optional) close an extra tab when the AI asks. Say nothing. | *"Yes, that's it!"* and the next instruction, the moment the tab closes. | |
 | 0:20 | Click **Agent Analytics** on purpose. | *"Not that one. Open PizzaCo Hindi Bot, then the Models tab."* | Agora |
 | 0:25 | Open PizzaCo Hindi Bot, **Models**. | *"Correct! Click the sliders on the ASR row, set Language to Hindi."* | Agora |
-| 0:35 | Ask *"Kahan hai?"* (or rest the mouse on it) | *"Okay, pointing at it now."* (or *"Yes, that one. Click it."*) | Agora |
+| 0:35 | Ask *"Kahan hai? Dikha ke batao."* | *"Okay, pointing at it now."* Arrow + red circle on the sliders icon (and on the next step too). | Agora |
 | 0:40 | Language: **Hindi (India)**. | *"Correct! Now in Murf: Open Voice Library, FALCON tab, filter Hindi."* | Agora |
 | 0:50 | Murf: **click the Gen2 tab on purpose.** | *"Careful, that's the Studio-quality Gen2 tab... your bot would go silent."* | Murf |
 | 1:00 | FALCON tab, language filter **Hindi**. | *"Correct! Now in Agora Console: On the Murf row, set Voice en-IN-samar and Locale hi-IN."* | Murf |

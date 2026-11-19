@@ -98,12 +98,18 @@ def focus_from_reply(reply: str, frame_items: list[dict], step_target: str = "")
 
 
 async def show(sid: str, target: str, why: str) -> None:
-    """Draw the border on the customer's screen and remember it as the current focus."""
+    """Draw the pointer on the customer's screen and remember it as the current focus. They asked or got stuck: the
+    next instruction is drawn too (expect._visual_left)."""
     if not target:
         return
     from ..llm.tools import point_at_core  # local import: avoid cycle
+    from . import expect  # local import: avoid cycle
     await state.update(sid, {"focus_target": target}, publish=False)
     await point_at_core(sid, target, why=why, live=True)
+    expect._visual_left[sid] = max(expect._visual_left.get(sid, 0), 1)
+    e = expect.current(sid)
+    if e and expect.label_match(target, e.target or e.value):
+        e.shown = True                              # cleared when it's done
 
 
 async def show_after_speaking(sid: str, target: str, why: str = "asked") -> None:
@@ -148,20 +154,23 @@ async def on_click(sid: str, target: str) -> None:
     from ..ws import hub
     from . import clips  # local import: avoid cycle
     await hub.publish(sid, "feedback", {"ok": True, "ts": now})
-    await voice.cut_in(sid)          # mid-sentence? stop at once (the page mutes it right away), then thank them
-    if not await clips.play(sid, "ok"):
-        await voice.say(sid, random.choice(ACKS), interrupt=True)
+    if voice.claim(sid, voice.P_REACT, "click"):
+        await voice.cut_in(sid)      # mid-sentence? stop at once (the page mutes it right away), then thank them
+        if not await clips.play(sid, "ok"):
+            await voice.say(sid, random.choice(ACKS), interrupt=True)
 
     guide = await state.get_guide(sess)
     step = state.current_step(sess, guide)
-    if step and _matches(target, step.get("target_text", "")) and (step.get("success_text") or step.get("test_id")):
-        return  # the screen check (watcher) confirms this step and says what's next
+    if step and _matches(target, step.get("target_text", "")) and \
+            (step.get("success_text") or step.get("test_id") or step.get("check") or step.get("url_done")):
+        return  # the step's own check (watcher / tab address) confirms it and says what's next: one voice
     fire(_continue_after_click(sid, target))
 
 
 async def _continue_after_click(sid: str, target: str) -> None:
     """Once the page has changed after the click (not a fixed wait), say what changed and the next single instruction,
-    sentence by sentence as Claude writes it."""
+    sentence by sentence as Claude writes it. Dropped if anything else spoke meanwhile (a popup line, the guide)."""
+    started = time.time()
     before = (await ocr.latest_frame(sid) or {}).get("text")
     t0 = time.time()
     while time.time() - t0 < 1.2:                     # the page snapshot / shared screen shows the change (~0.2-0.4 s)
@@ -173,7 +182,8 @@ async def _continue_after_click(sid: str, target: str) -> None:
     note = (f"[Event] The customer just clicked '{target}', which you highlighted. They were already thanked. "
             "Look at the screen now: in one short sentence give the next single instruction, and call instruct for it. "
             "If this finished the current step, call mark_step_done first.")
-    await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True))
+    await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
+                           who="click", priority=voice.P_REACT, started=started)   # the same moment as the thanks
 
 
 # ---------- 4. Any click: say at once whether it was the right one ----------
@@ -202,6 +212,8 @@ async def on_customer_click(sid: str, label: str, nav: bool) -> None:
         from ..ws import hub
         from . import clips  # local import: avoid cycle
         await hub.publish(sid, "feedback", {"ok": True, "ts": now})
+        if not voice.claim(sid, voice.P_REACT, "click"):
+            return
         await voice.cut_in(sid)
         if not await clips.play(sid, "ok"):
             await voice.say(sid, random.choice(ACKS), interrupt=True)
@@ -214,21 +226,21 @@ async def on_customer_click(sid: str, label: str, nav: bool) -> None:
     prev = _fb_said.get(sid)
     if prev and prev[0] == _compact(label) and now - prev[1] < 8:
         return
-    _fb_said[sid] = (_compact(label), now)
-    _fb_at[sid] = now
     from .watcher import spoken  # local import: avoid cycle
     from ..ws import hub
     from . import clips, expect  # local import: avoid cycle
+    if not voice.claim(sid, voice.P_REACT, "wrong"):
+        return
+    _fb_said[sid] = (_compact(label), now)
+    _fb_at[sid] = now
     await hub.publish(sid, "feedback", {"ok": False, "ts": now})     # a red cross where they clicked
     await state.add_event(sid, "click", f"Wrong click: '{label}'")
     await voice.cut_in(sid)
+    await expect.show_now(sid)                                       # unsure where it is: now it's drawn
     if await clips.play(sid, "wrong"):
         await voice.say_fast(sid, spoken(step), interrupt=True)      # right after "Oops, not that one." (prepared)
     else:
         await voice.say(sid, f"Not that one. {spoken(step)}", interrupt=True)
-    e = expect.current(sid)
-    if e:
-        await expect._show(sid, e, None)                              # and the pointer jumps back to the right one
 
 
 # ---------- 5. The mouse rests on the button we pointed at, but no click ----------

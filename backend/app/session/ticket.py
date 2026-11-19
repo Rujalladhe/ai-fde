@@ -45,7 +45,7 @@ def _keyword_guide(guides: list[dict], text: str) -> str | None:
 
 async def prepare(pack: dict, text: str, customer_name: str = "") -> dict:
     """{"summary": two short sentences to the customer, "guide_id": the guide that fixes it or None}."""
-    guides = await get_db().guides.find({"pack_id": pack["_id"]}).to_list(80)
+    guides = await get_db().guides.find({"pack_id": pack["_id"], "generated": {"$ne": True}}).to_list(80)
     from ..agents.llm import AgentError, ask, enabled
     if enabled():
         from pydantic import BaseModel

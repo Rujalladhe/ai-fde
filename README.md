@@ -55,57 +55,52 @@ Other stories:
 - **Feature tour:** "New feature tour: Recurring invoices".
 - **Screen-only real products:** the Agora Console and Murf AI packs.
 
-## Guides like a person watching your screen: say it, show it, watch for it
+## Guides like a person watching your screen: watch, check, guide
 
-The customer is treated as a first-time user who has never used a computer: the AI leads, they barely talk.
+The customer is treated as a first-time user: the AI leads, they barely talk, and they never have to say "done".
 
-- **They never have to say "done".** Every instruction comes with what to watch for (`session/expect.py`): a click on a
-  button, a tab closed or switched to, a new page address, words that appear, typing in a field. The extension reports
-  every action (`session/actions.py`); the match is checked locally in under a millisecond, with no model. When it
-  matches, the page shows a green tick, an instant Murf clip says "Yes, that's it!" and the next instruction follows
-  (prepared by the AI, the guide's next step, or Claude). Claude sets this with the `instruct` tool on every instruction;
-  if it forgets, a small structured call works it out from its words. Guide steps set it automatically.
-- **Every instruction is drawn on the real page,** not only on request: the page dims around the target, a red circle
-  pulses on it, a big arrow bounces towards it, and a label says "Click here" / "यहाँ क्लिक कीजिए" with "Step 2 of 6".
-  A tab to go to (or close) turns into a **red, blinking tab group** in Chrome's tab strip ("👉 CLICK THIS TAB" /
-  "✕ CLOSE THIS TAB"), its title flashes, and an arrow at the top of the page points up at it.
-- **Wrong click:** a red cross where they clicked, "Oops, not that one", and the pointer jumps back to the right one.
-  **Mouse resting on the right button:** "Yes, that one. Click it."
-- **Stuck:** more help, step by step: a bigger arrow (8 s), "Do you see the red circle? Just click right there." (16 s),
-  simpler words (28 s), then Claude looks at what's blocking them (45 s). "Ruko / wait" pauses it.
-- **Memory:** what the customer did (tabs, clicks, typing with secrets masked, dropdowns, popups) is a short timeline in
-  every prompt, with the open tabs (like Claude in Chrome's tab context): "12 s ago: closed the tab 'Agent Analytics'".
-  Kept for a day in MongoDB (`actions`), shown in the specialist view ("🧠 What the AI knows the customer did").
-- **Ticket first:** paste the customer's ticket or email when making the meeting. It's read before the call (summary +
-  the guide that fixes it, ~3.5 s), and the AI opens with: "Hi Priya! I'm the Agora Console AI support engineer, here to
-  fix this with you. We got your ticket: your Hindi pizza-ordering bot has an American accent... Is that the problem?"
-  "Haan" starts the fix at once (no model); anything else, Claude works out the real problem.
-- **The short things new users say,** understood instantly without the model (English, Hinglish, Hindi script):
-  "ruko / ek minute" → "Sure, take your time.", "samajh nahi aaya" → simpler words + bigger pointer, "kahan hai /
-  dikh nahi raha" → points at it, "ho gaya" → checked against the tabs/screen ("Not quite yet..." if it isn't).
-- **Under a second** (measured 2026-11-19):
-  - **Action → next line: ~0.05 s to the meeting page** (was ~1.0-1.3 s through Agora). While the customer works on a
-    step, the lines the AI will most likely say next ("Correct! <next step>", "Oops, not that one. <step>", "That's
-    Murf. Go to the Agora Console tab.", the AI's own prepared `then_say`) are translated and made with Murf in its voice
-    (`expect.warm_next`, `clips.warm`: ready in ~6 s English / ~9 s Hindi, one Murf request at a time). When the moment
-    comes, the meeting page plays them itself; anything not prepared goes through Agora as before. The customer
-    talking over one stops it at once (the page keeps listening on a copy of the mic while a clip plays).
-  - **Customer speaks → first words: ~0.003 s after their turn reaches us** ("Okay." / "जी।", spoken by Agora at once),
-    the answer at **~1.1 s** (was ~2.1 s+): Claude answers without thinking first (first words 0.66 s vs 2.1 s, 5
-    questions each), every sentence is checked before it's spoken so no plan talk ("Current step 1: ...") is ever heard,
-    Hindi stays in Devanagari, and an instruction plus `instruct` ends the turn (no second model round).
-  - Fixed lines ("kahan hai" → "ठीक है, ये देखिए, लाल गोले में।") come from a table, never a translation call.
-  - Agora still needs its own time to hear the end of a sentence (500 ms of silence in Hindi, Agora's semantic
-    end-of-speech in English) and to recognise it; that part isn't ours to cut.
-- **The AI leads:** quiet for 5 s after its last line → it carries on (the step again, or Claude's next move; at most
-  twice without a response). Waiting for an instruction: bigger arrow at 4 s, "see the red circle?" at 10 s, simpler
-  words at 20 s, a close look at 35 s (counted from when it stopped talking). No answer to "Is that the problem?" →
-  "Just say yes or no." Re-opening an old meeting link restarts a finished call (it used to stay silent).
-- Hindi end-of-turn silence 700 → 500 ms; Murf a little slower (`MURF_RATE=-5`) for first-time users. The share
-  picker opens on "Window" (all tabs stay visible). `CLAUDE_THINKING=true` / `INSTANT_FILLER=false` undo those two.
+- **It notices what they do.** The extension (0.9.0) reports every tab opened, closed or switched to, every click,
+  typing (once they pause; secrets never sent), choices, popups, and whether their hand is on the mouse or keyboard
+  (`session/actions.py`). Every instruction has something to watch for (`session/expect.py`: a click, a tab, an
+  address, words on screen, typing); a match is checked locally in under a millisecond and answered at once ("Yes,
+  that's it!" from an instant Murf clip, then the next step).
+- **It checks when they pause.** Hand off the mouse and keyboard for 1 s (2 s after typing; never while a button is
+  held or the page is still changing) after doing something: the AI compares the screen now with the screen when it
+  gave the instruction (screen memory, below) and says what's next or exactly what's missing: "Hindi is set. Close
+  that panel." (live, real Claude, ~3 s). Mouse moving around for 2.5 s without clicking: "Looking for it?" + shown.
+  While their hand is busy it watches quietly (no nudges).
+- **Conversation first, pictures when needed.** In the normal flow nothing is drawn. The pointer (arrow, red circle,
+  label; a red tab in the tab strip) appears when they say they don't understand or "dikha ke batao / show me",
+  ask where, click the wrong thing, look around, or get stuck (help ladder: 10 s "Let me show you", 20 s simpler
+  words, 35 s a close look). `POINTER_ALWAYS=true` draws every instruction.
+- **Popups.** A popup that opens with the awaited button in it: "In the box that opened, click 'Re-Publish Agent'.",
+  and the pointer moves into the popup. The pointer never stays on something a popup covers: it uses Playwright's
+  hit test (the element under the point must be the target or inside it), prefers the open dialog, waits until the
+  target stops moving (two equal animation frames), and finds it again if the page re-renders.
+- **One voice at a time.** Several parts react to the same moment (the guide moving on, the tab checker, the "done"
+  matcher, Claude's follow-up, the help ladder). Seen live: two different next steps 4 s apart, four lines in 3 s.
+  Now each moment is claimed once (`voice.claim`: guide step > reaction > remark, like LiveKit's speech priorities),
+  and a slow Claude follow-up is dropped if anything else spoke meanwhile. Pages on the way to a step no longer get
+  "Not that page" (said only if they stay 4 s and nobody is guiding them there).
+- **Memory and retrieval (RAG).** The last 2 minutes of actions and the open tabs are in every prompt. Screen memory
+  (`session/keyframes.py`) keeps the screen (masked screenshot + exact text) at each moment that matters: an
+  instruction, a page or tab change, a popup, a pause, a step done; deduplicated on text (like screenpipe), kept a day.
+  Looking back ("where was it before?", the `recall_screen` tool) is keyword + meaning search (EmbeddingGemma, ~15 ms)
+  fused by rank and weighted to recent moments, no model call. Every question also gets the help-doc passages that
+  clearly match it (meaning search, ~20 ms), so the answer is grounded without a search round trip. The specialist
+  view shows the screen memory as a filmstrip.
+- **Thinks first.** A problem with no guide: Claude works out the whole fix once in the background (thinking on, with
+  the matching docs; ~8 s, live) and the call follows that plan like a guide (`agents/plan.py`): steps panel, waiting
+  for each step, pause checks, prepared lines.
+- **Ticket first:** paste the customer's ticket or email when making the meeting; the AI opens with it and asks "Is
+  that the problem?" ("haan" starts the fix at once).
+- **Under a second where it's ours:** action -> next line ~0.05 s (prepared lines played by the meeting page);
+  speech -> first words at once ("जी।"), the answer ~1.1 s (Claude without thinking, each sentence checked so no plan
+  talk is spoken). Agora's own listening (~0.8 s) and network (~0.25-0.45 s) come on top; see "Where the time goes" in
+  the specialist view (Agora's per-turn metrics).
 
-Settings: `POINTER_ALWAYS=false` brings back "border only when asked"; `INSTANT_CLIPS=false` speaks every reaction
-through Agora. Extension **0.8.0** is required (reload it in `chrome://extensions`; it asks for the tab-groups permission).
+Settings: `POINTER_ALWAYS` (false), `INSTANT_CLIPS`, `INSTANT_FILLER`, `CLAUDE_THINKING` (false), `AUTO_PLAN` (true),
+`MURF_RATE` (-5), `AGORA_GEOFENCE` (off). Reload the extension (0.9.0) in `chrome://extensions`.
 
 ## Pointing at the screen (no changes to the SaaS product)
 

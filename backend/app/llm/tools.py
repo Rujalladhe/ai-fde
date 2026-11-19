@@ -52,6 +52,10 @@ SCHEMAS = [
          "then_say": {"type": "string", "description": "Optional: the next short instruction to say the moment they've "
                       "done it, if you already know it (in the language you're speaking)."}},
         ["expect", "value"]),
+    _fn("recall_screen", "Look back at what was on the customer's screen earlier in this call (screen memory): when "
+        "and where something was seen, or what the screen showed before they clicked. Returns the best-matching moments.",
+        {"query": {"type": "string", "description": "What to look for, e.g. 'Voice field', 'Language English', 'error'"}},
+        ["query"]),
     _fn("point_at", "Draw a border around a button or field on the customer's real screen (and circle it in the side "
         "panel). ONLY when the customer asks where something is, can't find it, or asks you to show/pinpoint it.",
         {"target_text": {"type": "string", "description": "The visible text of the button or field"}}, ["target_text"]),
@@ -274,6 +278,11 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
             await state.update(sid, {"focus_target": e.target}, publish=False)
         return {"ok": True, "watching_for": expect.describe(e),
                 "note": "It's on their screen. Wait: you'll get an [Event] the moment they do it."}
+
+    if name == "recall_screen":
+        from ..session import keyframes
+        found = await keyframes.search(sid, str(args.get("query", "")))
+        return {"moments": found} if found else {"moments": [], "note": "Not seen on their screen earlier in this call."}
 
     if name == "point_at":
         await state.update(sid, {"focus_target": args.get("target_text", "")}, publish=False)

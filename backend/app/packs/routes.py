@@ -70,7 +70,7 @@ async def list_packs():
     db = get_db()
     packs = await db.packs.find().to_list(100)
     for p in packs:
-        p["guides"] = await db.guides.find({"pack_id": p["_id"]}, {"title": 1, "type": 1}).to_list(100)
+        p["guides"] = await db.guides.find({"pack_id": p["_id"], "generated": {"$ne": True}}, {"title": 1, "type": 1}).to_list(100)
     return packs
 
 
@@ -80,7 +80,7 @@ async def get_pack(pack_id: str):
     p = await db.packs.find_one({"_id": pack_id})
     if not p:
         raise HTTPException(404, "pack not found")
-    p["guides"] = await db.guides.find({"pack_id": pack_id}).to_list(100)
+    p["guides"] = await db.guides.find({"pack_id": pack_id, "generated": {"$ne": True}}).to_list(100)
     return p
 
 

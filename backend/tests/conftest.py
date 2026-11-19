@@ -20,6 +20,7 @@ async def test_db():
         setattr(s, field, "")
     s.ocr_engine = "rapid"          # deterministic OCR in tests (Apple Vision has its own test)
     s.search_embeddings = False     # keyword search, no model download (meaning search has its own tests)
+    s.auto_plan = False             # no background planning (agents/plan.py has its own test)
     client = AsyncIOMotorClient("mongodb://localhost:27017")
     name = f"implementai_test_{os.getpid()}"   # own database per run: parallel runs don't wipe each other's data
     await client.drop_database(name)

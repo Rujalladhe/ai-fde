@@ -7,6 +7,7 @@ A pack can span several apps (the Agora + Murf demo: Agora Console and the Murf 
 Deterministic: the app comes from the tab's URL (the extension's page snapshot, ~0.2 s after the switch) or from
 words only that app shows (the shared screen), never from a guess, so it can't name a tab that isn't there.
 """
+import asyncio
 import logging
 import time
 
@@ -15,6 +16,7 @@ from . import state, voice
 
 log = logging.getLogger("apps")
 STABLE_S = 0.6              # a screen-text detection must hold this long (a tab switch flickers through other pages)
+PAGE_WAIT_S = 4.0           # on a page the step doesn't need for this long (and nobody guiding them there): say so
 
 _last: dict[str, dict] = {}          # sid -> {"app", "ts", "said": {(step, app)}, "pending": (app, since)}
 _packs: dict[str, tuple[float, dict]] = {}
@@ -101,8 +103,8 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
     await state.add_event(sid, "tab", f"On {here} ({source}): {'right' if app_id == step['app'] else 'wrong'} tab "
                                       f"for step {sess.get('step_index', 0) + 1}")
     from . import watcher  # local import: avoid cycle
-    if sid in watcher._busy:
-        return                                     # a step change is being announced: it covers this
+    if sid in watcher._busy or not voice.claim(sid, voice.P_REACT, "tab"):
+        return                                     # a step change (or another reaction) is being said: one voice
     await voice.cut_in(sid)                        # mid-sentence about the old tab? stop, like a person would
     await voice.say_fast(sid, text, interrupt=True)   # prepared in advance (expect.warm_next): heard at once
 
@@ -138,10 +140,21 @@ async def _page(sid: str, app_id: str, url: str) -> None:
         key = (idx, "page", url.split("?")[0], url.split("tab=")[-1][:20] if "tab=" in url else "")
         if key in m["said"] or sid in watcher._busy:
             return
+        # Not at once: pages on the way there (Agents list -> the bot -> Models) aren't wrong. Seen live: "Not that
+        # page" on every page while the AI was walking them there. Only if they stay on it, and nobody is guiding.
+        await asyncio.sleep(PAGE_WAIT_S)
+        from . import actions, expect  # local import: avoid cycle
+        here = actions.active_tab(sid)
+        e = expect.current(sid)
+        sess = await state.get_session(sid)
+        if (here and (here.get("url") or "").split("#")[0] != url.split("#")[0]) or (e and e.source == "ai") \
+                or not sess or sess.get("step_index") != idx or key in m["said"]:
+            return
+        if not voice.claim(sid, voice.P_FOLLOW, "page"):
+            return
         m["said"].add(key)
         await state.add_event(sid, "tab", f"Wrong page for step {idx + 1}: {url[:80]}")
-        await voice.cut_in(sid)
-        await voice.say(sid, f"Not that page. {step.get('url_hint') or watcher.spoken(step)}", interrupt=True)
+        await voice.say(sid, f"Not that page. {step.get('url_hint') or watcher.spoken(step)}")
 
 
 async def on_text(sid: str, pack_id: str, text: str) -> None:

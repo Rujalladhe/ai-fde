@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     # Thinking before a spoken reply. Off: first words in ~0.66 s instead of ~2.1 s (measured 2026-11-19, Haiku 5.5,
     # effort low, our prompt). Replies are filtered sentence by sentence so no plan or step talk is ever spoken.
     claude_thinking: bool = False
+    # No guide fits the customer's problem -> Claude thinks the whole fix through once, in the background, and the call
+    # follows that plan like a guide (agents/plan.py).
+    auto_plan: bool = True
     # Say a one-word acknowledgement ("Okay." / "जी।") the moment the customer's turn reaches us, while Claude writes the
     # answer, so they hear the AI react about a second sooner.
     instant_filler: bool = True
@@ -46,9 +49,9 @@ class Settings(BaseSettings):
     agora_geofence: str = ""
     # Murf speaking speed (-50..50, Agora passes it to Murf). A little slower and clearer for first-time users.
     murf_rate: int = -5
-    # Guide like a person watching the screen (session/expect.py): every instruction is drawn on the real page (arrow,
-    # red circle, spotlight) and the AI reacts the moment it's done. False = the old "border only when asked".
-    pointer_always: bool = True
+    # Draw every instruction on the real page (arrow, red circle, spotlight)? False (Rujal, 2026-11-20): conversational;
+    # the pointer appears when the customer is confused, asks where, clicks wrong, looks around or gets stuck.
+    pointer_always: bool = False
     # Short Murf clips ("Yes, that's it!") played by the meeting page itself, ~0.1 s after a right click, while the
     # next instruction is on its way through Agora (session/clips.py). Needs MURF_API_KEY.
     instant_clips: bool = True

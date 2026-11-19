@@ -66,3 +66,27 @@ async def search(pack_id: str, query: str, k: int = 3) -> list[dict]:
     keep = [i for i in range(len(chunks)) if sims[i] >= DOC_MIN_SIM or kw[i] > 0]
     keep.sort(key=lambda i: -rank[i])
     return [{"title": chunks[i]["title"], "text": chunks[i]["text"]} for i in keep[:k]]
+
+
+REL_MIN_SIM = 0.45          # stricter than search(): these go into every turn's prompt unasked
+
+
+async def relevant(pack_id: str, query: str, k: int = 2) -> list[dict]:
+    """Help-doc chunks that clearly match a customer's words (meaning, or several exact words), best first, with their
+    score. For automatic retrieval into a turn (RAG); empty when nothing clearly matches or the model isn't loaded."""
+    q = Counter(_terms(query))
+    if not q:
+        return []
+    chunks = await get_db().doc_chunks.find({"pack_id": pack_id}, {"title": 1, "text": 1}).to_list(2000)
+    if not chunks:
+        return []
+    kw = [sum(min(Counter(_terms(c["title"] + " " + c["text"]))[t], 3) for t in q) for c in chunks]
+    sims = await vectors.similarities(query, [vectors.doc_text(c["text"], c["title"]) for c in chunks])
+    if sims is None:
+        good = [i for i in range(len(chunks)) if kw[i] >= 4]
+        good.sort(key=lambda i: -kw[i])
+        return [{"title": chunks[i]["title"], "text": chunks[i]["text"], "score": float(kw[i])} for i in good[:k]]
+    rank = vectors.blend(sims, kw)
+    good = [i for i in range(len(chunks)) if sims[i] >= REL_MIN_SIM]
+    good.sort(key=lambda i: -rank[i])
+    return [{"title": chunks[i]["title"], "text": chunks[i]["text"], "score": round(float(sims[i]), 3)} for i in good[:k]]

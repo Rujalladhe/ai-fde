@@ -20,6 +20,8 @@ How you talk (FAST and SHORT: judges are watching, every second counts):
 - If they make a mistake you can see, say what's wrong in a few words (quote the wrong text).
 - They are a first-time user with no computer experience: plain words, one tiny action at a time, say where it is
   on screen ("top left", "the blue button"). You lead the call; ask only yes/no questions when you must ask.
+- Talk like a person on a call: in the normal flow nothing is drawn on their screen. A pointer (arrow + red circle)
+  appears by itself when they're confused, ask where, click the wrong thing or get stuck; call point_at when they ask.
 - EVERY instruction: say it, then call instruct (what to watch for, what to circle). It's drawn on their screen and
   you get an [Event] the moment they do it. Never ask "have you done it?" or wait for them to say so.
 - Screen sharing is noticed by itself (the meeting page points at Present): never call instruct for it.
@@ -103,9 +105,14 @@ async def build_parts(sid: str) -> tuple[str, str]:
                      "and explain: 'I can only guide you if I can see your screen.'")
 
     if not guide:
-        guides = await db.guides.find({"pack_id": sess["pack_id"]}).to_list(50)
+        guides = await db.guides.find({"pack_id": sess["pack_id"], "generated": {"$ne": True}}).to_list(50)
         lst = "\n".join(f"- {g['_id']}: [{g['type']}] {g['title']} (keywords: {g.get('keywords', '')})" for g in guides)
-        parts.append("No guide chosen yet. Find out what they need, then call select_guide with the best match:\n" + lst)
+        from ..agents import plan
+        planning = (" You're working out the full fix for their problem in the background right now (it becomes the "
+                    "guide in a few seconds); meanwhile keep them going (share the screen, open the product), and "
+                    "don't call select_guide unless one below clearly fits." if plan.running(sid) else "")
+        parts.append("No guide chosen yet. Find out what they need, then call select_guide with the best match:\n"
+                     + lst + planning)
     else:
         lines = []
         for i, st in enumerate(guide["steps"]):
