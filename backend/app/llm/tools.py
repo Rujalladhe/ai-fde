@@ -1,6 +1,5 @@
 """Tools the AI can call. These are the real actions. The AI has no tool that changes customer data."""
 import json
-import re
 import time
 
 from bson import Binary
@@ -156,20 +155,6 @@ async def point_at_core(sid: str, target_text: str, why: str = "stuck", live: bo
     return {"found": True, "matched_text": item["text"], "note": "The circled screenshot is now in the customer's side panel."}
 
 
-async def _guide_id(sess: dict, given: str) -> str | None:
-    """A guide id from an id or a title ('Invoices are not being delivered (fix)' as the prompt shows it)."""
-    given = given.strip()
-    if not given:
-        return None
-    if await get_db().guides.find_one({"_id": given}, {"_id": 1}):
-        return given
-    title = re.sub(r"\s*\((fix|setup|tour)\)\s*$", "", given, flags=re.I).strip().lower()
-    async for g in get_db().guides.find({"pack_id": sess.get("pack_id")}, {"_id": 1, "title": 1}):
-        if (g.get("title") or "").strip().lower() == title:
-            return g["_id"]
-    return None
-
-
 async def _success_visible(sess: dict, step: dict, frame: dict | None) -> bool | None:
     """Does the screen show this step worked? None = the guide gives no way to tell (the AI judges)."""
     if step.get("check"):
@@ -196,16 +181,10 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
         return {"screen_text": frame["text"][:3000], "age_seconds": round(time.time() - frame["ts"], 1)}
 
     if name == "select_guide":
-        # Seen live (logs, 2026-11-20): the model passed the guide's title as shown in the prompt ("Invoices are not
-        # being delivered (fix)") for the guide already in use, and got "unknown guide". Accept the id or the title;
-        # the guide already being followed is not restarted.
-        gid = await _guide_id(sess, str(args.get("guide_id") or ""))
-        if gid and gid == sess.get("guide_id"):
-            return {"ok": True, "note": "That's already the guide you're following. Carry on with the CURRENT STEP."}
         try:
-            s2 = await state.select_guide(sid, gid or str(args.get("guide_id") or ""))
+            s2 = await state.select_guide(sid, args["guide_id"])
         except ValueError as e:
-            return {"error": f"{e}. Use a guide id from the list."}
+            return {"error": str(e)}
         g = await state.get_guide(s2)
         if g.get("account_id") and not sess.get("account_id"):
             await state.update(sid, {"account_id": g["account_id"]})

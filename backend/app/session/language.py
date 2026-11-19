@@ -54,29 +54,9 @@ async def greeting(sess: dict) -> str:
     return await i18n.translate(text, sess.get("language"))
 
 
-async def _trace_start(sess: dict) -> None:
-    """The first line of the call's local log (app/trace.py): who, which product and guide, and the guide's steps (the
-    graders judge 'was this step really done' against them)."""
-    from .. import trace
-    guide = await get_db().guides.find_one({"_id": sess["guide_id"]}) if sess.get("guide_id") else None
-    trace.write(sess["_id"], "call_start", pack=sess.get("pack_id"), guide=sess.get("guide_id"),
-                customer=sess.get("customer_name"), language=sess.get("language"), account=sess.get("account_id"),
-                ticket=sess.get("ticket_summary"), noticed=(sess.get("noticed") or {}).get("line"),
-                steps=[{k: s.get(k, "") for k in ("title", "short", "target_text", "check", "app", "success_text")}
-                       for s in (guide or {}).get("steps") or []])
-
-
 async def start(sid: str, text: str | None = None) -> str:
     """Start the AI in the call, in the session's language. Returns the agent id."""
     sess = await state.get_session(sid)
-    if not sess.get("agent_ids"):
-        # The first time the AI joins this call: what earlier calls saw on this account's screen no longer counts
-        # (agora/connector.begin_call). A language switch re-joins with the same memory.
-        from ..llm.tools import CONNECTORS  # local import: avoid cycle
-        conn = CONNECTORS.get(sess.get("pack_id"))
-        if conn and hasattr(conn, "begin_call") and sess.get("account_id"):
-            conn.begin_call(sess["account_id"])
-        await _trace_start(sess)
     text = text or await greeting(sess)
     agent_id = await agora.start_agent(sid, sess["channel"], sess["llm_secret"], text, sess.get("language") or "en")
     await state.update(sid, {"agent_id": agent_id})

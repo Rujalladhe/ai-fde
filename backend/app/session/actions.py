@@ -75,20 +75,6 @@ def _clean(s, n: int = 80) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip()[:n]
 
 
-# The extension flashes a tab's title ("🔴 👉 CLICK THIS TAB") to show which tab to go to. That's our own marker, not
-# the tab's name: seen live, it reached the AI's tab list and it said 'Click the red "CLICK THIS TAB" button'.
-_FLASH = re.compile(r"^\s*(?:🔴|👉|✕|❌)|CLICK THIS TAB|CLOSE THIS TAB", re.I)
-
-
-def _title(m, tid, raw) -> str:
-    """The tab's real title: the flash marker is replaced by the last real title we knew (or '' for 'unknown')."""
-    t = _clean(raw, 120)
-    if not _FLASH.search(t):
-        return t
-    old = ((m.tabs.get(tid) or m.closed.get(tid) or {}) if isinstance(tid, int) else {}).get("title", "")
-    return old if old and not _FLASH.search(old) else ""
-
-
 def short_url(url: str) -> str:
     """'https://console.agora.io/v2/agents/123?tab=models' -> 'console.agora.io/v2/agents/123'."""
     try:
@@ -135,8 +121,6 @@ async def record(sid: str, kind: str, text: str, data: dict | None = None, real:
                 last["data"].get("field") == ev["data"].get("field"):
             m.events.pop()                    # still the same field: keep only what they ended up with
     m.events.append(ev)
-    from .. import trace  # local import: keeps this module light
-    trace.write(sid, "act", act=kind, text=text, data=data or {}, real=real)
     if real:
         m.last_at = now
     fire(_persist(sid, ev))
@@ -165,7 +149,7 @@ def on_tabs(sid: str, tabs: list) -> None:
     for t in tabs[:60]:
         if not isinstance(t, dict) or not isinstance(t.get("id"), int):
             continue
-        fresh[t["id"]] = {"id": t["id"], "title": _title(m, t["id"], t.get("title")), "url": str(t.get("url") or "")[:400],
+        fresh[t["id"]] = {"id": t["id"], "title": _clean(t.get("title"), 120), "url": str(t.get("url") or "")[:400],
                           "active": bool(t.get("active")), "window": t.get("windowId"), "index": t.get("index", 0)}
         if t.get("active") and t.get("focused", True):
             m.active = t["id"]
@@ -180,7 +164,7 @@ async def on_tab(sid: str, msg: dict) -> dict | None:
     m = mem(sid)
     kind = msg.get("kind")
     tid = msg.get("tabId")
-    info = {"id": tid, "title": _title(m, tid, msg.get("title")), "url": str(msg.get("url") or "")[:400]}
+    info = {"id": tid, "title": _clean(msg.get("title"), 120), "url": str(msg.get("url") or "")[:400]}
     known = m.tabs.get(tid) if isinstance(tid, int) else None
     if kind == "removed":
         tab = known or m.closed.get(tid) or info

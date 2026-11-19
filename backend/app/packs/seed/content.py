@@ -292,9 +292,6 @@ HINDI (AND OTHER INDIAN-LANGUAGE) VOICE BOTS: AGENT STUDIO + MURF. Checked on th
     Hindi callers get cut off: Advanced -> Turn Detection on -> Patient.
 - Changes reach callers only after "Re-Publish Agent" (top right) and "Re-Publish Agent" again in the dialog ("Publish
   Agent" the first time); an "Unpublished changes" badge shows until then, and a toast "Agent published successfully!".
-  Re-Publish Agent is greyed out when nothing changed since the last publish: the live bot already has what's on
-  screen, so there's nothing to publish (say so and move on to checking the bot). Greyed out WITH "Unpublished
-  changes": something required is still empty (often the Murf credential).
 - Murf is BYOK in Agent Studio: your own Murf API key, saved as a credential.
 - Tools: check_murf_voice (Murf's real voice catalog); play_voice_sample only when they ask to hear a voice.
 For full details (IP lists, error codes) use search_docs.""",
