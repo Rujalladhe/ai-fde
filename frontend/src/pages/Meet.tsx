@@ -58,6 +58,20 @@ export default function Meet() {
     const ai: Sp = { talking: false, start: 0, lastLoud: 0, loudSince: 0 };
     const me: Sp = { talking: false, start: 0, lastLoud: 0, loudSince: 0 };
     let ducked = 0;     // when the AI was turned down for the customer (0 = normal volume)
+    // Hush: the customer just did what the AI was explaining (the server saw it on screen), so the AI stops mid-sentence
+    // like a person would. Muted here at once; Agora's interrupt stops the line itself a little later. The voice comes
+    // back once the old line has really stopped (no AI sound for 120 ms, measured on its audio in 20 ms slices, after
+    // the server sent the next line), so the next line ("Oh, you're already there…") is heard in full and nothing of
+    // the old one leaks through. Agora's own volume meter lags ~300 ms, too slow for this.
+    let hushed = 0, hushStopped = 0, aiSoundAt = 0;
+    let aiAn: AnalyserNode | null = null, aiTrackId = "";
+    const aiBuf = new Float32Array(1024);
+    const onHush = (e: Event) => {
+      const phase = (e as CustomEvent).detail?.phase;
+      if (phase === "now") { hushed = Date.now(); hushStopped = 0; volume(0); }
+      else if (phase === "stopped" && hushed) hushStopped = Date.now();
+    };
+    window.addEventListener("ai-hush", onHush);
     let voice = 0;      // how loud this customer's own voice is (learned while they talk and the AI is quiet)
     const slices: number[] = [];                     // mic level of the last 1.5 s, in 20 ms slices
     const send = (who: string, talking: boolean, ms = 0, extra: Record<string, unknown> = {}) =>
@@ -99,11 +113,31 @@ export default function Meet() {
       try { aiLevel = agentAudio.current?.getVolumeLevel() ?? 0; } catch {}
       // The AI's voice (Agora measures it before the playback volume, so turning it down doesn't hide it).
       const a = step(ai, aiLevel > 0.03, 150, now);
+      try {                                          // the AI's audio itself, 20 ms slices (for the hush)
+        const tr = agentAudio.current?.getMediaStreamTrack();
+        if (ctx && tr && tr.id !== aiTrackId) {
+          aiTrackId = tr.id;
+          aiAn = ctx.createAnalyser(); aiAn.fftSize = aiBuf.length;
+          ctx.createMediaStreamSource(new MediaStream([tr])).connect(aiAn);
+        }
+        if (aiAn) {
+          aiAn.getFloatTimeDomainData(aiBuf);
+          let sum = 0;
+          for (const v of aiBuf) sum += v * v;
+          if (Math.sqrt(sum / aiBuf.length) > 0.01) aiSoundAt = now;
+        }
+      } catch { aiAn = null; }
+      if (hushed) {
+        const silentFor = now - (aiAn ? aiSoundAt : ai.lastLoud);
+        if ((hushStopped && silentFor > 120) || now - hushed > 2500) {
+          hushed = 0; hushStopped = 0; volume(ducked ? 10 : 100);
+        }
+      }
       if (a === "start") { send("ai", true); setAiSpeaking(true); }
       if (a === "stop") {
         send("ai", false, ai.lastLoud - ai.start, { quiet_ms: now - ai.lastLoud });
         setAiSpeaking(false);
-        if (ducked) { volume(100); ducked = 0; }
+        if (ducked) { if (!hushed) volume(100); ducked = 0; }
       }
       // The customer. Room noise and the AI's echo = the quieter 30% of the last 1.5 s (speech always has gaps between
       // words, so this keeps adapting even while someone talks). Nothing counts in the first 300 ms of an AI line,
@@ -123,7 +157,7 @@ export default function Meet() {
       if (c === "start") {
         const barge = ai.talking;
         send("customer", true, 0, { barge });
-        if (barge && !ducked) { volume(10); ducked = now; }
+        if (barge && !ducked) { if (!hushed) volume(10); ducked = now; }
       }
       if (c === "stop") send("customer", false, me.lastLoud - me.start);
       // Stay turned down while the customer talks (Agora's stop took 0.5-2.6 s with its speaker lock). If they've gone
@@ -131,10 +165,11 @@ export default function Meet() {
       // AI back up. Never longer than 3 s: by then Agora has stopped the AI if it's going to.
       if (ducked && ai.talking && now - ai.lastLoud < 150 &&
           ((!me.talking && now - ducked > 800) || now - ducked > 3000)) {
-        volume(100); ducked = 0;
+        if (!hushed) volume(100);
+        ducked = 0;
       }
     }, 20);
-    return () => { window.clearInterval(id); volume(100); void ctx?.close(); };
+    return () => { window.clearInterval(id); window.removeEventListener("ai-hush", onHush); volume(100); void ctx?.close(); };
   }, [joined, muted, sid]);
 
   const agentAudio = useRef<IAgoraRTCRemoteUser["audioTrack"] | null>(null);

@@ -28,6 +28,7 @@ log = logging.getLogger("observer")
 REMARK_GAP_S = 6
 QUIET_AFTER_SPEECH_S = 3
 LOST_AFTER_S = 20
+SETTLE_S = 1.2            # a typed value is judged only after the screen stopped changing this long (done typing)
 
 # Matched on text with spaces removed: OCR often glues words ("Invoicefailed:Senderdomain...isnotverified").
 _ERROR = re.compile(r"(fail(?:ed|ure)|error|invalid|expired|notverified|denied|declined|unable|couldn'?t|couldnot|"
@@ -96,6 +97,32 @@ async def remark(sid: str, sess: dict, text: str, key: str | None = None, gap: f
     await state.add_event(sid, kind, f"AI noticed: {text}")
     await voice.say(sid, text)
     return True
+
+
+async def react(sid: str, sess: dict, text: str, key: str | None = None, gap: float = 2) -> bool:
+    """The customer just did something that makes what the AI is saying out of date (they skipped ahead, or opened
+    the page a tour step is about). Like a person: stop mid-sentence and react. If the AI isn't talking, it's a
+    normal remark (which still waits for the customer to finish talking)."""
+    m = mem(sid)
+    if key and key in m.said:
+        return False
+    if not await voice.cut_in(sid):
+        return await remark(sid, sess, text, key=key, gap=gap)
+    m.last_remark = time.time()
+    if key:
+        m.said.add(key)
+    await state.add_event(sid, "remark", f"AI noticed: {text}")
+    await voice.say(sid, text, interrupt=True)
+    return True
+
+
+async def settled(sid: str, text: str) -> bool:
+    """True if the screen still shows `text` after SETTLE_S seconds: the customer stopped typing. A person doesn't
+    point out 'acme-invoices.co' while you're still typing the m."""
+    import asyncio
+    await asyncio.sleep(SETTLE_S)
+    latest = await ocr.latest_frame(sid)
+    return bool(latest) and latest["text"] == text
 
 
 # ---------------- 1. errors ----------------
@@ -177,7 +204,7 @@ async def _page_logic(sid: str, sess: dict, guide: dict | None, frame: dict, tit
                 await state.update(sid, {"step_index": j, "highlight": None})
                 await state.add_event(sid, "tour", f"Tour follows the screen: step {j + 1} ({st['title']})")
                 why = f" {st['why']}" if st.get("why") else ""
-                await remark(sid, sess, f"Oh, you're on {title} already. {st['instruction']}{why}", gap=3)
+                await react(sid, sess, f"Oh, you're on {title} already. {st['instruction']}{why}", gap=3)
                 return
 
     # Skip ahead: a later step's proof is already on screen (and nothing skipped needs a test).
@@ -188,7 +215,7 @@ async def _page_logic(sid: str, sess: dict, guide: dict | None, frame: dict, tit
                     and not any(s.get("test_id") for s in steps[i:j + 1]):
                 if await _skip_to(sid, i, j + 1):
                     nxt = steps[j + 1]["instruction"] if j + 1 < len(steps) else guide.get("done_message", "")
-                    await remark(sid, sess, f"Looks like you've already done that part, nice. {nxt}", gap=2)
+                    await react(sid, sess, f"Oh, you've already done that part, nice. {nxt}", gap=2)
                 return
 
     if step and step.get("target_text"):
@@ -308,9 +335,13 @@ async def on_frame(sid: str, frame: dict) -> None:
         from . import watcher  # local import: avoid cycle
         typo_just_said = any(s_ == sid and time.time() - t < 30 for (s_, _), t in watcher._said.items())
         if conn and hasattr(conn, "screen_checks") and sess.get("account_id") and not typo_just_said:
-            for chk in await conn.screen_checks(sess["account_id"], items):
-                if await remark(sid, sess, chk["say"], key=chk["key"], gap=2, kind="mistake"):
-                    return
+            fresh = [c for c in await conn.screen_checks(sess["account_id"], items) if c["key"] not in m.said]
+            if fresh:
+                if not await settled(sid, frame["text"]):
+                    return                    # still typing: the next frame checks again
+                for chk in fresh:
+                    if await remark(sid, await state.get_session(sid), chk["say"], key=chk["key"], gap=2, kind="mistake"):
+                        return
 
         await _page_logic(sid, sess, guide, frame, ocr.page_title(items))
         await _offer_tour(sid, sess, guide, items)

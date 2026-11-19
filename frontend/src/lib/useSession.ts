@@ -34,6 +34,7 @@ export function useSession(sid: string) {
         else if (event === "pointer") setPointerConnected(!!data.connected);
         else if (event === "agent_run") setRuns((r) => ({ ...r, [data._id]: data as AgentRun }));
         else if (event === "teach_action") setActions((a) => (a.some((x) => x.id === data.id) ? a : [...a, data as TeachAction]));
+        else if (event === "hush") window.dispatchEvent(new CustomEvent("ai-hush", { detail: data }));   // see Meet.tsx
       };
     };
     connect();

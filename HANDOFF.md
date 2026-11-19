@@ -304,3 +304,22 @@ Rujal: "the bot should say more". The prompt said "1-2 short sentences" and the 
 - Live with real Claude (scratch DB, synthetic screens): 46-68 words per reply, 1.2-3.0 s per full reply, no repeats.
   At Murf's ~20 characters/s that's about 12-19 s of speech per reply. To make it shorter, change "25-60 words".
 - NOT checked: how it sounds in a real Agora call.
+
+## 19. Stops the moment the customer does it (2026-11-19)
+
+Rujal: "if the bot is saying something and the customer does it, the bot should stop immediately, like a real human;
+the bot should know when to stop". Before, step-done lines waited (APPEND) until the AI finished its now-out-of-date
+explanation, and the observer's "you've already done that part" needed silence, so it often never came.
+- voice.cut_in(): if the AI is talking (page audio, or a line sent <1.5 s ago), the page gets `hush` (WebSocket) and
+  mutes the AI at once, Agora `/agents/{id}/interrupt` stops it, the next line goes out with INTERRUPT, then `hush
+  stopped`. talk.cut_at stops resume.py from saying "Sorry, as I was saying" about a line we cut on purpose.
+- Used by: watcher step-done/test lines ("Oh, you're already there. Great. Now, …"), click acknowledgements, observer
+  skip-ahead and tours that follow the screen (observer.react()).
+- Meet.tsx un-mutes after the server sent the next line AND the AI's own audio (WebAudio, 20 ms slices) has been
+  silent 120 ms. Agora's getVolumeLevel lags ~300 ms: with it, one run cut 0.4-1.0 s off the next line.
+- Agora REST calls reuse one kept-alive connection (new connection 252-348 ms, reused 59-221 ms, measured).
+- Real calls (harness: session scratchpad cutin/, not in the repo): interrupt-then-speak stopped the old line
+  0.2-1.0 s after the action, next line at 1.0-1.3 s. Speak-INTERRUPT alone was slower (1.3-1.5 s / 1.8-2.1 s).
+- Typos (guide mistakes and the account value check) are said only after the screen stays the same for 1.2 s.
+- Prompt: give the instruction by the second sentence, nothing important after it; don't re-ask what the screen shows.
+- NOT checked: the extension's page snapshots path in a real Chrome (expected ~150-250 ms to silence); laptop speakers.

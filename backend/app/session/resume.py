@@ -72,10 +72,12 @@ async def _maybe_resume(sid: str, started: float, stopped: float) -> None:
     sess = await state.get_session(sid)
     if not sess or not sess.get("agent_id"):
         return
+    agent_id, t = sess["agent_id"], talk.get(sid)
+    if started - 0.5 <= t.cut_at <= stopped + 1.0:
+        return                                    # we stopped it on purpose: the customer already did it
     rest = unfinished(sess.get("transcript"), started, stopped)
     if not rest:
         return
-    agent_id, t = sess["agent_id"], talk.get(sid)
     while time.time() < stopped + RESUME_AFTER_S or t.customer:       # let a real interruption show itself
         if time.time() > stopped + 15:
             return

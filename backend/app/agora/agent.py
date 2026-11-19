@@ -123,11 +123,24 @@ def split_for_speak(text: str, limit: int = SPEAK_MAX_BYTES) -> list[str]:
     return [p for p in parts if p]
 
 
+_http: tuple[object, httpx.AsyncClient] | None = None
+
+
+def _client() -> httpx.AsyncClient:
+    """One kept-alive connection to Agora, so interrupt/speak don't pay for a new TLS handshake each time
+    (measured from here: 252-348 ms per call with a new connection, 59-221 ms reused)."""
+    global _http
+    import asyncio
+    loop = asyncio.get_running_loop()
+    if _http is None or _http[0] is not loop or _http[1].is_closed:
+        _http = (loop, httpx.AsyncClient(timeout=20, limits=httpx.Limits(keepalive_expiry=120)))
+    return _http[1]
+
+
 async def _post(path: str, channel: str, body: dict | None = None) -> dict:
     s = get_settings()
     url = BASE.format(app_id=s.agora_app_id) + path
-    async with httpx.AsyncClient(timeout=20) as c:
-        r = await c.post(url, json=body or {}, headers=_auth_header(channel))
+    r = await _client().post(url, json=body or {}, headers=_auth_header(channel))
     if r.status_code >= 400:
         raise AgoraError(f"Agora {path} failed {r.status_code}: {r.text[:500]}")
     return r.json() if r.content else {}
@@ -141,6 +154,11 @@ async def start_agent(session_id: str, channel: str, llm_secret: str, greeting: 
 
 async def stop_agent(agent_id: str, channel: str) -> None:
     await _post(f"/agents/{agent_id}/leave", channel)
+
+
+async def interrupt(agent_id: str, channel: str) -> None:
+    """Stop the agent right now, while it's speaking or thinking (Agora's interrupt API)."""
+    await _post(f"/agents/{agent_id}/interrupt", channel)
 
 
 async def speak(agent_id: str, channel: str, text: str, interrupt: bool = False) -> None:

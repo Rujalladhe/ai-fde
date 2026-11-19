@@ -1,6 +1,7 @@
 """The AI's eyes between turns: screen-share nags, typo catching, auto-advance when a step visibly succeeds."""
 import asyncio
 import logging
+import random
 import re
 import time
 
@@ -15,6 +16,7 @@ MISTAKE_COOLDOWN_S = 25
 _loops: dict[str, asyncio.Task] = {}
 _said: dict[tuple[str, str], float] = {}      # (sid, pattern) -> last time said
 _busy: set[str] = set()                         # sessions with an auto-action in flight
+_pending: set[tuple[str, str]] = set()          # mistakes seen, waiting for the customer to stop typing
 
 SHARE_ASKS = [
     "Could you share your screen? Click the Share screen button at the bottom.",
@@ -81,15 +83,26 @@ async def _step_checks(sid: str, frame: dict) -> None:
     for m in step.get("mistakes", []):
         if re.search(m["pattern"], text, re.I):
             key = (sid, m["pattern"])
-            if time.time() - _said.get(key, 0) > MISTAKE_COOLDOWN_S:
-                _said[key] = time.time()
-                await state.add_event(sid, "mistake", f"Spotted on screen: {m['say']}")
-                await voice.say(sid, m["say"])
+            if time.time() - _said.get(key, 0) > MISTAKE_COOLDOWN_S and key not in _pending:
+                _pending.add(key)
+                fire(_mistake_when_settled(sid, key, m, text))
             return
 
     if step.get("success_text") and ocr.find_text(frame["items"], step["success_text"], strict=True):
         _busy.add(sid)
         fire(_auto_advance(sid, sess["step_index"], guide))
+
+
+async def _mistake_when_settled(sid: str, key: tuple[str, str], m: dict, text: str) -> None:
+    """Point out a typo only once they've stopped typing (the screen stayed the same for a moment)."""
+    try:
+        if not await observer.settled(sid, text):
+            return                        # still typing: the next frame checks again
+        _said[key] = time.time()
+        await state.add_event(sid, "mistake", f"Spotted on screen: {m['say']}")
+        await voice.say(sid, m["say"])
+    finally:
+        _pending.discard(key)
 
 
 def _after_click(sid: str) -> bool:
@@ -98,10 +111,28 @@ def _after_click(sid: str) -> bool:
     return time.time() - last_ack_at.get(sid, 0) < 8
 
 
+_OPENER = re.compile(r"^(Nice, that worked\.|Great, that's saved\.|That looks right\.|Nice work!)\s*")
+# What a person says when they stop mid-sentence because you've already done it.
+CAUGHT = ["Oh, you've already done it, nice.", "Oh, you're already there. Great.", "Ah, perfect, you got there first."]
+
+
+def _now(text: str) -> str:
+    """'Next: Click the Email tab.' -> 'Now, click the Email tab.' (how a person carries on after 'Oh, you're there')."""
+    m = re.match(r"Next: (\w+)(.*)", text, re.S)
+    if not m:
+        return text
+    word = m.group(1)
+    if word[1:] == word[1:].lower():           # Click, Look, At -> lowercase; keep names like InvoiceFlow, API
+        word = word.lower()
+    return f"Now, {word}{m.group(2)}"
+
+
 async def _say_next(sid: str, text: str) -> None:
     if _after_click(sid):
-        text = re.sub(r"^(Nice, that worked\.|Great, that's saved\.|That looks right\.)\s*", "", text)
-        await voice.say(sid, text, interrupt=False)
+        await voice.say(sid, _OPENER.sub("", text), interrupt=False)    # queue it after the thank-you
+    elif await voice.cut_in(sid):
+        # They did it while the AI was still explaining it: it stopped mid-sentence, now it reacts and moves on.
+        await voice.say(sid, f"{random.choice(CAUGHT)} {_now(_OPENER.sub('', text))}".strip(), interrupt=True)
     else:
         await voice.say(sid, text)
 

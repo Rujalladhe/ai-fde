@@ -128,6 +128,7 @@ async def on_click(sid: str, target: str) -> None:
         return
     await state.add_event(sid, "click", f"Customer clicked '{target}'")
     last_ack_at[sid] = time.time()
+    await voice.cut_in(sid)          # mid-sentence? stop at once (the page mutes it right away), then thank them
     await voice.say(sid, random.choice(ACKS), interrupt=True)
 
     guide = await state.get_guide(sess)

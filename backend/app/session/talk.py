@@ -25,6 +25,7 @@ class Talk:
     heard_at: float = 0.0         # last time a customer line was recognised
     background_at: float = 0.0    # ...and when such a line came without any voice on the customer's mic (a TV?)
     unheard: list[float] = field(default_factory=list)   # end times of utterances nobody recognised
+    cut_at: float = 0.0           # we stopped the AI on purpose (the customer did what it was explaining): don't resume
 
 
 _t: dict[str, Talk] = {}
@@ -83,6 +84,16 @@ def estimate_ai_end(transcript: list[dict]) -> float:
         if line["role"] == "ai":
             return line["ts"] + 0.6 + len(line["text"]) / 13
     return 0.0
+
+
+def ai_busy(sid: str, transcript: list[dict]) -> bool:
+    """Is the AI saying something right now, or about to (a line was just sent and its audio hasn't started yet)?"""
+    t = get(sid)
+    now = time.time()
+    if not t.known:
+        return now < estimate_ai_end(transcript)
+    last_ai = next((line["ts"] for line in reversed(transcript or []) if line["role"] == "ai"), 0.0)
+    return t.ai or now - last_ai < 1.5
 
 
 def quiet(sid: str, transcript: list[dict], gap: float = AFTER_SPEECH_S) -> bool:
