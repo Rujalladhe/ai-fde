@@ -160,4 +160,7 @@ async def build_parts(sid: str) -> tuple[str, str]:
     if sess.get("ticket"):
         from ..session.escalation import ticket_label
         parts.append(f"Ticket created: {ticket_label(sess['ticket'])}")
+    parts.append("REPLY NOW: one short sentence (at most about 12 words), only the next action. Good: \"Correct! Open "
+                 "Voice Library in Murf.\" Bad: anything that explains why, recaps, or has two sentences. Only if they "
+                 "asked why or how: one more short sentence.")
     return static, "\n\n".join(parts)

@@ -24,7 +24,7 @@ from ..session import language
 
 log = logging.getLogger("brain")
 MAX_ROUNDS = 4
-MAX_TOKENS = 300           # spoken replies are one short sentence (+ room for a tool call)
+MAX_TOKENS = 1024          # includes the model's brief thinking: 300 cut replies off mid-sentence. Length is set by the prompt
 HISTORY = 6                # messages of conversation sent per turn
 IMAGE_MAX_W = 1024         # ~800 image tokens instead of ~1600+
 OCR_CHARS = 1500
@@ -255,6 +255,26 @@ async def _language_turn(sid: str, sess: dict, user_text: str, messages: list[di
     return messages, ""
 
 
+_SENT_END = re.compile(r"[.!?।](?=\s|$)")
+
+
+def _cap(spoken: str, text: str, max_sentences: int) -> tuple[str, bool]:
+    """The part of `text` that still fits within max_sentences (counting what was already spoken). A sentence ends at
+    . ! ? or । followed by a space (or the end of the piece), so "2.1" and "en-IN" are safe. Returns (text to speak,
+    cap reached)."""
+    done = len(_SENT_END.findall(spoken))
+    if done >= max_sentences:
+        return "", True
+    out = []
+    for i, ch in enumerate(text):
+        out.append(ch)
+        if ch in ".!?।" and (i + 1 == len(text) or text[i + 1].isspace()):
+            done += 1
+            if done >= max_sentences:
+                return "".join(out) + " ", True
+    return "".join(out), False
+
+
 async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:
     client = _client()
     from ..session import apps  # local import: avoid cycle
@@ -267,6 +287,12 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
     json_retries = 0
     rounds = 0
     spoken = ""                # what the customer has already heard this turn (so a tool round doesn't repeat it)
+    # Hard cap on length (Rujal: judges get bored). The prompt asks for one sentence; the model often confirms first
+    # ("Ears are Hindi.") and gives the action second, so two short sentences may be spoken (three if they asked
+    # why/how/what). The rest of the model's text is not spoken; its tool calls still run.
+    asked = _last_user_text(messages).lower()
+    max_sentences = 3 if re.search(r"\b(why|how|what (is|does|are)|explain)\b", asked) else 2
+    capped = False
     while rounds < MAX_ROUNDS:
         try:
             async with client.messages.stream(
@@ -275,13 +301,18 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
             ) as stream:
                 async for event in stream:
                     if event.type == "text":
-                        if apps.current(sid) != app_at_start:
+                        if app_at_start is not None and apps.current(sid) != app_at_start:
                             # They switched tabs while this reply was being written: it describes a screen that's
-                            # gone (apps.py has already said where they are now). Drop the rest.
+                            # gone (apps.py has already said where they are now). Drop the rest. (From "unknown" to
+                            # an app isn't a switch: that's just the first look.)
                             log.info("dropping a stale reply for %s (tab changed mid-reply)", sid)
                             return
-                        spoken += event.text
-                        yield event.text
+                        if capped:
+                            continue
+                        piece, capped = _cap(spoken, event.text, max_sentences)
+                        if piece:
+                            spoken += piece
+                            yield piece
                 final = await stream.get_final_message()
         except ValueError:
             # Tool input JSON the SDK could not parse: re-issue the turn (bounded).
