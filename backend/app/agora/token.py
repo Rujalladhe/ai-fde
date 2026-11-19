@@ -5,6 +5,7 @@ from .vendor.RtcTokenBuilder2 import RtcTokenBuilder, Role_Publisher
 CUSTOMER_UID = 1001
 AGENT_UID = 1002
 SCREEN_UID = 1003
+AVATAR_UID = 1004       # the AI's face (Protoface realtime avatar), when it's on
 HUMAN_UID = 2001
 
 TOKEN_TTL = 3600 * 6

@@ -6,7 +6,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from ..agora import agent as agora
-from ..agora.token import AGENT_UID, CUSTOMER_UID, HUMAN_UID, SCREEN_UID, build_token
+from ..agora.token import AGENT_UID, AVATAR_UID, CUSTOMER_UID, HUMAN_UID, SCREEN_UID, build_token
 from ..config import get_settings
 from ..db import get_db
 from ..llm import brain
@@ -111,7 +111,8 @@ async def join_info(sid: str, role: str = "customer"):
         raise HTTPException(503, "Agora is not configured")
     uid = ROLES[role]
     return {"app_id": s.agora_app_id, "channel": sess["channel"], "uid": uid, "token": build_token(sess["channel"], uid),
-            "agent_uid": AGENT_UID, "screen_uid": SCREEN_UID, "customer_uid": CUSTOMER_UID, "human_uid": HUMAN_UID}
+            "agent_uid": AGENT_UID, "screen_uid": SCREEN_UID, "customer_uid": CUSTOMER_UID, "human_uid": HUMAN_UID,
+            "avatar_uid": AVATAR_UID}
 
 
 @router.post("/api/sessions/{sid}/agent/start")
@@ -163,6 +164,14 @@ async def set_language(sid: str, body: LanguageIn):
     if res.get("error"):
         raise HTTPException(400, res["error"])
     return res
+
+
+@router.post("/api/sessions/{sid}/face/ended")
+async def face_ended(sid: str):
+    """The AI's face (Protoface) left the call while the AI was still in it: carry on voice-only."""
+    await _sess(sid)
+    from ..agora import avatar
+    return await avatar.face_ended(sid)
 
 
 @router.post("/api/sessions/{sid}/agent/stop")

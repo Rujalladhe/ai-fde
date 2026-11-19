@@ -401,3 +401,38 @@ Rujal asked whether we use RAG. We did, but only keyword matching. They then ask
   run keyword-only (conftest).
 - **NOT checked:** a live call where Claude itself calls search_docs with a non-English query; very large packs (vectors
   are compared in Python, which is fine up to tens of thousands of chunks).
+
+## 22. A face for the AI: Protoface realtime avatar (2026-11-19)
+
+Rujal wanted the AI to look like a real person talking in the meeting, using Protoface (app.protoface.com).
+
+**How it works:**
+- Agora Conversational AI supports avatars itself. The join request gets
+  `properties.avatar = {enable, vendor: "generic", params: {api_key, api_base_url: https://api.protoface.com/v1/agora,
+  avatar_id, agora_uid: "1004", agora_appid, agora_channel, agora_token}}`. This is exactly what Agora's own agents
+  SDK sends for Protoface (`GenericAvatar` / `Protoface` class in npm `agora-agents` 2.15; Protoface's official starter
+  `protoface-quickstart-agora`).
+- Agora sends the AI's Murf speech to Protoface, and Protoface publishes the face (video) and voice in our channel as
+  uid 1004 (`AVATAR_UID`). Nothing else changes: same brain, same Murf voice, same interruptions.
+
+**On the meeting page:**
+- The AI tile shows the face video when uid 1004 publishes video, and the animated AI picture otherwise.
+- The AI's audio is the face's audio when the face is there, and the plain agent voice when it isn't. Both are never
+  played at once (`lib/agora.ts` `routeAi`). Turning the AI down when the customer talks, its speaking ring and its
+  mouth all follow whichever one is audible.
+
+**Credits and limits** (docs.protoface.com/reference/quotas, read 2026-11-19):
+- 6 credits a minute ($0.06).
+- Free plan: 1 session at a time, at most **2 minutes** each. Starter: 2 at a time, 10 minutes.
+- Before each join, `GET /v1/billing/quota` decides. If `can_start_session` is false or Protoface doesn't answer, the AI
+  joins voice-only, with a note in the session events.
+- When the face leaves while the AI is still in the call (its 2 minutes are up) and no plain voice comes through, the
+  page calls `POST /api/sessions/{sid}/face/ended`. The AI re-joins voice-only ("Sorry, my video dropped, but I'm still
+  here. Let's continue: ...") and stays voice-only for that call. This does not happen if the call ended, a human took
+  over, or Agora already stopped the agent.
+
+**Settings:** `PROTOFACE_API_KEY` (empty = off), `PROTOFACE_AVATAR_ID` (default `av_stock_001`, "Proton"),
+`AVATAR_ENABLED`. The key is created by Rujal in Protoface > Developer and goes only into `.env`.
+
+**Tests:** `tests/test_avatar.py` (7). Not yet seen live when this was written; see below.
+

@@ -90,11 +90,18 @@ class Settings(BaseSettings):
     frontend_public_url: str = ""      # public HTTPS link to the app (for phones), set by scripts/tunnel_frontend.sh
     sip_username: str = ""
     sip_password: str = ""
+    # The AI's face: a Protoface realtime avatar in the call, speaking the AI's words (agora/avatar.py). On when a key is
+    # set (app.protoface.com > Developer > API keys). 6 credits a minute; Free plan sessions end after 2 minutes.
+    protoface_api_key: str = ""
+    protoface_avatar_id: str = "av_stock_001"
+    protoface_api_url: str = "https://api.protoface.com"
+    avatar_enabled: bool = True
 
     def integrations(self) -> dict[str, bool]:
         return {
             "agora": bool(self.agora_app_id and self.agora_app_certificate),
             "murf": bool(self.murf_api_key),
+            "protoface": bool(self.protoface_api_key and self.avatar_enabled),
             "claude": bool(self.anthropic_api_key),
             "public_url": bool(self.public_base_url),
             "jira": bool(self.jira_base_url and self.jira_email and self.jira_api_token and self.jira_project_key),

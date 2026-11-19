@@ -132,6 +132,11 @@ It builds the trunk, imports the number into Agora, and writes the rest into `.e
   On the seed docs it put the right page first for **28 of 28** test questions; keyword search alone managed 12 of 20
   English and 0 of 8 Indian-language ones. Exact words (error codes, IDs) still count. `SEARCH_EMBEDDINGS=false` →
   keyword only.
+- **A face for the AI** (`agora/avatar.py`): with a Protoface key, a realistic avatar joins the Agora call and speaks the
+  AI's words, lip-synced, as its own video tile. It uses Agora's built-in avatar support (`avatar: {vendor: "generic"}`
+  in the join request): Agora sends the AI's Murf voice to Protoface, and Protoface publishes video and voice in our
+  channel. No extra media server. Before each call it checks Protoface's credits; no credits or Protoface down means
+  voice-only. If the face's session ends mid-call (Free plan: 2 minutes), the AI re-joins voice-only and carries on.
 - **Interruptions that feel human** (measured on real Agora calls, fake mic with a TV, typing, a fan and coughs):
   - The customer starts talking → the meeting page turns the AI down in **~100-130 ms**; Agora stops it ~0.8-1.2 s later.
   - **Agora's speaker lock (SAL)** locks onto the customer's voice: the TV, typing and fan no longer stop the AI or get

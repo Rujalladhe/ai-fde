@@ -6,6 +6,7 @@ import logging
 import httpx
 
 from .. import i18n
+from . import avatar
 from ..config import get_settings
 from .token import AGENT_UID, CUSTOMER_UID, build_token
 
@@ -147,7 +148,9 @@ async def _post(path: str, channel: str, body: dict | None = None) -> dict:
 
 
 async def start_agent(session_id: str, channel: str, llm_secret: str, greeting: str, language: str = "en") -> str:
-    data = await _post("/join", channel, build_join_body(session_id, channel, llm_secret, greeting, language))
+    body = build_join_body(session_id, channel, llm_secret, greeting, language)
+    body["properties"].update(await avatar.join_config(session_id, channel))   # the AI's face, when it's on
+    data = await _post("/join", channel, body)
     log.info("agent started %s", data)
     return data["agent_id"]
 

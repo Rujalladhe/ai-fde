@@ -1,6 +1,6 @@
 import { CSSProperties, FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { IAgoraRTCRemoteUser } from "agora-rtc-sdk-ng";
+import { IAgoraRTCRemoteUser, IRemoteAudioTrack, IRemoteVideoTrack } from "agora-rtc-sdk-ng";
 import { api, Line, Pack, withKey } from "../lib/api";
 import { Call, joinCall, leaveCall, startScreen, stopScreen } from "../lib/agora";
 import { startFrameCapture } from "../lib/frames";
@@ -46,6 +46,7 @@ export default function Meet() {
   const [aiSpeaking, setAiSpeaking] = useState(false);
   const [meSpeaking, setMeSpeaking] = useState(false);
   const [humanIn, setHumanIn] = useState(false);
+  const [face, setFace] = useState<IRemoteVideoTrack | null>(null);   // the AI's face (Protoface avatar), when on
   const [humanSpeaking, setHumanSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
   const [micGen, setMicGen] = useState(0);        // bumped when the mic device changes, so the voice detector re-attaches
@@ -251,11 +252,30 @@ export default function Meet() {
     };
   }, [joined, muted, sid, micGen]);
 
-  const agentAudio = useRef<IAgoraRTCRemoteUser["audioTrack"] | null>(null);
+  const agentAudio = useRef<IAgoraRTCRemoteUser["audioTrack"] | null>(null);   // the AI as the customer hears it
+  const voiceAudio = useRef<IRemoteAudioTrack | null>(null);
+  const faceAudio = useRef<IRemoteAudioTrack | null>(null);
   const humanAudio = useRef<IAgoraRTCRemoteUser["audioTrack"] | null>(null);
   const onUser = (u: IAgoraRTCRemoteUser, kind: string, on: boolean) => {
     if (!call.current) return;
-    if (u.uid === call.current.info.agent_uid && kind === "audio") agentAudio.current = on ? u.audioTrack || null : null;
+    const info = call.current.info;
+    // With a face in the call, the face speaks (lib/agora.ts plays it instead of the plain voice): turning the AI
+    // down when the customer talks, its speaking ring and its mouth all follow whichever one is audible.
+    if (kind === "audio" && (u.uid === info.agent_uid || u.uid === info.avatar_uid)) {
+      if (u.uid === info.avatar_uid) faceAudio.current = on ? u.audioTrack || null : null;
+      else voiceAudio.current = on ? u.audioTrack || null : null;
+      agentAudio.current = faceAudio.current || voiceAudio.current;
+    }
+    if (kind === "video" && u.uid === info.avatar_uid) setFace(on ? u.videoTrack || null : null);
+    // The face left but the AI is still in the call (Protoface ended its session: Free plan = 2 minutes). If no plain
+    // voice is coming through either, the AI re-joins voice-only and carries on (POST face/ended).
+    if (!on && u.uid === info.avatar_uid) {
+      window.setTimeout(() => {
+        if (call.current && !faceAudio.current && !voiceAudio.current) {
+          void api(`/api/sessions/${sid}/face/ended`, { method: "POST" }).catch(() => {});
+        }
+      }, 1500);
+    }
     if (u.uid === call.current.info.human_uid && kind === "audio") {
       humanAudio.current = on ? u.audioTrack || null : null;
       setHumanIn(on);
@@ -385,6 +405,7 @@ export default function Meet() {
     setHand(false);
     setAiSpeaking(false);
     setHumanIn(false);
+    setFace(null);
     camWanted.current = cam.on;
     cam.stop();
   }
@@ -546,7 +567,7 @@ export default function Meet() {
   // ---------- In the call ----------
   const aiTile = (
     <Tile key="ai" name={assistant} tag speaking={aiSpeaking && aiHere}>
-      <AiPerson level={aiLevel} speaking={aiSpeaking} />
+      {face ? <FaceVideo track={face} /> : <AiPerson level={aiLevel} speaking={aiSpeaking} />}
       {!aiHere && <div className="gm-tile-status">{aiFailed ? "Not in the call" : <><span className="gm-spinner light" /> Joining…</>}</div>}
     </Tile>
   );
@@ -855,6 +876,15 @@ function Logo() {
 
 function Avatar({ name, size = "lg" }: { name: string; size?: "sm" | "lg" }) {
   return <span className={`gm-avatar ${size}`} style={{ background: colorFor(name) }} aria-hidden="true">{initialOf(name)}</span>;
+}
+
+function FaceVideo({ track }: { track: IRemoteVideoTrack }) {
+  const el = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (el.current) track.play(el.current, { fit: "cover" });
+    return () => { try { track.stop(); } catch { /* already gone */ } };
+  }, [track]);
+  return <div ref={el} className="gm-video gm-face" aria-label="The AI engineer's face" />;
 }
 
 function SelfVideo({ stream }: { stream: MediaStream }) {
