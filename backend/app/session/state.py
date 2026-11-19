@@ -17,7 +17,7 @@ PUBLIC_FIELDS = (
     "step_index", "tries", "mode", "screen_shared", "share_asks", "unclear_count", "test_results",
     "events", "transcript", "highlight", "ticket", "report", "human_joined", "created_at", "expert", "usage",
     "focus_target", "kind", "language", "teach", "returning", "investigation", "page_title", "screen_error",
-    "offered_tour", "lang_offer",
+    "offered_tour", "lang_offer", "listening",
 )
 
 
@@ -78,6 +78,13 @@ async def create_session(pack_id: str, customer_name: str, guide_id: str | None,
 
 async def get_session(sid: str) -> dict | None:
     return await get_db().sessions.find_one({"_id": sid})
+
+
+def listening(sess: dict | None) -> dict | None:
+    """Someone else's voice is playing in the call (the customer's own bot, or a voice sample): our AI stays quiet.
+    Returns that state, or None. Expires on its own, so a crash can never leave the AI mute."""
+    ls = (sess or {}).get("listening") or {}
+    return ls if ls.get("active") and ls.get("until", 0) > time.time() else None
 
 
 def public(sess: dict) -> dict:

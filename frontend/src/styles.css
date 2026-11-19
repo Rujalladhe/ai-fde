@@ -64,6 +64,7 @@ code { background: var(--accent-2); padding: 1px 6px; border-radius: 4px; }
 .controls { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
 .hint { color: var(--muted); font-size: 14px; }
 .human-in { padding: 8px 14px; border-radius: 99px; background: #dcfce7; color: #166534; }
+.guest-voice { padding: 8px 14px; border-radius: 12px; background: #fef3c7; color: #92400e; margin: 6px 0; }
 .typed { display: flex; gap: 8px; width: 100%; }
 .side { border-left: 1px solid var(--line); background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 18px; overflow: hidden; }
 .side .grow { flex: 1; min-height: 0; display: flex; flex-direction: column; }

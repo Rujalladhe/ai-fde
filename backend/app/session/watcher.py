@@ -39,9 +39,10 @@ async def _nag_loop(sid: str) -> None:
             return
         if time.time() - sess["created_at"] > 3 * 3600:
             return
-        if not sess.get("agent_id"):          # nobody to speak: AI is not in the call
+        if not sess.get("agent_id") or state.listening(sess):
+            # Nobody to speak (AI not in the call), or the customer's own bot / a voice sample is playing: stay quiet.
             last_ask = time.time()
-            await asyncio.sleep(4)
+            await asyncio.sleep(2)
             continue
         if await observer.check_unheard(sid):       # talking but not understood: fix that before anything else
             last_ask = time.time()
@@ -72,7 +73,7 @@ async def _step_checks(sid: str, frame: dict) -> None:
     if not frame.get("changed") or sid in _busy:
         return
     sess = await state.get_session(sid)
-    if not sess or sess["mode"] != "guiding":
+    if not sess or sess["mode"] != "guiding" or state.listening(sess):
         return
     guide = await state.get_guide(sess)
     step = state.current_step(sess, guide)
@@ -87,6 +88,16 @@ async def _step_checks(sid: str, frame: dict) -> None:
                 _pending.add(key)
                 fire(_mistake_when_settled(sid, key, m, text))
             return
+
+    if step.get("check"):
+        # A step a plain text match can't judge (e.g. "this Murf voice speaks Hindi"): the product connector decides.
+        from ..llm.tools import CONNECTORS  # local import: avoid cycle
+        conn = CONNECTORS.get(sess["pack_id"])
+        if conn and hasattr(conn, "step_check") and \
+                await conn.step_check(step["check"], frame["items"], sess.get("account_id") or ""):
+            _busy.add(sid)
+            fire(_auto_advance(sid, sess["step_index"], guide))
+        return
 
     if step.get("success_text") and ocr.find_text(frame["items"], step["success_text"], strict=True):
         _busy.add(sid)
@@ -154,6 +165,9 @@ async def _test_and_finish(sid: str, idx: int, guide: dict) -> None:
         await state.advance_if(sid, idx)
         await voice.say(sid, f"The test passed: {res['detail']} {guide.get('done_message', '')}")
         await escalation.finish(sid, "Resolved: test passed")
+    elif res.get("fixable"):
+        # The test says exactly what's still wrong: tell them, stay on this step (no escalation).
+        await voice.say(sid, f"Almost. {res['detail']}")
     else:
         detail = f" It says: {res['detail']}" if res.get("detail") else ""
         await voice.say(sid, f"Hmm, the test didn't pass.{detail} Give me a moment, I'm looking into why "
@@ -175,7 +189,7 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
             await escalation.finish(sid, "Resolved")
             return
         nxt = guide["steps"][nxt_i]
-        if nxt.get("test_id") and not nxt.get("success_text"):
+        if nxt.get("test_id") and not nxt.get("success_text") and not nxt.get("check"):
             await _say_next(sid, f"Great, that's saved. {_test_intro(nxt)}")
             await _test_and_finish(sid, nxt_i, guide)
             return

@@ -120,7 +120,12 @@ async def translate(text: str, code: str | None) -> str:
 
 
 _SWITCH = re.compile(
-    r"\b(?:speak|talk|switch(?:\s+to)?|change(?:\s+(?:the\s+)?language)?\s+to|in|use)\s+([A-Za-z]+)\b", re.I)
+    r"\b(?:(?:speak|talk|switch(?:\s+to)?|change(?:\s+(?:the\s+)?language)?\s+to|use)(?:\s+in)?|in)\s+([A-Za-z]+)\b",
+    re.I)
+# Someone else as the subject just before "speak/in <language>": a report ("my customers speak Hindi", "what they say
+# in Hindi", "the bot can't talk in Hindi", "it only speaks English"), not a request for the AI to speak it.
+_ABOUT_OTHERS = re.compile(r"\b(they|customers?|users?|callers?|people|he|she|bots?|agents?|everyone|clients?|"
+                           r"it (?:can|can't|cannot|does|doesn't|only|also|should|will|won't|just))\b", re.I)
 
 
 # Language names as people say them in their own language/script ("इंग्लिश मध्ये बोला", "انجليزي من فضلك").
@@ -139,7 +144,10 @@ def requested_language(utterance: str, current: str | None = None) -> str | None
     text = utterance or ""
     for m in _SWITCH.finditer(text):
         code = _ALIASES.get(m.group(1).lower())
-        if code:
+        # "my customers speak Hindi", "what they say in Hindi", "the bot can't talk in Hindi": that's ABOUT a
+        # language (someone else speaks it), not a request for the AI to speak it.
+        before = " ".join(re.findall(r"[\w']+", text[:m.start()])[-4:])
+        if code and not _ABOUT_OTHERS.search(before):
             return code
     if len(text.split()) <= 8:
         low = text.lower()

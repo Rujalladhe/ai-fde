@@ -126,6 +126,17 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             yield chunk
         await state.add_transcript(sid, "ai", "".join(out))
         return
+    ls = state.listening(sess) if not event else None
+    if ls:
+        # The customer's own bot (or a voice sample) is in the call: what they say is for it, not for us. Stay silent
+        # (an empty reply makes Agora say nothing); "ok / theek hai / bas" after the greeting sends the bot away.
+        if user_text.strip():
+            await state.add_transcript(sid, "customer", f"(to {ls.get('name', 'the bot')}) {user_text}")
+        if ls.get("what") == "bot" and time.time() - ls.get("since", 0) > 8:
+            from ..agora import customer_bot  # local import: avoid cycle
+            if customer_bot.wants_to_end(user_text):
+                customer_bot.end_now(sid)
+        return
     if not event:
         from ..session import talk  # local import: avoid cycle
         heard_voice = talk.spoke_recently(sid)

@@ -55,4 +55,6 @@ async def health():
 @app.post("/api/demo/reset")
 async def demo_reset():
     """Re-seed packs and re-plant the InvoiceFlow bug, for a repeatable demo."""
+    from .agora import connector
+    connector.reset()                  # forget the PizzaCo bot setup seen on screen (the console itself is reset by hand)
     return await seed(reset_invoiceflow=True)

@@ -63,6 +63,8 @@ export default function Agent() {
         </div>
       </header>
       {error && <div className="error" role="alert">{error}</div>}
+      {session.listening && <div className="guest-voice">{session.listening.what === "bot" ? "🍕" : "🔊"} {session.listening.name}
+        {session.listening.what === "bot" ? " is in the call (the AI is quiet)" : " is playing"}</div>}
       <div className="agent-grid">
         <section className="card screen-view">
           <h3>Customer's screen {liveVideo ? <span className="badge live">LIVE</span> : <span className="muted small">(latest snapshot)</span>}

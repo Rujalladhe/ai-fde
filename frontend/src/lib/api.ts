@@ -69,7 +69,10 @@ export type Session = {
   kind?: "help" | "teach"; language?: string;
   teach?: { title: string; status: "recording" | "drafting" | "draft" | "published" | "failed"; run_id: string | null; guide_id?: string; error?: string } | null;
   returning?: { calls: number; last_topic: string; last_outcome: string; note: string; language: string } | null;
+  /** Someone else's voice is playing in the call (the customer's own bot, or a Murf voice sample): the AI is quiet. */
+  listening?: { active: boolean; what: "bot" | "sample"; name: string; reason?: string; since: number; until: number } | null;
 };
+export type PlayAudio = { url: string; seconds: number; label: string; ts: number };
 export type Lang = { code: string; name: string; native: string };
 export type RunNode = { id: string; label: string; role: string; ai: boolean };
 export type AgentRun = {

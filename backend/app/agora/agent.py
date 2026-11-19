@@ -152,6 +152,34 @@ async def start_agent(session_id: str, channel: str, llm_secret: str, greeting: 
     return data["agent_id"]
 
 
+async def _get(path: str, channel: str) -> dict:
+    s = get_settings()
+    r = await _client().get(BASE.format(app_id=s.agora_app_id) + path, headers=_auth_header(channel))
+    if r.status_code >= 400:
+        raise AgoraError(f"Agora {path} failed {r.status_code}: {r.text[:500]}")
+    return r.json() if r.content else {}
+
+
+async def start_pipeline(pipeline_id: str, name: str, channel: str, uid: int, listen_to: list[str],
+                         idle_timeout: int = 60) -> dict:
+    """Start a PUBLISHED Agent Studio agent in this channel. Agora uses the saved agent as the base and `properties`
+    override only where it joins (checked live 2026-11-19: 200 RUNNING in ~1.3 s)."""
+    body = {"name": name, "pipeline_id": pipeline_id,
+            "properties": {"channel": channel, "token": build_token(channel, uid), "agent_rtc_uid": str(uid),
+                           "remote_rtc_uids": listen_to, "idle_timeout": idle_timeout}}
+    return await _post("/join", channel, body)
+
+
+async def query(agent_id: str, channel: str) -> dict:
+    return await _get(f"/agents/{agent_id}", channel)
+
+
+async def history(agent_id: str, channel: str) -> list[dict]:
+    """What the agent heard and said so far ([{role, content}], newest last)."""
+    data = await _get(f"/agents/{agent_id}/history", channel)
+    return [c for c in data.get("contents") or [] if isinstance(c, dict)]
+
+
 async def stop_agent(agent_id: str, channel: str) -> None:
     await _post(f"/agents/{agent_id}/leave", channel)
 

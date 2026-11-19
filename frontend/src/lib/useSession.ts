@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AgentRun, api, Ev, Guide, Line, Session, TeachAction, wsUrl } from "./api";
+import { AgentRun, api, Ev, Guide, Line, PlayAudio, Session, TeachAction, wsUrl } from "./api";
 
 /** Live session state over WebSocket (state, transcript, events, frame ticks). */
 export function useSession(sid: string) {
@@ -10,6 +10,7 @@ export function useSession(sid: string) {
   const [pointerConnected, setPointerConnected] = useState(false);   // the extension is listening to THIS session
   const [runs, setRuns] = useState<Record<string, AgentRun>>({});     // agent teams working on this session
   const [actions, setActions] = useState<TeachAction[]>([]);           // teach mode: what the expert did
+  const [audio, setAudio] = useState<PlayAudio | null>(null);          // a voice sample the AI asked the page to play
   const [latency, setLatency] = useState<{ n: number; median_ms?: number; p90_ms?: number; last_ms?: number; engine?: string }>({ n: 0 });
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -33,6 +34,7 @@ export function useSession(sid: string) {
         else if (event === "frame") { setFrameTick(data.ts); if (data.latency) setLatency(data.latency); }
         else if (event === "pointer") setPointerConnected(!!data.connected);
         else if (event === "agent_run") setRuns((r) => ({ ...r, [data._id]: data as AgentRun }));
+        else if (event === "play_audio") setAudio(data as PlayAudio);
         else if (event === "teach_action") setActions((a) => (a.some((x) => x.id === data.id) ? a : [...a, data as TeachAction]));
         else if (event === "hush") window.dispatchEvent(new CustomEvent("ai-hush", { detail: data }));   // see Meet.tsx
       };
@@ -48,5 +50,5 @@ export function useSession(sid: string) {
   }, [session?.guide_id]);
 
   const runList = Object.values(runs).sort((a, b) => b.started_at - a.started_at);
-  return { session, guide, frameTick, connected, pointerConnected, runs: runList, actions, latency };
+  return { session, guide, frameTick, connected, pointerConnected, runs: runList, actions, latency, audio };
 }

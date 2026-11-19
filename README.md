@@ -39,6 +39,16 @@ cd frontend && npm install
 6. Specialist view: open `/agent/<id>` in another browser and join. It shows the live screen, the transcript,
    and the steps.
 
+## Stage demo: the Hindi voice bot (Agora + Murf)
+
+The main stage story, written up in [DEMO.md](DEMO.md) (script, checklist, reset, Q&A). PizzaCo's Hindi voice bot is
+a real Agora Agent Studio agent with three hidden setup problems across Agora and Murf: English ears (ASR), an
+American-only Murf voice (`en-US-matthew`), and a locale Murf won't complain about. The AI brings PizzaCo's own bot
+into the call so everyone hears it (Agora join with `pipeline_id`; our AI stays quiet meanwhile), fixes each layer on
+the real Agora Console and Murf voice library (catching the Gen2-vs-FALCON trap and a wrong locale with Murf's live
+voice catalog), then proves it by bringing the published bot back. Set `CUSTOMER_BOT_PIPELINE_ID` in `.env` (Agent
+Studio, Code tab). Code: `app/agora/customer_bot.py`, `app/agora/connector.py`, `app/integrations/murf.py`.
+
 Other stories:
 - **Setup:** "First-time setup" on account `newco`.
 - **Feature tour:** "New feature tour: Recurring invoices".

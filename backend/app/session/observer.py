@@ -73,6 +73,8 @@ def _moving(sid: str, window_s: float = 12) -> bool:
 def _quiet_enough(sid: str, sess: dict, gap: float = REMARK_GAP_S) -> bool:
     from . import pinpoint, watcher  # local import: avoid cycle
     now = time.time()
+    if state.listening(sess):
+        return False                  # the customer's own bot (or a voice sample) is talking: never over it
     if now - mem(sid).last_remark < gap or sid in watcher._busy:
         return False
     if now - pinpoint.last_ack_at.get(sid, 0) < 4:
@@ -191,7 +193,17 @@ def _visible(items: list[dict], target: str) -> bool:
     return any(ocr.find_text(items, x.strip()) for x in (target or "").split("|") if x.strip())
 
 
+_CLEAN_TITLE = re.compile(r"[A-Za-z][\w &'’,.:/()+-]{2,59}")
+
+
+def clean_title(title: str) -> str:
+    """A page title worth saying out loud, or "" (OCR can make a heading out of a flag and a dropdown: "5) English _ ~")."""
+    t = (title or "").strip()
+    return t if _CLEAN_TITLE.fullmatch(t) and sum(c.isalpha() for c in t) >= 0.6 * len(t) else ""
+
+
 async def _page_logic(sid: str, sess: dict, guide: dict | None, frame: dict, title: str) -> None:
+    title = clean_title(title)
     items = frame["items"]
     steps = (guide or {}).get("steps", [])
     i = sess.get("step_index", 0)
@@ -253,7 +265,8 @@ async def _page_logic(sid: str, sess: dict, guide: dict | None, frame: dict, tit
         return
     seen = ""
     if step and step.get("target_text") and _visible(items, step["target_text"]):
-        seen = f" I can see {step['target_text'].split('|')[0]} there."
+        target = step["target_text"].split("|")[0]
+        seen = "" if ocr._compact(target) == ocr._compact(title) else f" I can see {target} there."
     await remark(sid, sess, f"OK, you're on {title} now.{seen}", key=f"page:{title}:{i}")
 
 

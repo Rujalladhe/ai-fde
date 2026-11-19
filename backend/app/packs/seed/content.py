@@ -214,9 +214,12 @@ AGORA_CONSOLE = {
         "description": "Agora Console, Agent Studio and SIP trunk setup for Conversational AI (console.agora.io).",
         "logo_url": "",
         "product_url": "https://console.agora.io",
-        "screen_only": True,
-        "tests": [],
-        "experts": [{"topic": "agora setup sip trunk", "name": "Rujal", "channel": "slack", "handle": ""}],
+        # Not screen-only: for the customer's own voice bot (Agent Studio + Murf) there are real checks (Murf's voice
+        # catalog) and a real test (the published bot joins the call). See app/agora/connector.py.
+        "screen_only": False,
+        "default_account_id": "pizzaco",
+        "tests": ["bot_speaks_hindi"],
+        "experts": [{"topic": "agora setup sip trunk voice bot murf", "name": "Rujal", "channel": "slack", "handle": ""}],
         "human": {"name": "Rujal", "email": "", "slack_id": "", "phone": ""},
         "jira_assignee_email": "",
         "github_repo": "",
@@ -256,9 +259,38 @@ COMMON MISTAKES TO LOOK FOR ON THE SCREEN (say exactly what's wrong and where)
 - Copying the "Project ID" instead of the "App ID".
 - "Conversational AI Engine" toggle off, or error "ServiceNotEnabled": the agent can't start.
 - Calls drop after about 30 seconds: SIP session timer; check the trunk's timeout settings.
+HINDI (AND OTHER INDIAN-LANGUAGE) VOICE BOTS: AGENT STUDIO + MURF. Checked on the live console and Murf's API, Nov 2026.
+- The Models tab has three rows: ASR (the bot's ears, e.g. "Deepgram - nova-3"), LLM (its brain), TTS (its voice, e.g.
+  "Murf - FALCON", with "Voice" next to it). The sliders icon at the end of a row opens its settings panel on the right,
+  with a params JSON at the bottom. For a Hindi bot every part must be set for Hindi, and each one fails differently:
+  - Ears: ASR "Language" English (US) (JSON "language": "en") -> Hindi speech is transcribed as English-sounding
+    gibberish, so the bot answers the wrong thing. Fix: ASR panel -> Language -> Hindi (India) (JSON "language": "hi").
+  - Voice: en-US-matthew (Agora's default "Matthew") only speaks American English -> Hindi replies come out in an
+    American accent. Murf shows NO error for this. Fix: a FALCON voice that speaks Hindi (en-IN-samar or en-IN-pooja:
+    Hindi, Hinglish and Indian English) AND "Locale" hi-IN (hi-LATN if the bot writes Hinglish in English letters).
+    "Voice" and "Locale" are separate free-text fields in the TTS panel; nothing checks that they match.
+  - Murf's Voice Library has two look-alike tabs: "Streaming Voices FALCON" and "Studio-quality Voices Gen2". Agora
+    streams from FALCON; about 50 Gen2 voices aren't on FALCON (Murf: 400 "not supported for the selected model"), so
+    the bot goes silent. Always pick from the FALCON tab. A voice can even speak different languages per model
+    (en-IN-aarav: FALCON Hindi + English, Gen2 English only). Murf hides the voice ID behind a copy icon next to "Voice
+    ID"; "Copy Voice Parameters" copies the voice and its locale.
+  - Turn-taking: Agora's semantic end-of-speech supports English and Chinese only; other languages fall back to VAD. If
+    Hindi callers get cut off: Advanced -> Turn Detection on -> Patient.
+- Changes reach callers only after "Re-Publish Agent" (top right) and "Re-Publish Agent" again in the dialog ("Publish
+  Agent" the first time); an "Unpublished changes" badge shows until then, and a toast "Agent published successfully!".
+- Murf is BYOK in Agent Studio: your own Murf API key, saved as a credential.
+- Tools: check_murf_voice (Murf's real catalog), play_voice_sample (let them hear a voice), listen_to_bot (bring their
+  published bot into this call to hear it).
 For full details (IP lists, error codes) use search_docs.""",
     },
     "docs": [
+        ("Hindi voice bots on Agora Agent Studio with Murf FALCON voices", """
+A Hindi voice bot needs Hindi ears, a Hindi voice and a Hindi locale. On the Models tab: ASR Language must be Hindi (India) (params JSON "language": "hi"); with English (US) the bot hears Hindi as English-sounding gibberish and answers the wrong thing.
+TTS Murf: the Voice must be a Murf FALCON voice that speaks Hindi, for example en-IN-samar or en-IN-pooja (both speak Hindi, Hinglish and Indian English), and Locale must be hi-IN, or hi-LATN for Hinglish written in English letters. en-US-matthew (Agora's default Matthew) only speaks American English: Murf gives no error, it reads Hindi in an American accent.
+Murf's Voice Library has Streaming Voices (FALCON) and Studio-quality Voices (Gen2). Agora streams from FALCON. About 50 Gen2 voices don't exist on FALCON; using one makes Murf return 400 (voice not supported for the selected model) and the bot goes silent. The same voice can speak different languages on each model.
+Agora's semantic end-of-speech works for English and Chinese only; other languages fall back to VAD. If Hindi callers get cut off, open Advanced, turn on Turn Detection and choose Patient.
+Changes only reach callers after Re-Publish Agent, then Re-Publish Agent again in the dialog.
+"""),
         ("Agora Console: projects, App ID and certificate", """
 Sign in at console.agora.io (the sign-in page is on sso2.agora.io): Enter email, Enter password, Sign in; or Google / GitHub. New users click Sign up.
 
@@ -442,6 +474,73 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                  "target_text": "Start Call|Test", "success_text": "Connected", "mistakes": []},
             ],
             "done_message": "Your agent is connecting now.",
+        },
+        {
+            # The Agora + Murf demo: a Hindi voice bot ("PizzaCo Hindi Bot", a real Agent Studio agent) with English
+            # ears and an American Murf voice. The AI first brings the bot into the call to hear it, then fixes the
+            # ears and the voice, then the real test brings the PUBLISHED bot back into the call.
+            "_id": "agora-murf-hindi-fix",
+            "pack_id": "agora-console",
+            "type": "fix",
+            "title": "My Hindi voice bot sounds American and doesn't understand customers",
+            "account_id": "pizzaco",
+            "listen_first": True,
+            "keywords": "hindi hinglish indian language voice bot agent accent american sounds wrong robotic doesn't "
+                        "understand misunderstands wrong answers murf voice locale asr deepgram language pizzaco",
+            "steps": [
+                {"title": "Open the bot's Models tab",
+                 "instruction": "In Agent Studio, open PizzaCo Hindi Bot, then click the Models tab at the top.",
+                 "simpler_hint": "Agents in the left menu, click PizzaCo Hindi Bot, then Models, next to Prompt.",
+                 "where": "Agents in the left sidebar, then the tabs above the editor",
+                 "why": "That's where the bot's ears, brain and voice are set: speech recognition, the LLM, and the Murf voice.",
+                 "target_text": "Models|PizzaCo Hindi Bot", "success_text": "Configure your ASR, LLM and TTS models",
+                 "mistakes": []},
+                {"title": "Fix the ears: speech recognition in Hindi",
+                 "instruction": "Click the sliders icon at the right end of the ASR row, the Deepgram one, and change "
+                                "Language from English (US) to Hindi (India).",
+                 "simpler_hint": "The little sliders icon on the Deepgram row, then the Language dropdown in the panel.",
+                 "where": "the ASR row on the Models tab, then the panel on the right",
+                 "why": "Right now your bot listens for English, so a Hindi sentence turns into English-sounding "
+                        "gibberish and it answers the wrong thing.",
+                 "target_text": "Deepgram - nova-3|Language|English (US)", "check": "asr_hindi", "mistakes": []},
+                {"title": "Find a Hindi voice on Murf FALCON",
+                 "instruction": "In your Murf tab, open the Voice Library, stay on Streaming Voices, FALCON, and "
+                                "set the language filter to Hindi.",
+                 "simpler_hint": "On murf.ai: Voice Library in the left menu, the FALCON tab at the top left, then the "
+                                 "language dropdown, type Hindi.",
+                 "where": "murf.ai API dashboard, Voice Library",
+                 "why": "Agora streams speech from Murf FALCON, so only FALCON voices work in a live call. The Gen2 tab "
+                        "looks the same, but many of those voices aren't on FALCON and your bot would go silent.",
+                 "target_text": "Voice Library|Streaming Voices|English - US", "check": "murf_hindi_falcon",
+                 "mistakes": [{"pattern": "Audiobooks|Documentary|E-?learning|Explainers",
+                               "say": "Careful, that's the Studio-quality Gen2 tab. Agora streams from Murf FALCON, and "
+                                      "many Gen2 voices aren't on FALCON, so your bot would go silent. Click Streaming "
+                                      "Voices, FALCON, at the top left."}]},
+                {"title": "Put the Hindi voice and locale in Agora",
+                 "instruction": "Samar and Pooja speak Hindi and Hinglish. Back in Agent Studio, open the settings on "
+                                "the Murf row and set Voice to en-IN-samar and Locale to hi-IN.",
+                 "simpler_hint": "Voice is the box under Model; Locale is two boxes below it. Type en-IN-samar and hi-IN.",
+                 "where": "the TTS row on the Models tab, then the panel on the right",
+                 "why": "The voice picks the speaker and the locale picks the language. Murf won't complain if they "
+                        "don't match, it just reads Hindi in the wrong accent, so both have to be right.",
+                 "target_text": "Murf - FALCON|Voice|Locale", "check": "tts_hindi_voice", "mistakes": []},
+                {"title": "Publish the fix",
+                 "instruction": "Close the panel and click Re-Publish Agent at the top right, then Re-Publish Agent "
+                                "again in the box that opens.",
+                 "simpler_hint": "Re-Publish Agent is next to the LIVE badge at the top right.",
+                 "where": "top right of the agent editor",
+                 "why": "Callers get the published version. Until you publish, they still hear the old American voice.",
+                 "target_text": "Re-Publish Agent|Publish Agent", "check": "published", "mistakes": []},
+                {"title": "Hear the fixed bot",
+                 "instruction": "Listen to your bot, and say something to it in Hindi.",
+                 "where": "this call",
+                 "why": "I'm bringing your published bot into our call, so we can hear it speak Hindi. Say something "
+                        "to it in Hindi when it greets you.",
+                 "target_text": "", "test_id": "bot_speaks_hindi", "mistakes": []},
+            ],
+            "done_message": "Your bot now listens and speaks Hindi. One tip for Hindi callers: Agora's smart end-of-"
+                            "speech only works in English and Chinese, so if it ever cuts people off, open Advanced, "
+                            "turn on Turn Detection and pick Patient.",
         },
     ],
 }

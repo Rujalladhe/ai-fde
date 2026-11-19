@@ -13,6 +13,9 @@ async def say(sid: str, text: str, interrupt: bool = False) -> None:
     sess = await state.get_session(sid)
     if not sess:
         return
+    if state.listening(sess):
+        log.info("not speaking while %s plays: %s", state.listening(sess).get("name"), text[:80])
+        return
     from .. import i18n  # local import: avoid cycle
     text = await i18n.translate(text, sess.get("language"))
     await state.add_transcript(sid, "ai", text)

@@ -271,6 +271,17 @@ async def highlight_jpg(sid: str):
     return Response(bytes(doc["jpeg"]), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+@router.get("/api/sessions/{sid}/voice-sample/{key}")
+async def voice_sample(sid: str, key: str):
+    """A Murf voice sample the AI played in this call (WAV, kept in memory)."""
+    from ..integrations import murf
+    await _sess(sid)
+    wav = murf.get_sample(key)
+    if not wav:
+        raise HTTPException(404)
+    return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
 @router.post("/api/sessions/{sid}/chat")
 async def chat(sid: str, body: SayIn):
     """Typed chat with the same brain (dev testing + fallback if voice fails)."""

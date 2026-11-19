@@ -323,3 +323,32 @@ explanation, and the observer's "you've already done that part" needed silence, 
 - Typos (guide mistakes and the account value check) are said only after the screen stays the same for 1.2 s.
 - Prompt: give the instruction by the second sentence, nothing important after it; don't re-ask what the screen shows.
 - NOT checked: the extension's page snapshots path in a real Chrome (expected ~150-250 ms to silence); laptop speakers.
+
+## 20. The Agora + Murf stage demo: the Hindi voice bot (2026-11-19)
+
+Rujal: judges are from Agora (Growth; Solutions/Customer Success, India & Middle East) and Murf (Product), plus
+MakeMyTrip (Engineering); wanted a complex, real setup problem across Agora and Murf. Script and reset: DEMO.md.
+- Explored the live Agora Console and Murf dashboard (read-only on the existing "ImplementAI Escalation" agent, never
+  edited). Created a NEW Agent Studio agent "PizzaCo Hindi Bot" (pipeline_id 4c63ad59..., in .env as
+  CUSTOMER_BOT_PIPELINE_ID), Hindi prompt + greeting, published broken: ASR English (US), Murf en-US-matthew/en-US.
+- Murf facts checked with Murf's API: FALCON and Gen2 catalogs differ (~50 Gen2-only voices; 400 on FALCON); Matthew +
+  hi-IN returns 200 (no error, American accent); Samar/Pooja speak hi-IN + hi-LATN. app/integrations/murf.py.
+- Agora: join with pipeline_id + properties (channel/token/uids) brings the published agent into our meeting (200
+  RUNNING in ~1.3 s); /agents/{id}/history gives what it heard/said. app/agora/customer_bot.py. While it (or a Murf
+  voice sample) plays, session.listening is set: brain returns an empty reply, voice.say/observer/nags stay quiet,
+  "theek hai / bas / ok" after 8 s ends the visit, and unheard-speech counts are cleared afterwards.
+- app/agora/connector.py (pack agora-console, account pizzaco): reads ASR language, voice and locale off the shared
+  screen (params JSON or fields, OCR-tolerant), Murf check as a screen check, step checks (asr_hindi,
+  murf_hindi_falcon, tts_hindi_voice, published), and test bot_speaks_hindi (says what's left = no escalation;
+  otherwise brings the published bot in). Guide agora-murf-hindi-fix (6 steps, listen_first). Steps can now use
+  "check" (connector decides) instead of success_text.
+- Fixed on the way: "my customers say it in Hindi" no longer switches the AI to Hindi (i18n: someone else as the
+  subject = a report, not a request; "speak in Hindi" now works); junk OCR page titles aren't narrated.
+- Verified: 89 tests. Semi-live run with real Claude/Agora/Murf (screenshots of the real console as frames): all 6
+  steps auto-advanced, Gen2 mistake and wrong locale caught, real test passed. Two real meeting calls in Chrome: the
+  bot joined and spoke its Hindi greeting (Agora history), its English ears misheard the room as "Do you know for
+  session training?", our AI stayed silent for the whole visit and then diagnosed honestly.
+- NOT checked: hearing the before/after voices ourselves (no ears; Rujal to listen in a rehearsal); the full flow with
+  a real screen share + the extension's page snapshots; play_voice_sample in a live call.
+- Meet.tsx: the bot banner and voice-sample playback were merged into the parallel Google-Meet-style redesign
+  (another session's work in progress, not committed here).

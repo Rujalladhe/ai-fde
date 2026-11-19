@@ -115,6 +115,14 @@ async def build_parts(sid: str) -> tuple[str, str]:
             parts.append("This is a FEATURE TOUR: be upbeat, explain what the feature does and why it helps them, give "
                          "a real example of when they'd use it, and answer questions about it.")
         step = state.current_step(sess, guide)
+        if guide.get("listen_first") and not sess.get("bot_listened") and sess.get("step_index", 0) == 0:
+            parts.append("FIRST, before step 1: call listen_to_bot so you both hear their bot. This doesn't need their "
+                         "screen, so do it even if it isn't shared yet (ask for the screen after the bot leaves). In that "
+                         "reply say ONE short sentence: you're bringing their bot into this call to listen together, and "
+                         "they can say something to it in Hindi when it greets them.")
+        ls = state.listening(sess)
+        if ls:
+            parts.append(f"{ls.get('name', 'Their bot')} is talking in the call right now: stay silent.")
         if step:
             tries = state.tries_for(sess)
             parts.append(

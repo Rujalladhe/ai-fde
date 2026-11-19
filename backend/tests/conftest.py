@@ -13,7 +13,7 @@ async def test_db():
     for field in ("anthropic_api_key", "public_base_url", "slack_bot_token", "slack_channel_id", "jira_base_url",
                   "jira_api_token", "gmail_address", "gmail_app_password", "teams_webhook_url", "github_token",
                   "agora_phone_number_id", "frontend_public_url", "sentry_auth_token", "sentry_dsn", "grafana_token",
-                  "loki_push_url", "loki_token"):
+                  "loki_push_url", "loki_token", "murf_api_key", "customer_bot_pipeline_id"):
         setattr(s, field, "")
     s.ocr_engine = "rapid"          # deterministic OCR in tests (Apple Vision has its own test)
     client = AsyncIOMotorClient("mongodb://localhost:27017")

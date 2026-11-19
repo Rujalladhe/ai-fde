@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     # "apple" or "rapid" to force one. ocr_languages: Apple Vision recognition languages, comma-separated.
     ocr_engine: str = "auto"
     ocr_languages: str = "en-US"
+    # The customer's own voice bot (demo: "PizzaCo Hindi Bot", an Agora Agent Studio agent). Its PUBLISHED version is
+    # brought into the meeting so everyone hears it, before and after the fix (Agora join with pipeline_id).
+    customer_bot_pipeline_id: str = ""
+    customer_bot_name: str = "PizzaCo Hindi Bot"
+    customer_bot_listen_s: int = 25             # longest the bot stays in the call per visit (the customer can end it)
     mongo_url: str = "mongodb://localhost:27017"
     mongo_db: str = "implementai"
     public_base_url: str = ""
