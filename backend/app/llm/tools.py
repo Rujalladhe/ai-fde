@@ -56,15 +56,11 @@ SCHEMAS = [
         {"summary": {"type": "string"}, "reason": {"type": "string"}}, ["summary", "reason"]),
     _fn("call_human", "Bring a human from the company into this meeting. Tell the customer: 'I'm bringing in a "
         "specialist, please stay on the call.'", {"reason": {"type": "string"}}, ["reason"]),
-    _fn("listen_to_bot", "Bring the customer's OWN voice bot (their published Agora agent) into this call for a short "
-        "visit, so you both hear how it sounds and what it understands. You stay silent while it's here; it greets, the "
-        "customer can say one thing to it, then it leaves and you're told what it heard and said.",
-        {"why": {"type": "string"}}),
     _fn("check_murf_voice", "Check a Murf voice for a live Agora call, with Murf's real voice catalog: is it a FALCON "
         "voice (Gen2-only voices go silent in calls), which languages it speaks, whether the locale fits.",
         {"voice_id": {"type": "string"}, "locale": {"type": "string"}}, ["voice_id"]),
-    _fn("play_voice_sample", "Play a short Murf voice sample out loud in the call (Murf FALCON, like the live bot), "
-        "e.g. to let the customer hear a Hindi voice before they pick it. You stay silent while it plays.",
+    _fn("play_voice_sample", "Play a short Murf voice sample out loud in the call (Murf FALCON). ONLY when the "
+        "customer asks to hear a voice. You stay silent while it plays.",
         {"voice_id": {"type": "string"}, "locale": {"type": "string"}, "text": {"type": "string"}},
         ["voice_id", "locale"]),
     _fn("switch_language", "Switch the language you speak and listen in (the call continues; takes a few seconds). "
@@ -173,10 +169,9 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
             await state.update(sid, {"account_id": g["account_id"]})
         first = g["steps"][0] if g["steps"] else {}
         out = {"guide": g["title"], "first_step": first.get("instruction", ""), "why": first.get("why", "")}
-        if g.get("listen_first"):
-            out["do_first"] = ("Before step 1, call listen_to_bot so you both hear the problem. In the same reply, say "
-                               "ONE short sentence: you're bringing their bot into this call so you can both hear it, "
-                               "and they can say something to it in Hindi when it greets them. Nothing else.")
+        if g.get("intro"):
+            out["say_first"] = ("You already know this problem and its fix. Say it in two short sentences, in your own "
+                                "words, then give the first instruction: " + g["intro"])
         return out
 
     if name == "search_docs":
@@ -269,17 +264,6 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
     if name == "call_human":
         return await escalation.call_human(sid, args.get("reason", "Customer asked for a person"))
 
-    if name == "listen_to_bot":
-        from ..agora import customer_bot  # local import: avoid cycle
-        from ..ws import fire
-        if not customer_bot.configured():
-            return {"error": "No customer bot is set up for this product."}
-        if state.listening(sess):
-            return {"note": "The bot is already in the call. Stay quiet until it leaves."}
-        fire(_listen_then_react(sid))
-        return {"started": True, "say": "Say ONE short sentence that you're bringing their bot into the call to "
-                                        "listen together, then stop. It joins in a few seconds; stay silent while it's here."}
-
     if name == "check_murf_voice":
         from ..integrations import murf
         return await murf.check(args.get("voice_id", ""), args.get("locale", ""))
@@ -304,36 +288,6 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
         return {"ok": True, "note": "The report is on the customer's screen now. Say a short goodbye."}
 
     return {"error": f"unknown tool {name}"}
-
-
-async def _listen_then_react(sid: str) -> None:
-    """The customer's bot visits the call; when it leaves, the AI says what it heard and carries on."""
-    from ..agora import customer_bot
-    from . import brain
-    from ..session import voice
-    res = await customer_bot.visit(sid, reason="listen")
-    if not res.get("joined"):
-        await voice.say(sid, "Hmm, I couldn't bring your bot into the call just now. Let's look at its setup instead.")
-        return
-    from ..agora import connector
-    said = "; ".join(f'"{h}"' for h in res.get("said") or []) or "nothing (Agora logged no reply)"
-    heard = "; ".join(f'"{h}"' for h in res.get("heard") or []) or "nothing: no speech from the customer was transcribed"
-    sess = await state.get_session(sid)
-    cfg = connector.seen(sess.get("account_id") or "")
-    setup = ""
-    if cfg.get("voice") and cfg.get("locale"):
-        from ..integrations import murf
-        setup = f" Seen on their screen: Murf voice {cfg['voice']}, locale {cfg['locale']}: " + \
-                (await murf.check(cfg["voice"], cfg["locale"]))["say"]
-    note = (f"[Event] Their bot just left the call after {res['seconds']} s. You can't hear audio yourself, only "
-            f"Agora's log of the visit: the bot said {said}; it heard the customer say {heard}.{setup} The customer "
-            "heard the voice and told you how it sounds. In two or three short sentences, say what you both just "
-            "learned and the most likely causes in plain words (ears set to English; a Murf voice that only speaks "
-            "American English), without claiming anything you haven't seen on their screen. Then give the next "
-            "instruction (if their screen isn't shared yet, ask them to share the Agora Console tab).")
-    text = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": note}], event=True)]).strip()
-    if text:
-        await voice.say_only(sid, text)
 
 
 def dumps(obj) -> str:

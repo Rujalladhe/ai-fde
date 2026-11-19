@@ -63,6 +63,11 @@ async def _nag_loop(sid: str) -> None:
 
 
 async def on_frame(sid: str, frame: dict) -> None:
+    if frame.get("changed"):
+        sess = await state.get_session(sid)
+        if sess:
+            from . import apps  # local import: avoid cycle
+            fire(apps.on_text(sid, sess["pack_id"], frame["text"]))   # which app's tab is on screen (no extension)
     await _step_checks(sid, frame)
     if frame.get("changed"):
         # After the step checks, so an automatic step change (which marks the session busy) goes first.
@@ -148,6 +153,17 @@ async def _say_next(sid: str, text: str) -> None:
         await voice.say(sid, text)
 
 
+async def _switch_to(sid: str, step: dict) -> str:
+    """'switch to the Murf dashboard tab. ' when the next step happens in another app than the one on screen."""
+    from . import apps  # local import: avoid cycle
+    here = apps.current(sid)
+    if not step.get("app") or not here or here == step["app"]:
+        return ""
+    sess = await state.get_session(sid)
+    pack = await apps._pack(sess["pack_id"]) if sess else {}
+    return f"switch to the {apps.name_of(pack, step['app'])} tab. Then "
+
+
 def _why(step: dict) -> str:
     return f" {step['why']}" if step.get("why") else ""
 
@@ -193,7 +209,7 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
             await _say_next(sid, f"Great, that's saved. {_test_intro(nxt)}")
             await _test_and_finish(sid, nxt_i, guide)
             return
-        await _say_next(sid, f"Nice, that worked. Next: {nxt['instruction']}{_why(nxt)}")
+        await _say_next(sid, f"Nice, that worked. Next: {await _switch_to(sid, nxt)}{nxt['instruction']}{_why(nxt)}")
     except Exception:
         log.exception("auto advance failed")
     finally:

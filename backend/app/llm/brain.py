@@ -84,8 +84,14 @@ async def _with_screen(sid: str, msgs: list[dict], screen_shared: bool) -> list[
     last = msgs[-1]
     if not frame:
         return msgs[:-1] + [{"role": "user", "content": f"{last['content']}\n\n[No screen shared]"}]
-    content = [{"type": "text", "text": f"{last['content']}\n\n[Screen OCR text]\n{frame['text'][:OCR_CHARS]}"}]
-    if _last_image_text.get(sid) != frame["text"]:
+    exact = frame.get("source") == "page"
+    label = "[Screen text, exact from the page]" if exact else "[Screen OCR text]"
+    content = [{"type": "text", "text": f"{last['content']}\n\n{label}\n{frame['text'][:OCR_CHARS]}"}]
+    if exact:
+        # The page's real text and states came from the extension: no screenshot, so nothing to misread (and a
+        # smaller, faster request).
+        _last_image_text[sid] = frame["text"]
+    elif _last_image_text.get(sid) != frame["text"]:
         small = await asyncio.to_thread(_shrink, frame["jpeg"])
         content.insert(0, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                        "data": base64.standard_b64encode(small).decode()}})
@@ -126,16 +132,8 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             yield chunk
         await state.add_transcript(sid, "ai", "".join(out))
         return
-    ls = state.listening(sess) if not event else None
-    if ls:
-        # The customer's own bot (or a voice sample) is in the call: what they say is for it, not for us. Stay silent
-        # (an empty reply makes Agora say nothing); "ok / theek hai / bas" after the greeting sends the bot away.
-        if user_text.strip():
-            await state.add_transcript(sid, "customer", f"(to {ls.get('name', 'the bot')}) {user_text}")
-        if ls.get("what") == "bot" and time.time() - ls.get("since", 0) > 8:
-            from ..agora import customer_bot  # local import: avoid cycle
-            if customer_bot.wants_to_end(user_text):
-                customer_bot.end_now(sid)
+    if not event and state.listening(sess):
+        # A voice sample is playing in the call: stay silent (an empty reply makes Agora say nothing).
         return
     if not event:
         from ..session import talk  # local import: avoid cycle

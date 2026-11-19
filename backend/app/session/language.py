@@ -20,9 +20,16 @@ _switching: set[str] = set()
 async def greeting(sess: dict) -> str:
     pack = await get_db().packs.find_one({"_id": sess["pack_id"]}) or {}
     name = sess["customer_name"]
+    guide = await get_db().guides.find_one({"_id": sess["guide_id"]}) if sess.get("guide_id") else None
     if sess.get("kind") == "teach":
         text = (f"Hi {name}, I'm ready to learn. Share your screen, then do the task once, step by step, and say "
                 "out loud what you're doing and why. I'll watch, and ask if something isn't clear.")
+    elif guide and guide.get("intro"):
+        # The topic was chosen when the meeting was made: the AI knows the problem and its fix from the first word.
+        apps = [a["name"] for a in pack.get("apps") or []]
+        where = f" Please share your screen, the window with {' and '.join(apps)}." if apps else \
+            " Please share your screen so I can see what you see."
+        text = f"Hi {name}! {guide['intro']}{where}"
     elif sess.get("returning"):
         r = sess["returning"]
         text = (f"Welcome back, {name}! Last time we worked on {r.get('last_topic') or 'your account'}. "

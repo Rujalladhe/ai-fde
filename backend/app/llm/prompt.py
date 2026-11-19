@@ -50,6 +50,10 @@ How you work:
 """
 
 
+def _app_name(pack: dict, app_id: str) -> str:
+    return next((a.get("name", app_id) for a in pack.get("apps") or [] if a["id"] == app_id), app_id)
+
+
 async def build(sid: str) -> str:
     static, dynamic = await build_parts(sid)
     return static + "\n\n" + dynamic
@@ -115,14 +119,8 @@ async def build_parts(sid: str) -> tuple[str, str]:
             parts.append("This is a FEATURE TOUR: be upbeat, explain what the feature does and why it helps them, give "
                          "a real example of when they'd use it, and answer questions about it.")
         step = state.current_step(sess, guide)
-        if guide.get("listen_first") and not sess.get("bot_listened") and sess.get("step_index", 0) == 0:
-            parts.append("FIRST, before step 1: call listen_to_bot so you both hear their bot. This doesn't need their "
-                         "screen, so do it even if it isn't shared yet (ask for the screen after the bot leaves). In that "
-                         "reply say ONE short sentence: you're bringing their bot into this call to listen together, and "
-                         "they can say something to it in Hindi when it greets them.")
-        ls = state.listening(sess)
-        if ls:
-            parts.append(f"{ls.get('name', 'Their bot')} is talking in the call right now: stay silent.")
+        if guide.get("intro"):
+            parts.append(f"WHAT YOU KNOW ABOUT THIS PROBLEM (cause and fix): {guide['intro']}")
         if step:
             tries = state.tries_for(sess)
             parts.append(
@@ -131,13 +129,20 @@ async def build_parts(sid: str) -> tuple[str, str]:
                 f"  Why it matters (explain it in your own words): {step.get('why') or '(explain from the product knowledge)'}\n"
                 f"  Simpler version: {step.get('simpler_hint', '')}\n"
                 f"  Where on screen: {step.get('where', '')}\n"
+                + (f"  Happens in the tab: {_app_name(pack, step['app'])}\n" if step.get("app") else "") +
                 f"  Screen shows success when it contains: {step.get('success_text') or '(judge from the screenshot)'}\n"
                 f"  Test for this step: {step.get('test_id') or 'none'}\n"
                 f"  Retries so far on this step: {tries} of 3")
         else:
             parts.append(f"ALL STEPS DONE. Closing message: {guide.get('done_message', '')}")
 
-    if sess.get("page_title"):
+    if pack.get("apps"):
+        from ..session import apps
+        here = apps.describe(sid, pack)
+        parts.append((f"SCREEN FACT: the customer is on the {here} tab (from the tab's address). " if here else "") +
+                     "Name only tabs, pages and buttons that are in the SCREEN FACT or the screen text; never guess "
+                     "which tab or page they're on.")
+    elif sess.get("page_title"):
         parts.append(f"The customer's screen is on: {sess['page_title']}")
     from ..vision import dom
     st = dom.states(sid)

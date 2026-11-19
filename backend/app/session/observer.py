@@ -246,6 +246,8 @@ async def _page_logic(sid: str, sess: dict, guide: dict | None, frame: dict, tit
             await remark(sid, sess, f"{target} is greyed out right now{why}.", key=f"disabled:{i}:{','.join(empty)}", gap=3)
             return
 
+    if step and step.get("app"):
+        return            # steps that say which app (tab) they're in: apps.py says where they are, exactly
     if not title or title == mem(sid).last_title:
         # Same page: the button they need may be below the fold.
         if step and step.get("page_text") and _same_page(title or "", step["page_text"]) \

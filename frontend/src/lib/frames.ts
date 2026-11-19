@@ -1,7 +1,7 @@
 /** Grab frames from the shared screen and send them to the backend (OCR + vision) the moment the screen changes.
- *  Checks every 400 ms on a 64x36 thumbnail (cheap). A real change uploads a frame (one at a time); tiny changes
+ *  Checks every 250 ms on a 64x36 thumbnail (cheap). A real change uploads a frame (one at a time); tiny changes
  *  (the mouse moving) only send a small "motion" number, so the AI can tell a customer who is searching around. */
-export function startFrameCapture(track: MediaStreamTrack, sid: string, everyMs = 400) {
+export function startFrameCapture(track: MediaStreamTrack, sid: string, everyMs = 250) {
   const video = document.createElement("video");
   video.muted = true;
   video.playsInline = true;

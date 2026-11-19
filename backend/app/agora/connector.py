@@ -3,7 +3,7 @@ checked for real.
 
 What the bot is set to comes from the screen the customer shares (Agent Studio's ASR / TTS panels and their params
 JSON, exact via the page snapshot, OCR otherwise). Then real checks: Murf's voice catalog (does this voice work on
-FALCON, does it speak Hindi), and the real test brings the PUBLISHED bot into the call (Agora pipeline join).
+FALCON, does it speak Hindi), and the real test starts the PUBLISHED bot on Agora in a private channel.
 """
 import re
 import time
@@ -11,7 +11,7 @@ import time
 from ..integrations import murf
 
 ACCOUNT = "pizzaco"
-NEEDS_SID = True              # tests here need the meeting (they bring the bot into the call)
+NEEDS_SID = True              # tests here log to the session
 
 _seen: dict[str, dict] = {}   # account -> what the screen last showed about the bot's setup
 
@@ -129,8 +129,8 @@ async def read_settings_summary(account_id: str) -> dict:
 
 
 async def test_bot_speaks_hindi(account_id: str, sid: str) -> dict:
-    """The real test: the setup must be right (as seen on screen + Murf's catalog), and published; then the
-    PUBLISHED bot joins this call and greets everyone, so they hear it."""
+    """The real test: the setup must be right (as seen on screen + Murf's catalog) and published; then Agora must
+    start the PUBLISHED bot (in a private test channel: nobody hears it)."""
     from . import customer_bot  # local import: avoid cycle
     cfg = seen(account_id)
     left = []
@@ -147,13 +147,12 @@ async def test_bot_speaks_hindi(account_id: str, sid: str) -> dict:
         left.append("the fix isn't published yet: click Re-Publish Agent at the top right, then Publish Agent")
     if left:
         return {"passed": False, "fixable": True, "detail": "Not ready yet: " + "; ".join(left) + "."}
-    res = await customer_bot.visit(sid, reason="test")
-    if not res.get("joined"):
-        return {"passed": False, "detail": f"Your bot couldn't join the call: {res.get('error', 'unknown error')}"}
-    said = f" It said: \"{res['said'][0]}\"." if res.get("said") else ""
-    heard = f" It understood you: \"{res['heard'][-1]}\"." if res.get("heard") else ""
+    res = await customer_bot.check_published(sid)
+    if not res.get("started"):
+        return {"passed": False, "detail": f"Agora couldn't start your published bot: "
+                                           f"{res.get('error') or res.get('status') or 'unknown error'}"}
     ears = " Its ears are set to Hindi." if asr_is_hindi(cfg.get("asr_language")) else ""
-    return {"passed": True, "detail": (f"Your published bot joined the call through Agora.{said}{heard}{voice_note}"
+    return {"passed": True, "detail": (f"Agora started your published bot in {res['ms']} milliseconds.{voice_note}"
                                        f"{ears}").strip()}
 
 

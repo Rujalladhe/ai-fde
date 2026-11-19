@@ -96,45 +96,39 @@ async def _session():
     return s["_id"]
 
 
-async def test_ai_is_silent_while_the_customers_bot_talks(monkeypatch):
+async def test_ai_is_silent_while_a_voice_sample_plays(monkeypatch):
     sid = await _session()
     spoken = []
     monkeypatch.setattr(voice, "say_only", lambda *a, **k: spoken.append(a))
     import time
-    await state.update(sid, {"listening": {"active": True, "what": "bot", "name": "PizzaCo Hindi Bot",
-                                           "since": time.time() - 10, "until": time.time() + 20}})
-    out = [c async for c in brain.respond(sid, [{"role": "user", "content": "मुझे एक मार्गरीटा चाहिए"}])]
+    await state.update(sid, {"listening": {"active": True, "what": "sample", "name": "en-IN-samar (Hindi)",
+                                           "since": time.time(), "until": time.time() + 5}})
+    out = [c async for c in brain.respond(sid, [{"role": "user", "content": "wow"}])]
     assert out == []                                                  # empty reply: Agora says nothing
     await voice.say(sid, "Nice, that worked.")
     assert spoken == []
-    tr = (await state.get_session(sid))["transcript"]
-    assert tr[-1]["role"] == "customer" and tr[-1]["text"].startswith("(to PizzaCo Hindi Bot)")
-    ended = []
-    monkeypatch.setattr(customer_bot, "end_now", lambda s: ended.append(s))
-    _ = [c async for c in brain.respond(sid, [{"role": "user", "content": "ठीक है, बस"}])]
-    assert ended == [sid]                                             # "theek hai, bas" sends the bot away
     await state.update(sid, {"listening": None})
     assert state.listening(await state.get_session(sid)) is None
 
 
-async def test_the_real_test_says_whats_left_then_brings_the_bot_in(monkeypatch):
+async def test_the_real_test_says_whats_left_then_checks_the_published_bot_privately(monkeypatch):
     sid = await _session()
-    visits = []
+    checks = []
 
-    async def fake_visit(s, reason="listen", seconds=None):
-        visits.append(reason)
-        return {"joined": True, "status": "RUNNING", "seconds": 12.0, "said": ["नमस्ते!"],
-                "heard": ["मुझे एक मार्गरीटा चाहिए"]}
-    monkeypatch.setattr(customer_bot, "visit", fake_visit)
+    async def fake_check(s):
+        checks.append(s)
+        return {"started": True, "status": "RUNNING", "ms": 1300}
+    monkeypatch.setattr(customer_bot, "check_published", fake_check)
     # Still broken on screen: English ears, American voice, not published -> says what's left, no escalation.
     connector.remember("pizzaco", '"language": "en"\nVoice\nen-US-matthew\nLocale\nen-US\nUnpublished changes')
     r = await tools.run_tool(sid, "run_test", {"test_id": "bot_speaks_hindi"})
     assert r["passed"] is False and r["fixable"] and "escalated" not in r
-    assert "English" in r["detail"] and "Matthew" in r["detail"] and "Re-Publish" in r["detail"] and visits == []
-    # Fixed and published -> the published bot joins the call.
+    assert "English" in r["detail"] and "Matthew" in r["detail"] and "Re-Publish" in r["detail"] and checks == []
+    # Fixed and published -> Agora starts the published bot (private channel; nobody joins the meeting).
     connector.remember("pizzaco", '"language": "hi"\nVoice\nen-IN-samar\nLocale\nhi-IN\nAgent published successfully!')
     r = await tools.run_tool(sid, "run_test", {"test_id": "bot_speaks_hindi"})
-    assert r["passed"] is True and visits == ["test"] and "en-IN-samar" in r["detail"] and "मार्गरीटा" in r["detail"]
+    assert r["passed"] is True and checks == [sid] and "en-IN-samar" in r["detail"] and "1300" in r["detail"]
+    assert (await state.get_session(sid)).get("listening") is None      # the meeting never had the bot in it
 
 
 async def test_steps_advance_on_the_screen_and_end_with_the_real_test(monkeypatch):
@@ -146,9 +140,9 @@ async def test_steps_advance_on_the_screen_and_end_with_the_real_test(monkeypatc
     monkeypatch.setattr(voice, "say", fake_say)
     monkeypatch.setattr(watcher.voice, "say", fake_say)
 
-    async def fake_visit(s, reason="listen", seconds=None):
-        return {"joined": True, "status": "RUNNING", "seconds": 10.0, "said": [], "heard": []}
-    monkeypatch.setattr(customer_bot, "visit", fake_visit)
+    async def fake_check(s):
+        return {"started": True, "status": "RUNNING", "ms": 1200}
+    monkeypatch.setattr(customer_bot, "check_published", fake_check)
 
     async def frame(lines):
         f = await ocr.store_frame(sid, screen(lines))
@@ -170,6 +164,45 @@ async def test_steps_advance_on_the_screen_and_end_with_the_real_test(monkeypatc
     s = await state.get_session(sid)
     assert s["test_results"][-1]["passed"] and s["mode"] == "done"
     assert any("Wait, I'll test it" in t for t in said) and any("The test passed" in t for t in said)
+
+
+async def test_knows_the_problem_from_the_first_word():
+    from app.session import language
+    s = await state.create_session("agora-console", "Priya", "agora-murf-hindi-fix", "pizzaco")
+    g = await language.greeting(s)
+    assert g.startswith("Hi Priya! I know this one.") and "English" in g and "Agora Console and Murf" in g
+    sid = (await _session())
+    await state.update(sid, {"guide_id": None})
+    r = await tools.run_tool(sid, "select_guide", {"guide_id": "agora-murf-hindi-fix"})
+    assert "I know this one" in r["say_first"] and "listen" not in str(r)
+
+
+async def test_says_at_once_which_tab_they_are_on(monkeypatch):
+    from app.session import apps
+    sid = await _session()
+    await state.update(sid, {"agent_id": "agent-1"})
+    said = []
+
+    async def fake_say(s, text, interrupt=False):
+        said.append(text)
+
+    async def no_cut(s):
+        return False
+    monkeypatch.setattr(apps.voice, "say", fake_say)
+    monkeypatch.setattr(apps.voice, "cut_in", no_cut)
+    apps.forget(sid)
+    pack = await apps._pack("agora-console")
+    assert apps.from_url(pack, "https://murf.ai/api/dashboard") == "murf"
+    assert apps.from_url(pack, "https://console.agora.io/agents/x?tab=models") == "agora"
+    assert apps.from_text(pack, "Streaming Voices FALCON 2\nCopy Voice Parameters\nVoice Library") == "murf"
+    assert apps.from_text(pack, "TTS\nMurf only supports BYOK\nTTS params JSON\nRefine the preview voice") == "agora"
+    assert apps.from_text(pack, "Code  File  Edit  Selection  View") is None          # some other app: say nothing
+    await apps.on_url(sid, "agora-console", "https://murf.ai/api/dashboard")          # step 1 is in Agora
+    assert said == ["You're on Murf right now. This step is in the Agora Console tab, so switch to that one."]
+    await apps.on_url(sid, "agora-console", "https://murf.ai/api/dashboard?x=1")      # same app: nothing new
+    await apps.on_url(sid, "agora-console", "https://console.agora.io/agents")
+    assert said[-1].startswith("Now you're on Agora Console. Open PizzaCo Hindi Bot") and len(said) == 2
+    assert apps.current(sid) == "agora"
 
 
 def test_talking_about_a_language_is_not_asking_the_ai_to_switch():

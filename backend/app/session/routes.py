@@ -398,6 +398,9 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
                     fire(pinpoint.on_click(sid, msg["target"][:200]))
                 elif msg.get("type") == "dom" and isinstance(msg.get("snap"), dict):
                     fire(dom.on_snapshot(sid, msg["snap"]))
+                    if sess and isinstance(msg["snap"].get("url"), str):
+                        from . import apps   # which app's tab just came to the front: ~0.2 s after the switch
+                        fire(apps.on_url(sid, sess["pack_id"], msg["snap"]["url"]))
                 elif msg.get("type") == "recorded" and isinstance(msg.get("action"), dict):
                     fire(recorder.on_action(sid, msg["action"]))
     except Exception:  # disconnect (any flavour)
