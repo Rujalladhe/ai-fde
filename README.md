@@ -129,7 +129,7 @@ It builds the trunk, imports the number into Agora, and writes the rest into `.e
   interrupt API stops the line, and the AI reacts: "Oh, you're already there. Great. Now, click the Email tab."
   Measured on real Agora calls (headless Chrome as the customer): silent **9-39 ms after a click** (extension) or
   **~340 ms after a screen change** (OCR), next line **1.0-1.3 s** after the action; nothing of the old line was heard
-  and nothing of the new one was cut, in 10 of 10 actions with the final code. A deliberate stop is never "resumed".
+  and nothing of the new one was cut, in 6 of 6 actions with the final code. A deliberate stop is never "resumed".
   Typos are pointed out only once the customer stops typing (no "it ends in dot co" while they type the m).
 - **Talks like an engineer, not a command line:** replies are 2-4 short sentences: what it sees, ONE step, and why it
   matters or what comes next. Questions get a real answer, a found cause is explained in plain words, the test is
