@@ -25,6 +25,10 @@ async def greeting(sess: dict) -> str:
     if sess.get("kind") == "teach":
         text = (f"Hi {name}, I'm ready to learn. Share your screen, then do the task once, step by step, and say "
                 "out loud what you're doing and why. I'll watch, and ask if something isn't clear.")
+    elif sess.get("noticed") and sess.get("phase") == "confirm":
+        # Help before the ticket: the extension saw them stuck and they clicked "Yes, help me" (session/assist.py).
+        from .assist import greeting_line
+        text = greeting_line(sess, pack)
     elif sess.get("ticket_summary") and sess.get("phase") == "confirm":
         # Ticket first, like a support engineer opening the call: who I am, what you wrote, is that it?
         summary = sess["ticket_summary"].rstrip()

@@ -12,6 +12,7 @@ from .learn.routes import router as learn_router
 from .llm.endpoint import router as llm_router
 from .packs.routes import router as packs_router
 from .packs.seed import seed
+from .session.assist import router as assist_router
 from .session.routes import router as session_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -43,6 +44,7 @@ async def tunnel_guard(request, call_next):
 
 app.include_router(llm_router)
 app.include_router(session_router)
+app.include_router(assist_router)
 app.include_router(packs_router)
 app.include_router(invoiceflow_router)
 app.include_router(learn_router)

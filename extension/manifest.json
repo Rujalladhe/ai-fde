@@ -38,6 +38,20 @@
       ],
       "run_at": "document_idle",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "exclude_matches": [
+        "http://localhost:5173/agent/*",
+        "http://localhost:5173/teach/*",
+        "http://localhost:5173/oncall*"
+      ],
+      "js": [
+        "assist.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "action": {

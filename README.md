@@ -102,6 +102,24 @@ The customer is treated as a first-time user: the AI leads, they barely talk, an
 Settings: `POINTER_ALWAYS` (false), `INSTANT_CLIPS`, `INSTANT_FILLER`, `CLAUDE_THINKING` (false), `AUTO_PLAN` (true),
 `MURF_RATE` (-5), `AGORA_GEOFENCE` (off). Reload the extension (0.9.0) in `chrome://extensions`.
 
+## Help before the ticket: the AI notices you're stuck
+
+The extension (`extension/assist.js`) watches pages of products that have a pack, only while no call is open, and
+offers help the way a person looking over your shoulder would. A small card says "Stuck? I can help." (in Hindi on a
+Hindi browser) when it sees one of these:
+- **The same button clicked 3 times in 20 s and nothing on the page changes** (or it's greyed out).
+- **An error message right after you do something, twice in 3 minutes.** It quotes the page's own error.
+- **Going in circles:** back on pages you've already seen 3 times in 2 minutes.
+
+Nothing leaves the browser until the customer clicks **Yes, help me**. That opens a meeting
+(`GET /api/assist/start`, `session/assist.py`) made the same way as "Create meeting link". What was seen becomes the
+ticket, so the fix guide is picked before the call. The AI opens with facts, not a guess: "Hi! I'm the InvoiceFlow AI
+support engineer. I noticed the error "Invoice failed: Sender domain acme-invoces.com is not verified" came up 2 times
+when you clicked "Create and send", so I came to help. Is that the problem?" "Haan" starts the fix. **No thanks**
+keeps it quiet on that site for 10 minutes; the card never shows while a meeting tab is open. The extension learns
+which sites have a pack when any ImplementAI page is opened (`/api/assist/sites`). To try it: open the home page once,
+then on InvoiceFlow (`/app/invoices`) send an invoice twice. Checked in Chrome for Testing with the unpacked extension.
+
 ## Pointing at the screen (no changes to the SaaS product)
 
 - **Pointer on the real page:** our Chrome extension in `extension/` (load it unpacked from `chrome://extensions`). It
