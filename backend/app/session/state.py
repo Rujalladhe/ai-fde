@@ -103,6 +103,9 @@ async def add_transcript(sid: str, role: str, text: str) -> None:
     if not text or not text.strip():
         return
     line = {"ts": now(), "role": role, "text": text.strip()}
+    if role in ("customer", "expert"):
+        from . import talk  # local import: avoid cycle
+        talk.heard(sid)
     await get_db().sessions.update_one({"_id": sid}, {"$push": {"transcript": line}})
     await hub.publish(sid, "transcript", line)
 

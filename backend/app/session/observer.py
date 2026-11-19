@@ -76,8 +76,11 @@ def _quiet_enough(sid: str, sess: dict, gap: float = REMARK_GAP_S) -> bool:
         return False
     if now - pinpoint.last_ack_at.get(sid, 0) < 4:
         return False
+    from . import talk  # local import: avoid cycle
     tr = sess.get("transcript") or []
-    return not tr or now - tr[-1]["ts"] >= QUIET_AFTER_SPEECH_S
+    if tr and tr[-1]["role"] != "ai" and now - tr[-1]["ts"] < QUIET_AFTER_SPEECH_S:
+        return False
+    return talk.quiet(sid, tr)        # nobody talking (real audio levels), and the AI's last line has finished
 
 
 async def remark(sid: str, sess: dict, text: str, key: str | None = None, gap: float = REMARK_GAP_S,
@@ -334,6 +337,36 @@ async def tick(sid: str) -> None:
             m.last_change = now          # wait another 20 s before the next nudge
     except Exception:
         log.exception("observer tick failed")
+
+
+async def check_unheard(sid: str) -> bool:
+    """The customer talked (their mic level says so) at least twice, but speech recognition returned nothing:
+    probably the wrong language or a bad mic. In another language -> switch to English; in English -> ask again."""
+    from . import language, talk  # local import: avoid cycle
+    from .. import i18n
+    sess = await state.get_session(sid)
+    if not sess or not sess.get("agent_id") or sess.get("mode") not in ("guiding", "waiting_expert", "investigating"):
+        return False
+    t = talk.get(sid)
+    now = time.time()
+    t.unheard = [x for x in t.unheard if now - x < 45]
+    if len(t.unheard) < 2 or t.customer or t.ai or now - t.unheard[-1] < 1.2:
+        return False
+    t.unheard.clear()
+    if not i18n.is_english(sess.get("language")):
+        name = i18n.lang(sess.get("language"))["name"]
+        text = (f"Sorry, I'm having trouble understanding you in {name}, so I'll switch to English. "
+                "You can pick another language at the top of the page any time.")
+        await state.add_transcript(sid, "ai", text)
+        await voice.say_only(sid, text)
+        await state.add_event(sid, "language", f"Customer spoke but nothing was recognised in {name}: switching to English")
+        await language.switch(sid, "en", delay_s=7)
+    else:
+        await state.add_event(sid, "unclear", "Customer spoke but nothing was recognised")
+        await voice.say(sid, "Sorry, I couldn't catch that. Could you say it again, a bit closer to the mic? "
+                             "You can also type in the box below.")
+    mem(sid).last_remark = now
+    return True
 
 
 async def inspect(sid: str, question: str) -> str:

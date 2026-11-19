@@ -41,6 +41,10 @@ async def _nag_loop(sid: str) -> None:
             last_ask = time.time()
             await asyncio.sleep(4)
             continue
+        if await observer.check_unheard(sid):       # talking but not understood: fix that before anything else
+            last_ask = time.time()
+            await asyncio.sleep(4)
+            continue
         if sess["mode"] == "guiding" and not sess.get("screen_shared") and time.time() - last_ask > NAG_EVERY_S:
             n = sess.get("share_asks", 0)
             if n >= len(SHARE_ASKS):

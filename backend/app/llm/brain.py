@@ -123,7 +123,7 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
     if not event:
         await state.add_transcript(sid, "customer", user_text)
         # "Can you speak Hindi?" -> switch voice + ears (the agent re-joins after this short reply is spoken).
-        want = i18n.requested_language(user_text)
+        want = i18n.requested_language(user_text, sess.get("language"))
         if want and want != (sess.get("language") or "en"):
             await language.switch(sid, want, delay_s=5)
             messages = _append_note(messages, f"[The language is being switched to {i18n.lang(want)['name']} right now. "

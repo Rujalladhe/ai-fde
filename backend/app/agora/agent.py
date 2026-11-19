@@ -41,7 +41,7 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
             # The customer can still stop the AI by talking ("wait, where?"), but only with real speech:
             # a cough, a keyboard or a TV in the room lasts less than interrupt_while_speaking_ms.
             "interruption": {"enable": True, "mode": "start_of_speech"},
-            "asr": {"language": lang["asr"], "vendor": "ares", "params": {}},
+            "asr": {"language": i18n.asr_language(language), "vendor": "ares", "params": {}},
             "llm": {
                 "url": f"{s.public_base_url.rstrip('/')}/llm/{session_id}/chat/completions",
                 "api_key": llm_secret,

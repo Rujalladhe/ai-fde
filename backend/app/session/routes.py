@@ -49,6 +49,12 @@ class MotionIn(BaseModel):
     score: float = 0
 
 
+class TalkIn(BaseModel):
+    who: str             # "ai" | "customer"
+    talking: bool
+    ms: int = 0          # how long the utterance lasted (sent when it ends)
+
+
 class PointIn(BaseModel):
     target: str = ""
 
@@ -198,6 +204,14 @@ async def motion(sid: str, body: MotionIn):
     """Tiny 'the mouse moved / nothing changed' signal from the browser (no image)."""
     from . import observer
     observer.on_motion(sid, body.score)
+    return {"ok": True}
+
+
+@router.post("/api/sessions/{sid}/talk")
+async def talking(sid: str, body: TalkIn):
+    """Who is talking (Agora audio levels on the meeting page). The AI waits for quiet before volunteering a remark."""
+    from . import talk
+    talk.report(sid, body.who, body.talking, body.ms)
     return {"ok": True}
 
 

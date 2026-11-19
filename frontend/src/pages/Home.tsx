@@ -11,7 +11,7 @@ export default function Home() {
   const [packId, setPackId] = useState("invoiceflow");
   const [guideId, setGuideId] = useState("");
   const [name, setName] = useState("Dana");
-  const [language, setLanguage] = useState("en");
+  const [language, setLanguage] = useState("");   // "" = auto: a returning customer's language, else English
   const langs = useLanguages();
   const [learned, setLearned] = useState<{ lessons_applied: number; calls_reviewed: number; guides_learned: number } | null>(null);
   const [created, setCreated] = useState<{ _id: string; account_id: string | null } | null>(null);
@@ -28,7 +28,7 @@ export default function Home() {
   async function start() {
     setError("");
     try {
-      const s = await api("/api/sessions", { method: "POST", json: { pack_id: packId, guide_id: guideId || null, customer_name: name, language } });
+      const s = await api("/api/sessions", { method: "POST", json: { pack_id: packId, guide_id: guideId || null, customer_name: name, language: language || null } });
       setCreated(s);
     } catch (e: any) { setError(e.message); }
   }
@@ -73,6 +73,7 @@ export default function Home() {
             </label>
             <label>Language the AI starts in (the customer can switch any time)
               <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                <option value="">Auto: remembered language, otherwise English</option>
                 {langs.map((l) => <option key={l.code} value={l.code}>{l.native}{l.native !== l.name ? ` · ${l.name}` : ""}</option>)}
               </select>
             </label>

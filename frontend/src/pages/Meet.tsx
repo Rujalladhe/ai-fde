@@ -43,9 +43,48 @@ export default function Meet() {
 
   useEffect(() => () => { stopFrames.current?.(); leaveCall(call.current); }, []);
 
+  // Who is talking, from Agora's live audio levels: the AI's voice and the customer's mic. The server uses it so the
+  // AI never talks over anyone, and to notice speech that recognition missed (wrong language, bad mic).
+  useEffect(() => {
+    if (!joined) return;
+    type Sp = { talking: boolean; start: number; lastLoud: number; loudSince: number };
+    const ai: Sp = { talking: false, start: 0, lastLoud: 0, loudSince: 0 };
+    const me: Sp = { talking: false, start: 0, lastLoud: 0, loudSince: 0 };
+    const send = (who: string, talking: boolean, ms = 0) =>
+      fetch(`/api/sessions/${sid}/talk`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ who, talking, ms: Math.round(ms) }) }).catch(() => {});
+    const step = (who: "ai" | "customer", sp: Sp, level: number, threshold: number, blocked: boolean) => {
+      const now = Date.now();
+      if (level > threshold && !blocked) {
+        if (!sp.loudSince) sp.loudSince = now;
+        sp.lastLoud = now;
+        if (!sp.talking && now - sp.loudSince >= 150) {
+          sp.talking = true; sp.start = sp.loudSince; send(who, true);
+          if (who === "ai") setAiSpeaking(true);
+        }
+      } else {
+        sp.loudSince = 0;
+        if (sp.talking && now - sp.lastLoud > 700) {
+          sp.talking = false; send(who, false, sp.lastLoud - sp.start);
+          if (who === "ai") setAiSpeaking(false);
+        }
+      }
+    };
+    const id = window.setInterval(() => {
+      let aiLevel = 0, micLevel = 0;
+      try { aiLevel = agentAudio.current?.getVolumeLevel() ?? 0; } catch {}
+      try { micLevel = muted ? 0 : call.current?.mic?.getVolumeLevel() ?? 0; } catch {}
+      step("ai", ai, aiLevel, 0.03, false);
+      // While the AI talks (and just after), the mic may pick up its echo: don't count that as the customer.
+      step("customer", me, micLevel, 0.12, ai.talking || Date.now() - ai.lastLoud < 400);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [joined, muted, sid]);
+
+  const agentAudio = useRef<IAgoraRTCRemoteUser["audioTrack"] | null>(null);
   const onUser = (u: IAgoraRTCRemoteUser, kind: string, on: boolean) => {
     if (!call.current) return;
-    if (u.uid === call.current.info.agent_uid && kind === "audio") setAiSpeaking(on);
+    if (u.uid === call.current.info.agent_uid && kind === "audio") agentAudio.current = on ? u.audioTrack || null : null;
     if (u.uid === call.current.info.human_uid && kind === "audio") setHumanIn(on);
   };
 

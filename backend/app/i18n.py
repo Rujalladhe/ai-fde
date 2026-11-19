@@ -60,6 +60,16 @@ def lang(code: str | None) -> dict:
     return LANGS.get(code or "en") or LANGS["en"]
 
 
+def asr_language(code: str | None) -> str:
+    """What Agora ARES listens for. Non-English sessions ALSO recognise English (ARES accepts a comma-separated list,
+    docs: ai/models/asr/ares.md), so a customer who answers in English isn't met with silence."""
+    l = lang(code)
+    if is_english(code):
+        return l["asr"]
+    english = "en-IN" if l["asr"].endswith("-IN") else "en-US"
+    return f"{l['asr']},{english}"
+
+
 def tts_params(code: str | None) -> dict:
     l = lang(code)
     return {"voiceId": l["voice"] or get_settings().murf_voice_id, "locale": l["locale"]}
@@ -101,10 +111,27 @@ _SWITCH = re.compile(
     r"\b(?:speak|talk|switch(?:\s+to)?|change(?:\s+(?:the\s+)?language)?\s+to|in|use)\s+([A-Za-z]+)\b", re.I)
 
 
-def requested_language(utterance: str) -> str | None:
-    """'Can you speak Hindi?' / 'switch to Arabic' -> 'hi' / 'ar'. Only for explicit language names."""
-    for m in _SWITCH.finditer(utterance or ""):
+# Language names as people say them in their own language/script ("इंग्लिश मध्ये बोला", "انجليزي من فضلك").
+_NATIVE = {
+    "इंग्लिश": "en", "इंग्रजी": "en", "अंग्रेजी": "en", "अंग्रेज़ी": "en", "ইংরেজি": "en", "ஆங்கிலம்": "en",
+    "ఇంగ్లీష్": "en", "ಇಂಗ್ಲಿಷ್": "en", "انجليزي": "en", "الإنجليزية": "en", "الانجليزية": "en", "inglés": "en",
+    "anglais": "en", "englisch": "en",
+    "हिंदी": "hi", "हिन्दी": "hi", "मराठी": "mr", "தமிழ்": "ta", "తెలుగు": "te", "ಕನ್ನಡ": "kn", "বাংলা": "bn",
+    "عربي": "ar", "العربية": "ar", "عربية": "ar", "español": "es", "français": "fr", "deutsch": "de",
+}
+
+
+def requested_language(utterance: str, current: str | None = None) -> str | None:
+    """'Can you speak Hindi?' / 'switch to Arabic' / 'इंग्लिश मध्ये बोला' -> 'hi' / 'ar' / 'en'.
+    Only explicit language names; a native-script name counts in a short sentence that names another language."""
+    text = utterance or ""
+    for m in _SWITCH.finditer(text):
         code = _ALIASES.get(m.group(1).lower())
         if code:
             return code
+    if len(text.split()) <= 8:
+        low = text.lower()
+        for word, code in _NATIVE.items():
+            if word in low and code != (current or "en").split("-")[0]:
+                return code
     return None
