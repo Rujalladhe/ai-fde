@@ -3,6 +3,7 @@ import secrets
 import time
 from typing import Any
 
+from .. import trace
 from ..db import get_db
 from ..ws import hub
 
@@ -102,6 +103,7 @@ async def update(sid: str, fields: dict[str, Any], publish: bool = True) -> dict
 
 async def add_event(sid: str, kind: str, text: str, data: dict | None = None) -> None:
     ev = {"ts": now(), "kind": kind, "text": text, "data": data or {}}
+    trace.write(sid, "event", event=kind, text=text, data=data or {})
     await get_db().sessions.update_one({"_id": sid}, {"$push": {"events": ev}})
     await hub.publish(sid, "event", ev)
 
@@ -110,6 +112,7 @@ async def add_transcript(sid: str, role: str, text: str) -> None:
     if not text or not text.strip():
         return
     line = {"ts": now(), "role": role, "text": text.strip()}
+    trace.write(sid, "say", role=role, text=line["text"])
     if role in ("customer", "expert"):
         from . import talk  # local import: avoid cycle
         talk.heard(sid)

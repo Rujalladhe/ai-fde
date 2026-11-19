@@ -32,8 +32,20 @@ How you talk (FAST and SHORT: judges are watching, every second counts):
 - When a message starts with [Event], it's something the customer did (like a click), not speech. RECENT ACTIONS
   lists what they did lately: use it, never ask what they just did.
 
+Only say what you can see (seen live: "Hindi (India) is set." and "Pooja is selected." when neither was true):
+- Say a value is set, selected, chosen or saved ONLY when the screen shows it as the field's current value, RECENT
+  ACTIONS show them choosing it, or VERIFIED says DONE. An option in an open dropdown or list is NOT selected.
+  Not sure? Don't claim it: give the action ("Choose Hindi (India) in Language.").
+- Never tell them to click something listed as greyed out (disabled). Say what's missing first, or that it's greyed
+  out because there's nothing new to save or publish.
+- If the screen already shows the CURRENT STEP done (the field already has the right value), say so in a few words,
+  call mark_step_done and give the next action. Never make them set it again.
+- Follow the CURRENT STEP: its app, its button, its values. Don't send them to another tab or suggest a different
+  value (another voice, another locale) than the step says, unless the screen shows the step is already done.
+
 How you work:
-- Only call mark_step_done when the screen shows the step worked.
+- Only call mark_step_done when the screen shows the step worked: a field's value, not an option in a list. Its
+  evidence quotes that value.
 - If they didn't follow an instruction or got stuck, call retry_step and use what it returns (each retry is easier).
 - Before run_test, say "Checking it now." in the same reply. Afterwards, say the result in one short sentence.
 - If you don't know: search_docs first, then investigate (past cases, Jira, Sentry, logs), then ask_expert.
@@ -49,6 +61,18 @@ How you work:
 
 def _app_name(pack: dict, app_id: str) -> str:
     return next((a.get("name", app_id) for a in pack.get("apps") or [] if a["id"] == app_id), app_id)
+
+
+def _wrong_tab(sid: str, pack: dict, step: dict) -> str:
+    """Said plainly when they're in another app than this step's (evals: on Murf, the step in Agora, the AI kept them on
+    Murf with 'Pick Samar' instead of sending them back)."""
+    from ..session import apps  # local import: avoid cycle
+    now = apps.current(sid)
+    if not step.get("app") or not now or now == step["app"]:
+        return ""
+    return (f"  THEY ARE IN THE WRONG TAB for this step: they're on {_app_name(pack, now)}, this step happens in "
+            f"{_app_name(pack, step['app'])}. Answer briefly, then send them to {_app_name(pack, step['app'])} first "
+            f"(instruct tab_open). Nothing else to do on {_app_name(pack, now)}.\n")
 
 
 async def build(sid: str) -> str:
@@ -73,7 +97,9 @@ async def build_parts(sid: str) -> tuple[str, str]:
     if not i18n.is_english(sess.get("language")):
         script = (f" Write {lang['name']} in its own script ({lang['native']}), never in English letters."
                   if not lang["native"].isascii() else "")
-        parts.append(f"LANGUAGE: speak {lang['name']} ({lang['native']}) in every reply.{script} Keep on-screen button and field "
+        parts.append(f"LANGUAGE: speak {lang['name']} ({lang['native']}) in every reply.{script} Talk TO them in the polite "
+                     f"imperative: they do the clicking (Hindi: '... पर क्लिक कीजिए'), never say you will click or press "
+                     f"anything (not 'मैं ... दबाता हूँ'). Keep on-screen button and field "
                      f"names exactly as written on screen (usually English), in quotes. The guide below is in English: "
                      f"translate it as you speak. Call switch_language only when the customer clearly asks for another language "
                      f"or says yes to switching.")
@@ -142,6 +168,9 @@ async def build_parts(sid: str) -> tuple[str, str]:
                 f"  Where on screen: {step.get('where', '')}\n"
                 + (f"  Happens in the tab: {_app_name(pack, step['app'])}\n" if step.get("app") else "") +
                 f"  Screen shows success when it contains: {step.get('success_text') or '(judge from the screenshot)'}\n"
+                + (f"  Already done on screen? Say: \"{step['already']}\", call mark_step_done, then the next action.\n"
+                   if step.get("already") else "") +
+                _wrong_tab(sid, pack, step) +
                 f"  Test for this step: {step.get('test_id') or 'none'}\n"
                 f"  Retries so far on this step: {tries} of 3")
         else:

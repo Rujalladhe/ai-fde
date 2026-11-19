@@ -47,14 +47,29 @@ class AgentError(RuntimeError):
 
 
 async def ask(model_cls: type[T], system: str, content: list | str, run: dict | None = None,
-              effort: str = "medium", max_tokens: int = 8000) -> T:
-    """One structured call: Claude must return an instance of model_cls (validated by the SDK)."""
+              effort: str = "medium", max_tokens: int = 8000, sid: str | None = None, model: str | None = None) -> T:
+    """One structured call: Claude must return an instance of model_cls (validated by the SDK).
+    Logged locally (trace.py): to the call's log with sid, else to logs/llm_aux.jsonl."""
     if not enabled():
         raise AgentError("No ANTHROPIC_API_KEY: the agents need Claude.")
-    msg = await client().messages.parse(
-        model=get_settings().claude_model, max_tokens=max_tokens, system=system,
-        messages=[{"role": "user", "content": content}], output_format=model_cls,
-        output_config={"effort": effort})
+    import time
+    from .. import trace
+    t0 = time.time()
+    try:
+        msg = await client().messages.parse(
+            model=model or get_settings().claude_model, max_tokens=max_tokens, system=system,
+            messages=[{"role": "user", "content": content}], output_format=model_cls,
+            output_config={"effort": effort})
+    except Exception as e:
+        trace.write(sid, "llm_side", purpose=model_cls.__name__, system=system, input=trace.blocks(content),
+                    error=str(e)[:500], ms=round((time.time() - t0) * 1000))
+        raise
+    if trace.enabled():
+        out = msg.parsed_output
+        trace.write(sid, "llm_side", purpose=model_cls.__name__, system=system, input=trace.blocks(content),
+                    output=out.model_dump() if hasattr(out, "model_dump") else out, stop_reason=msg.stop_reason,
+                    usage={k: getattr(msg.usage, k, None) for k in ("input_tokens", "output_tokens")},
+                    ms=round((time.time() - t0) * 1000))
     if run is not None:
         u = msg.usage
         await get_db().agent_runs.update_one({"_id": run["_id"]}, {"$inc": {

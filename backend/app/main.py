@@ -16,6 +16,8 @@ from .session.assist import router as assist_router
 from .session.routes import router as session_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+from . import trace  # noqa: E402  (after basicConfig: adds backend/logs/app.log next to the console)
+trace.setup_file_logging()
 
 
 @asynccontextmanager

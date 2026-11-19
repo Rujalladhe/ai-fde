@@ -5,6 +5,7 @@ sent only when the screen text changed since Claude last saw it (OCR text otherw
 """
 import asyncio
 import base64
+import contextvars
 import io
 import logging
 import re
@@ -19,10 +20,109 @@ from ..db import get_db
 from ..session import intents, pinpoint, state
 from ..vision import ocr
 from . import prompt, tools
-from .. import i18n
+from .. import i18n, trace
 from ..session import language
 
 log = logging.getLogger("brain")
+_prompt_logged: dict[str, str] = {}
+
+# One answer per moment. Seen live (call 9234775d): Agora sent "...can you repeat" and, 0.5 s later, "...can you repeat
+# it?"; both got a full answer and an instruct ("Okay. Click Re-Publish Agent..." + "Sure. Click Re-Publish Agent...").
+# Each customer turn gets a number; a newer one makes the older answer stop before it speaks more or runs a tool.
+_turns: dict[str, int] = {}                           # sid -> number of the latest customer turn
+_TURN: contextvars.ContextVar[int | None] = contextvars.ContextVar("turn", default=None)
+
+
+def _new_turn(sid: str) -> int:
+    _turns[sid] = _turns.get(sid, 0) + 1
+    return _turns[sid]
+
+
+def superseded(sid: str, turn: int | None) -> bool:
+    return bool(turn and _turns.get(sid, turn) != turn)
+
+
+# Never tell them to click something greyed out. Seen live and in the evals (evals/cases.py greyed_out_is_not_clickable,
+# 0/3 with only a prompt rule): the step says "Click Re-Publish Agent", the button is disabled, and the model says it
+# anyway. A sentence like that is not spoken, an instruct on it is refused, and the model is told why.
+_CLICK_WORD = re.compile(r"\b(click|press|tap|hit)\b|क्लिक|दबाइए|दबाएँ", re.I)
+_GREY_WORD = re.compile(r"grey|gray|disabled|can'?t|cannot|not clickable|isn'?t clickable|nothing (new|to)|"
+                        r"ग्रे|बंद है|नहीं दब", re.I)
+
+
+def _greyed_now(sid: str) -> list[str]:
+    from ..vision import dom  # local import: avoid cycle
+    return dom.states(sid).get("disabled") or []
+
+
+def clicks_greyed(text: str, disabled: list[str]) -> str | None:
+    """The greyed-out control this sentence tells them to click (and doesn't say is greyed out), or None."""
+    if not disabled or not _CLICK_WORD.search(text or "") or _GREY_WORD.search(text):
+        return None
+    c = re.sub(r"[^a-z0-9@.]", "", text.lower())
+    for d in disabled:
+        dc = re.sub(r"[^a-z0-9@.]", "", d.lower())
+        if len(dc) >= 4 and dc in c:
+            return d
+    return None
+
+
+def not_on_page(sid: str, value: str) -> bool:
+    """True when the page snapshot (visible + scrolled-away parts) has nothing called `value`. Unknown -> False: with
+    only OCR (no extension), icons and small labels may be missed, so nothing is refused. Seen in the evals: instruct
+    on a 'Close' button or a 'Concierge' link that weren't there."""
+    from ..vision import dom  # local import: avoid cycle
+    snap = dom._snap.get(sid)
+    if not snap or not dom.confirmed(sid):
+        return False
+    texts = [re.sub(r"[^a-z0-9@.]", "", (i.get("text") or "").lower()) for i in snap["items"] + snap["offscreen"]]
+    for alt in (value or "").split("|"):
+        a = re.sub(r"[^a-z0-9@.]", "", alt.lower())
+        if a and any(t and (t == a or a in t or (t in a and len(t) >= max(3, len(a) // 2))) for t in texts):
+            return False
+    return True
+
+
+def _unsaid_instruction(spoken: str, tool_uses: list) -> str:
+    """A short line for an instruct call whose instruction the customer didn't hear ('' if it was said)."""
+    said = re.sub(r"[^a-z0-9@.]", "", (spoken or "").lower())
+    for b in tool_uses:
+        if b.name != "instruct" or not isinstance(b.input, dict):
+            continue
+        kind, value = b.input.get("expect"), str(b.input.get("value") or "").strip()
+        alts = [a.strip() for a in value.split("|") if a.strip()]
+        if not alts or any(len(c) >= 3 and c in said for c in (re.sub(r"[^a-z0-9@.]", "", a.lower()) for a in alts)):
+            continue
+        name = alts[0].split(" | ")[0]
+        if kind == "tab_open":
+            return f"Now go to the {name} tab."
+        if kind == "tab_closed":
+            return f"Now close the {name} tab."
+        if kind == "click":
+            return f"Now click {name}."
+        if kind == "typed":
+            return f"Now type in {name.partition('=')[0].strip()}."
+    return ""
+
+
+def _greyed_note(label: str) -> str:
+    return (f"['{label}' is greyed out (disabled) on their screen, so it can't be clicked: that wasn't said to them. "
+            "In one short sentence say why it's greyed out (nothing new to save or publish, or what's still missing) "
+            "and give a different next action.]")
+
+
+def _usage(u) -> dict:
+    return {k: getattr(u, k, None) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                             "cache_creation_input_tokens")}
+
+
+def _trace_prompt(sid: str, static: str) -> None:
+    """The long fixed part of the prompt, logged once per call (and again only if it changes)."""
+    import hashlib
+    h = hashlib.md5(static.encode("utf-8", "ignore")).hexdigest()[:12]
+    if _prompt_logged.get(sid) != h:
+        _prompt_logged[sid] = h
+        trace.write(sid, "prompt", hash=h, text=static)
 MAX_ROUNDS = 4
 MAX_TOKENS = 1024          # includes the model's brief thinking: 300 cut replies off mid-sentence. Length is set by the prompt
 HISTORY = 6                # messages of conversation sent per turn
@@ -165,7 +265,10 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
     if not event and not user_text.strip():
         return                         # no words recognised: nothing to answer (talk/observer handle "didn't catch that")
     plain_turn = True             # an ordinary question or answer (not a language check, not maybe-the-TV)
+    turn = None
     if not event:
+        turn = _new_turn(sid)
+        _TURN.set(turn)
         from ..session import talk, voice  # local import: avoid cycle
         heard_voice = talk.spoke_recently(sid)
         await state.add_transcript(sid, "customer", user_text)
@@ -195,6 +298,8 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         # The few short things first-time users say all the time ("ruko", "samajh nahi aaya", "ho gaya"): answered
         # at once, without the model, so the AI stays in charge of the call.
         intent = intents.classify(user_text) if sess["mode"] == "guiding" and not asked_lang else None
+        if intent:
+            trace.write(sid, "decision", what="intent", intent=intent, heard=user_text)
         if intent in ("wait", "confused", "done"):
             line, messages = await _intent_turn(sid, sess, intent, messages)
             if line == HANDLED:
@@ -210,6 +315,8 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             asked, phrase = True, ""                  # "kahan hai?" / "dikh nahi raha": what we were just talking about
         if asked and sess["mode"] != "done":
             label, on_screen = await pinpoint.resolve_label(sid, phrase)
+            trace.write(sid, "decision", what="pinpoint", heard=user_text, phrase=phrase, label=label,
+                        on_screen=on_screen)
             if label and on_screen:
                 line = await intents.line("pointing", sess.get("language"))     # a fixed line: no translation call
                 from ..ws import fire
@@ -242,6 +349,9 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
                                           "no acknowledgement first.]")
     gen = _claude(sid, sess, messages) if get_settings().anthropic_api_key else _scripted(sid, user_text, event)
     async for chunk in gen:
+        if superseded(sid, turn):
+            trace.write(sid, "decision", what="superseded", heard=user_text, said="".join(out))
+            break                         # they said more meanwhile: the newer turn answers instead
         out.append(chunk)
         yield chunk
     reply = "".join(out)
@@ -317,8 +427,14 @@ _META = re.compile(r"(current step|\bstep \d+\s*[:(]|\bthe customer\b|\bcustomer
                    r"recent actions|verified on|screen fact|"
                    # narrating its own bookkeeping (seen live: "Marking this step done.")
                    r"\bmarking\b[^.!?।]*\b(done|complete|completed|finished)\b|\bmark(ed)? (this|the|that) step\b|"
-                   r"\b(this|that) step (is )?(done|complete)|"
-                   r"\bi'?ll (call|mark|use|record)\b|\blet me (mark|call|record)\b)", re.I)
+                   r"\b(this|that|the) step (is )?(done|complete)|\bstep is (done|complete)|"
+                   r"\bi'?ll (call|mark|use|record)\b|\blet me (mark|call|record)\b|"
+                   # seen live (9234775d): "Mark it, then I'll move on." and "Click the red "CLICK THIS TAB" button"
+                   # (the extension's tab-flash title)
+                   r"\bmark it\b|\bi'?ll move on\b|click this tab|close this tab|🔴|👉|"
+                   # thinking aloud (evals: "Let me check the live state before the...", "Now, I'll look at the bot's
+                   # current version"): it isn't an action for them
+                   r"\b(let me|i'?ll|i will) (check|look at|confirm|verify)\b)", re.I)
 
 
 _ACK = re.compile(r"^\s*(yes|yeah|yep|okay|ok|sure|right|alright|got it|great|perfect|of course|hmm+|"
@@ -432,9 +548,12 @@ async def _confirm_turn(sid: str, sess: dict, user_text: str, messages: list[dic
     await state.add_event(sid, "ticket", "The customer explained the problem in their own words")
     note = ("[OPENING: you read out their ticket and asked whether that's the problem; their answer is above. "
             + ("They said it isn't, or not exactly. " if yn == "no" else "") +
-            "Work out their real problem from what they said (call select_guide when a guide fits; ask ONE short "
-            "question only if it's still unclear), then give the first instruction. If their screen isn't shared "
-            "yet, the first instruction is: click Present now, at the bottom.]")
+            "Work out their real problem from what they said ("
+            + ("the guide below was already chosen for their ticket: if that's still their problem, just follow it; "
+               "call select_guide only for a different problem, with that guide's id; " if guide else
+               "call select_guide when a guide fits, with its id; ")
+            + "ask ONE short question only if it's still unclear), then give the first instruction. If their screen "
+            "isn't shared yet, the first instruction is: click Present now, at the bottom.]")
     return "", _append_note(messages, note)
 
 
@@ -495,6 +614,7 @@ def _cap(spoken: str, text: str, max_sentences: int) -> tuple[str, bool]:
 
 async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:
     client = _client()
+    turn = _TURN.get()             # the customer turn this answers (None for events): a newer turn stops it
     from ..session import apps  # local import: avoid cycle
     app_at_start = apps.current(sid)
     static, dynamic = await prompt.build_parts(sid)
@@ -515,25 +635,51 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
     # they're spoken, so a model that narrates its plan ("Current step 1: ...") is never heard.
     think = {} if get_settings().claude_thinking else {"thinking": {"type": "disabled"}}
     drop_ack = time.time() - _acked.pop(sid, 0.0) < 5     # a filler was just said: no second acknowledgement
+    _trace_prompt(sid, static)
+    logged = 0                 # how much of convo is already in the log (each round logs only what's new)
+    disabled = _greyed_now(sid)    # greyed-out buttons on their page right now
     while rounds < MAX_ROUNDS:
+        blocked = ""               # this round told them to click a greyed-out button: not spoken
+        rejected = False
         sentences = _Sentences(drop_ack=drop_ack and rounds == 0 and not spoken)
+        t_req, t_first = time.time(), 0.0
+        trace.write(sid, "llm", phase="request", round=rounds, model=get_settings().claude_model,
+                    live_prompt=dynamic, messages=trace.messages(convo[logged:]))
+        logged = len(convo)
+        # The last round must speak: no more tools (evals: three look-at-the-screen tools in a row ran out of rounds
+        # and the customer heard "Sorry, give me a second.").
+        last = {"tool_choice": {"type": "none"}} if rounds == MAX_ROUNDS - 1 else {}
         try:
             async with client.messages.stream(
                 model=get_settings().claude_model, max_tokens=MAX_TOKENS, system=system,
-                tools=tools.SCHEMAS, messages=convo, output_config={"effort": "low"}, **think,
+                tools=tools.SCHEMAS, messages=convo, output_config={"effort": "low"}, **think, **last,
             ) as stream:
                 async for event in stream:
                     if event.type == "text":
+                        t_first = t_first or time.time()
                         if app_at_start is not None and apps.current(sid) != app_at_start:
                             # They switched tabs while this reply was being written: it describes a screen that's
                             # gone (apps.py has already said where they are now). Drop the rest. (From "unknown" to
                             # an app isn't a switch: that's just the first look.)
                             log.info("dropping a stale reply for %s (tab changed mid-reply)", sid)
+                            trace.write(sid, "llm", phase="dropped", round=rounds, reason="tab changed mid-reply",
+                                        spoken=spoken)
                             return
                         if capped:
                             continue
                         for sentence in sentences.feed(event.text):
+                            hit = clicks_greyed(sentence, disabled)
+                            if hit:
+                                blocked = hit
+                                trace.write(sid, "decision", what="not_spoken_greyed", sentence=sentence, label=hit)
+                                continue
                             piece, capped = _cap(spoken, sentence, max_sentences)
+                            if not piece and capped and _INSTRUCTION.search(sentence) \
+                                    and not _INSTRUCTION.search(spoken):
+                                piece = sentence    # the action is always said, even as one extra sentence
+                                spoken += piece
+                                yield piece
+                                break
                             if piece:
                                 spoken += piece
                                 yield piece
@@ -542,13 +688,20 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
                 final = await stream.get_final_message()
             if not capped:
                 rest = sentences.flush()
+                hit = clicks_greyed(rest, disabled) if rest else None
+                if hit:
+                    trace.write(sid, "decision", what="not_spoken_greyed", sentence=rest, label=hit)
+                    blocked, rest = hit, ""
                 if rest:
                     piece, capped = _cap(spoken, rest, max_sentences)
+                    if not piece and capped and _INSTRUCTION.search(rest) and not _INSTRUCTION.search(spoken):
+                        piece = rest                # the action is always said, even as one extra sentence
                     if piece:
                         spoken += piece
                         yield piece
-        except ValueError:
+        except ValueError as e:
             # Tool input JSON the SDK could not parse: re-issue the turn (bounded).
+            trace.write(sid, "llm", phase="error", round=rounds, error=f"bad tool JSON: {e}"[:300])
             json_retries += 1
             if json_retries > 1:
                 yield "Sorry, give me a second."
@@ -556,13 +709,19 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
             continue
         except anthropic.APIStatusError as e:
             log.warning("Claude error %s: %s", e.status_code, e.message)
+            trace.write(sid, "llm", phase="error", round=rounds, error=f"{e.status_code} {e.message}"[:300])
             await state.add_event(sid, "error", f"Claude error {e.status_code}")
             yield "Sorry, I had a hiccup. Could you say that again?"
             return
         except anthropic.APIConnectionError:
+            trace.write(sid, "llm", phase="error", round=rounds, error="connection")
             await state.add_event(sid, "error", "Claude unreachable")
             yield "Sorry, I lost my connection for a moment. Could you say that again?"
             return
+        trace.write(sid, "llm", phase="response", round=rounds, stop_reason=final.stop_reason,
+                    first_text_ms=round((t_first - t_req) * 1000) if t_first else None,
+                    total_ms=round((time.time() - t_req) * 1000), usage=_usage(final.usage),
+                    content=trace.blocks(final.content), spoken=spoken, capped=capped)
         rounds += 1
         await state.add_usage(sid, final.usage)
 
@@ -572,9 +731,17 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
             return
         tool_uses = [b for b in final.content if b.type == "tool_use"]
         if not tool_uses:
+            if blocked and rounds < MAX_ROUNDS:
+                # Its only instruction was to click a greyed-out button: ask again, with the reason.
+                convo.append({"role": "assistant", "content": final.content})
+                convo.append({"role": "user", "content": _greyed_note(blocked)})
+                continue
             return
         if final.stop_reason == "max_tokens":
             return   # a truncated tool input must not run
+        if superseded(sid, turn):
+            trace.write(sid, "decision", what="superseded_tools", tools=[b.name for b in tool_uses])
+            return                        # a newer turn is being answered: its tool calls win, not these
         yield " "
         convo.append({"role": "assistant", "content": final.content})
         results = []
@@ -583,14 +750,48 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
             await state.add_event(sid, "tool", f"AI used {b.name}", {"args": args})
             if b.name == "instruct":
                 args = {**args, "_said": spoken.strip()}
+                hit = clicks_greyed(f"click {args.get('value', '')}", disabled) \
+                    if args.get("expect") == "click" else None
+                if hit:
+                    rejected = True
+                    trace.write(sid, "tool", name=b.name, args=args, error=f"refused: '{hit}' is greyed out")
+                    results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": True,
+                                    "content": _greyed_note(hit)})
+                    continue
+                if args.get("expect") == "click" and not_on_page(sid, str(args.get("value", ""))):
+                    rejected = True
+                    trace.write(sid, "tool", name=b.name, args=args, error="refused: not on their page")
+                    results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": True, "content":
+                                    f"'{args.get('value')}' is not on their screen: nothing on the page is called "
+                                    "that. Don't send them looking for it. Use the exact visible text of something on "
+                                    "the screen, or say where to go first, and call instruct again."})
+                    continue
+            t_tool = time.time()
             try:
                 result = await tools.run_tool(sid, b.name, args)
                 results.append({"type": "tool_result", "tool_use_id": b.id, "content": tools.dumps(result)})
+                trace.write(sid, "tool", name=b.name, args=args, result=tools.dumps(result)[:1500],
+                            ms=round((time.time() - t_tool) * 1000))
             except Exception as e:  # a tool failure must not kill the call
                 log.exception("tool %s failed", b.name)
                 results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": True, "content": str(e)[:300]})
-        if spoken.strip() and all(b.name in FINAL_TOOLS for b in tool_uses):
+                trace.write(sid, "tool", name=b.name, args=args, error=str(e)[:500],
+                            ms=round((time.time() - t_tool) * 1000))
+        unsaid = _unsaid_instruction(spoken, tool_uses) \
+            if not (blocked or rejected or _INSTRUCTION.search(spoken)) else ""
+        if unsaid:
+            # The instruction went to instruct but wasn't said: the two allowed sentences were spent confirming
+            # (evals: "Yes, those are Hindi voices. Samar is the one we want." + instruct(tab_open Agora), and they
+            # never heard where to go). Say it.
+            line = await i18n.translate(unsaid, sess.get("language")) if not i18n.is_english(sess.get("language")) \
+                else unsaid
+            trace.write(sid, "decision", what="said_unsaid_instruction", line=line)
+            spoken += " " + line
+            yield " " + line
+        if spoken.strip() and all(b.name in FINAL_TOOLS for b in tool_uses) and not (blocked or rejected):
             return     # it said the instruction and set what to watch for: nothing more to say, no second round
+        if blocked and not rejected:
+            results.append({"type": "text", "text": _greyed_note(blocked)})
         if spoken.strip():
             results.append({"type": "text", "text": f"[Already said aloud this turn: \"{spoken.strip()[-400:]}\" "
                                                     "Carry on from there. Don't repeat any of it; if there's nothing "
@@ -755,7 +956,7 @@ async def plan_expect(sid: str, said: str) -> dict | None:
     content = (f"Instruction: \"{said[:400]}\"\nOPEN TABS: {actions.tabs_line(sid) or '(unknown)'}\n"
                f"SCREEN TEXT:\n{screen}")
     try:
-        plan = await ask(Plan, system, content, effort="low", max_tokens=1500)
+        plan = await ask(Plan, system, content, effort="low", max_tokens=1500, sid=sid)
     except (AgentError, anthropic.APIError) as e:
         log.info("plan_expect: %s", e)
         return None

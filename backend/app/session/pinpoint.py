@@ -66,9 +66,22 @@ async def resolve_label(sid: str, phrase: str) -> tuple[str, bool]:
     sess = await state.get_session(sid)
     frame = await ocr.latest_frame(sid)
     items = [i for i in frame["items"] if len(i["text"]) <= 40] if frame else []
-    if not phrase:   # "where is it?" -> what we were just talking about
-        label = sess.get("focus_target") or (state.current_step(sess, await state.get_guide(sess)) or {}).get("target_text", "")
-        return label, bool(label) and (not items or any(ocr.find_text(items, a) for a in _alts(label)))
+    if not phrase:
+        # "Where is it?" -> what the AI is waiting for them to click first, then what it last talked about, then the
+        # step's button. Seen live: waiting for 'Deepgram - nova-3', the AI's last sentence started "Good, you're on
+        # Models...", and the pointer went to Models.
+        from . import expect  # local import: avoid cycle
+        cur = expect.current(sid)
+        cands = []
+        if cur and cur.kind in ("click", "typed"):
+            cands.append(cur.target or cur.value.partition("=")[0].strip())
+        cands += [sess.get("focus_target") or "",
+                  (state.current_step(sess, await state.get_guide(sess)) or {}).get("target_text", "")]
+        cands = [c for c in cands if c]
+        for label in cands:
+            if not items or any(ocr.find_text(items, a) for a in _alts(label)):
+                return label, True
+        return (cands[0], False) if cands else ("", False)
     item = ocr.find_text(items, phrase) if items else None
     if item:
         return item["text"], True
@@ -141,6 +154,69 @@ def _matches(target: str, step_target: str) -> bool:
     return bool(t) and any(t == _compact(a) or t in _compact(a) or _compact(a) in t for a in _alts(step_target))
 
 
+# ---------- 3b. Clicks that did nothing, and praise only once ----------
+# Seen live (call 9234775d): Re-Publish Agent was greyed out, they clicked it 7 times and heard "Yes, that's it!" 4 times.
+
+_praised: dict[str, tuple] = {}          # sid -> (step_index, button) already praised: once per step's button
+_greyed_said: dict[str, int] = {}        # sid -> step_index whose greyed-out button was explained
+
+
+def greyed(sid: str, label: str) -> str | None:
+    """The greyed-out control they just clicked (from the page snapshot's states), or None."""
+    from ..vision import dom  # local import: avoid cycle
+    lab = _compact(label)
+    for d in dom.states(sid).get("disabled") or []:
+        c = _compact(d)
+        if c and lab and (lab == c or (c in lab and len(lab) <= 2 * len(c) + 15)):
+            return d
+    return None
+
+
+def praise_once(sid: str, sess: dict, target: str) -> bool:
+    """True the first time this button is praised on this step (then never again on the same step)."""
+    key = (sess.get("step_index", 0), _compact(target))
+    if _praised.get(sid) == key:
+        return False
+    _praised[sid] = key
+    return True
+
+
+async def on_greyed_click(sid: str, sess: dict, what: str) -> None:
+    """They clicked something greyed out: no praise. Once per step, say why it can't be clicked yet and what's next."""
+    from ..ws import hub
+    await state.add_event(sid, "click", f"Clicked greyed-out '{what}': nothing happens (not praised)")
+    await hub.publish(sid, "feedback", {"ok": False, "ts": time.time()})
+    idx = sess.get("step_index", 0)
+    if _greyed_said.get(sid) == idx or not sess.get("agent_id") or state.listening(sess):
+        return
+    _greyed_said[sid] = idx
+    if not voice.claim(sid, voice.P_REACT, f"greyed:{idx}"):
+        return
+    guide = await state.get_guide(sess)
+    step = state.current_step(sess, guide)
+    if step and step.get("check") and _matches(what, step.get("target_text", "")):
+        # The step's own button is greyed out because the step is already done (e.g. nothing new to publish): say so
+        # plainly and let the guide move on. No model: in the evals it rambled here ("Hmm... wait... actually").
+        from ..llm.tools import CONNECTORS  # local import: avoid cycle
+        conn = CONNECTORS.get(sess.get("pack_id"))
+        frame = await ocr.latest_frame(sid)
+        if conn and hasattr(conn, "step_check") and frame and \
+                await conn.step_check(step["check"], frame["items"], sess.get("account_id") or ""):
+            await voice.say_fast(sid, "It's greyed out because that's already done, so there's nothing to click.",
+                                 interrupt=True)            # (translated into the call's language)
+            from . import watcher  # local import: avoid cycle
+            watcher.step_proven(sid, sess.get("step_index", 0), guide)
+            return
+    started = time.time()
+    from ..llm import brain  # local import: avoid cycle
+    note = (f"[Event] The customer clicked '{what}', but it is greyed out (disabled), so nothing happened. Don't praise "
+            "them, and don't tell them to click it. At most two short sentences: what blocks it (something still "
+            "missing on screen, or nothing new to save or publish because it's already done), then the single next "
+            "action, with instruct. If nothing is missing, say it's already done and move on.")
+    await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
+                           who=f"greyed:{idx}", priority=voice.P_REACT, started=started)
+
+
 async def on_click(sid: str, target: str) -> None:
     now = time.time()
     if now - _last_click.get(sid, 0) < 2:
@@ -149,12 +225,16 @@ async def on_click(sid: str, target: str) -> None:
     sess = await state.get_session(sid)
     if not sess or sess["mode"] not in ("guiding", "waiting_expert"):
         return
+    what = greyed(sid, target)
+    if what:
+        await on_greyed_click(sid, sess, what)
+        return
     await state.add_event(sid, "click", f"Customer clicked '{target}'")
-    last_ack_at[sid] = time.time()
     from ..ws import hub
     from . import clips  # local import: avoid cycle
-    await hub.publish(sid, "feedback", {"ok": True, "ts": now})
-    if voice.claim(sid, voice.P_REACT, "click"):
+    if praise_once(sid, sess, target) and voice.claim(sid, voice.P_REACT, "click"):
+        last_ack_at[sid] = time.time()
+        await hub.publish(sid, "feedback", {"ok": True, "ts": now})
         await voice.cut_in(sid)      # mid-sentence? stop at once (the page mutes it right away), then thank them
         if not await clips.play(sid, "ok"):
             await voice.say(sid, random.choice(ACKS), interrupt=True)
@@ -204,7 +284,11 @@ async def on_customer_click(sid: str, label: str, nav: bool) -> None:
         return
     now = time.time()
     if _matches(label, step.get("target_text", "")):
-        if now - _fb_at.get(sid, 0) < 2:
+        what = greyed(sid, label)
+        if what:
+            await on_greyed_click(sid, sess, what)
+            return
+        if now - _fb_at.get(sid, 0) < 2 or not praise_once(sid, sess, step.get("target_text", "")):
             return
         _fb_at[sid] = now
         last_ack_at[sid] = now

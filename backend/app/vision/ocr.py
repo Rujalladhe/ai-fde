@@ -88,6 +88,9 @@ async def store_frame(sid: str, jpeg: bytes) -> dict:
     frame = {"jpeg": jpeg, "items": items, "text": text, "w": w, "h": h, "ts": time.time(), "changed": changed,
              "hidden": len(boxes), "engine": engine, "source": "screen"}
     _latest[sid] = frame
+    if changed:
+        from .. import trace  # local import: keeps OCR importable on its own
+        trace.screen(sid, "ocr", text, extra={"engine": engine, "hidden": len(boxes)})
     await get_db().frames.update_one(
         {"_id": sid},
         {"$set": {"jpeg": Binary(jpeg), "items": items, "text": text, "w": w, "h": h, "ts": frame["ts"]}},

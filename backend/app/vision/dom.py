@@ -49,6 +49,9 @@ async def on_snapshot(sid: str, snap: dict) -> None:
         return
     _snap[sid] = {"ts": time.time(), "url": str(snap.get("url", ""))[:300], "title": str(snap.get("title", ""))[:200],
                   "items": visible, "offscreen": off}
+    from .. import trace  # local import: avoid cycle
+    trace.screen(sid, "page", trace.items_text(visible), _snap[sid]["title"], _snap[sid]["url"],
+                 extra={"offscreen": len(off)})
     if not confirmed(sid):
         return
     prev = await ocr.latest_frame(sid)

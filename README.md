@@ -241,6 +241,58 @@ cd backend && .venv/bin/pytest -q
 backend/.venv/bin/python scripts/fake_agora.py <session_id> "my invoices are not delivered"   # brain without a call
 ```
 
+## Local logs and evals: what happened in a call, and how often the AI gets it right
+
+**Every call is logged on this machine** (`backend/logs/`, git-ignored, `app/trace.py`): one JSON line per thing in
+`logs/sessions/<sid>.jsonl`. That covers what was said, every event, what the customer did (typing masked), what the
+AI could see each time the screen changed (with greyed-out buttons and field values), and each Claude round. A Claude
+round includes the live prompt, what it wrote, its tool calls with their inputs and results, what was actually spoken,
+tokens and timings. It also records which path each turn took (instant intent, pointing, superseded by a newer turn,
+a sentence not spoken). Side calls (ticket reading, plans) go to `logs/llm_aux.jsonl`; server log lines to
+`logs/app.log`.
+
+```bash
+python3 scripts/trace.py                  # calls with logs, newest first, with a problem count
+python3 scripts/trace.py latest           # the last call as a timeline, problems marked under the line
+python3 scripts/trace.py <sid> --check    # only the problems
+python3 scripts/trace.py <sid> --llm      # plus every Claude round (prompt, output, tool calls)
+cd backend && .venv/bin/python -m evals.export_call <sid>   # a call from before the logs (MongoDB) -> same format
+```
+
+**Graders** (`backend/evals/graders.py`, each from a real call) flag: two answers at once, two instructs at once,
+praise repeated or given for a greyed-out button, machinery words spoken ("Mark it", "CLICK THIS TAB"), "X is
+selected" with nothing showing it, "where is it?" pointing at something else than what the AI waits for, a step that
+needs a value counted done with none chosen, "it's greyed out" followed by "click it", and lines over 2 sentences.
+`!!` = wrong for sure, `?` = worth a look. Call 9234775d (00:57, 2026-11-20): 19 problems.
+
+**Model evals** (`backend/evals/run.py`, cases in `evals/cases.py`): moments from real calls, rebuilt from the screen
+keyframes and actions, run through the real brain with the real model and tools (Agora, Murf, Slack, Jira, phone and
+tests stubbed; own scratch database). Graded on what was spoken and which tools were called; `--judge` adds a second
+Claude (Opus) grading grounded / right next action / clear.
+
+```bash
+cd backend && .venv/bin/python -m evals.run              # 8 cases x 3 runs (~1 min)
+cd backend && .venv/bin/python -m evals.run --judge -n 3  # + the judge
+cd backend && .venv/bin/python -m evals.run -k greyed     # some cases
+```
+
+Fixed from call 9234775d (tests in `tests/test_call_fixes.py`):
+- **Greyed-out buttons:** a click on one is never praised. If the step is already done (Re-Publish greyed with
+  nothing unpublished = already live), a plain line moves the guide on. Otherwise the AI says what's missing, once.
+  A sentence telling them to click a greyed-out button isn't spoken, and an instruct on one is refused.
+- **Praise once** per step's button (was: 4x "Yes, that's it!" for 7 clicks).
+- **"Where is it?"** points at what the AI is waiting for (was: the first label of its last sentence).
+- **Step checks** read the field's value, not an open dropdown's options, and forget earlier calls. Memory of what
+  was seen on screen is per call: a rehearsal no longer makes the next call's steps "done".
+- **One answer per moment:** a newer customer turn stops the older answer before it speaks more or runs tools (was:
+  "can you repeat" + "can you repeat it?" -> two answers).
+- **No machinery words:** tab-flash titles never become tab names; "Mark it", "I'll move on", "let me check..." aren't
+  spoken. An instruct on something not on their page is refused. The instruction is always said, even when the length
+  cap is reached. The last tool round must speak (no "Sorry, give me a second."). The prompt says plainly when they're
+  in the wrong app for the step.
+- **Before a demo, reset the console** (DEMO.md step 2). In 9234775d it was already fixed from the 23:49 rehearsal,
+  so the AI walked through steps that were done.
+
 ## Layout
 
 - `backend/app/llm/`: Agora-facing endpoint (OpenAI-style SSE, the format Agora sends), brain (Claude Haiku 5.5 tool loop + scripted fallback), prompt, tools

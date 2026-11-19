@@ -11,3 +11,5 @@ dist/
 .campaign_contacts.csv
 backend/bin/
 backend/.models/
+backend/logs/
+backend/evals/results/

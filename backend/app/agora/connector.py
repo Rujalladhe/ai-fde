@@ -57,13 +57,25 @@ def parse(text: str) -> dict:
     return out
 
 
+def from_fields(items: list[dict]) -> dict:
+    """The ASR language from the Language field's own value (the page snapshot marks form fields). An open dropdown
+    lists every option, "Hindi (India)" included, so plain text can't tell what's chosen (seen live: step 2 counted
+    done before they picked Hindi); the field's value can."""
+    for it in items or []:
+        if (it.get("field") or "").strip().lower().rstrip(" *") == "language" and it.get("text"):
+            name = it["text"].strip().lower()
+            if name in _ASR_NAMES:
+                return {"asr_language": _ASR_NAMES[name]}
+    return {}
+
+
 def seen(account_id: str = ACCOUNT) -> dict:
     return dict(_seen.get(account_id) or {})
 
 
-def remember(account_id: str, text: str) -> dict:
+def remember(account_id: str, text: str, items: list[dict] | None = None) -> dict:
     cur = _seen.setdefault(account_id, {})
-    new = parse(text)
+    new = {**parse(text), **from_fields(items or [])}
     if new:
         cur.update(new)
         cur["ts"] = time.time()
@@ -76,6 +88,13 @@ def reset(account_id: str = ACCOUNT) -> None:
     _seen.pop(account_id, None)
 
 
+def begin_call(account_id: str) -> None:
+    """A new call: forget what earlier calls saw. This memory lets a step stay done when its panel is closed later IN
+    THE SAME CALL. Seen live: a rehearsal at 23:49 set Hindi, the console was put back to English by hand, and at 00:57
+    the ASR step counted done the moment the panel opened ("Good, Hindi (India) is set." - it wasn't)."""
+    reset(account_id)
+
+
 def asr_is_hindi(code: str | None) -> bool:
     return (code or "").lower().startswith("hi")
 
@@ -85,8 +104,8 @@ def asr_is_hindi(code: str | None) -> bool:
 async def screen_checks(account_id: str, items: list[dict]) -> list[dict]:
     """Problems visible right now, each said once: a voice that won't work in a live call, or can't speak Hindi."""
     text = _text(items)
-    remember(account_id, text)
-    now = parse(text)
+    remember(account_id, text, items)
+    now = {**parse(text), **from_fields(items)}
     if now.get("voice") and now.get("locale"):
         res = await murf.check(now["voice"], now["locale"])
         if not res["ok"] and res["problem"] != "unchecked":
@@ -97,8 +116,8 @@ async def screen_checks(account_id: str, items: list[dict]) -> list[dict]:
 async def step_check(name: str, items: list[dict], account_id: str = ACCOUNT) -> bool:
     """Is this step visibly done? (guides use "check" for steps a plain text match can't judge)"""
     text = _text(items)
-    remember(account_id, text)
-    now = parse(text)
+    remember(account_id, text, items)
+    now = {**parse(text), **from_fields(items)}
     if name == "asr_hindi":
         # What's on screen now wins; otherwise what we saw earlier in this call (they may have closed the panel).
         return asr_is_hindi(now.get("asr_language") or seen(account_id).get("asr_language"))
@@ -108,7 +127,13 @@ async def step_check(name: str, items: list[dict], account_id: str = ACCOUNT) ->
     if name == "published":
         if re.search(r"published successfully", text, re.I):
             return True
-        return now.get("unpublished") is False and bool(seen(account_id).get("had_changes"))
+        if now.get("unpublished") is False and bool(seen(account_id).get("had_changes")):
+            return True
+        # Re-Publish Agent greyed out and no "Unpublished changes": Agora only enables it when something changed, so
+        # the live bot already has this setup. Seen live (9234775d): the fix had been published in an earlier call,
+        # the step waited for a click that can't happen, and they clicked the greyed-out button 7 times.
+        return now.get("unpublished") is False and any(
+            i.get("disabled") and re.search(r"\bpublish agent\b", i.get("text", ""), re.I) for i in items)
     if name == "tts_hindi_voice":
         voice = now.get("voice") or seen(account_id).get("voice")
         locale = now.get("locale") or seen(account_id).get("locale")
