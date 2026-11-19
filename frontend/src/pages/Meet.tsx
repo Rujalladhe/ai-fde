@@ -123,6 +123,9 @@ export default function Meet() {
   // Instant reactions: short Murf clips in the AI's own voice ("Yes, that's it!"), made when the AI joins and played
   // right here ~0.1 s after the customer does something (the next instruction follows through Agora). The mic is
   // muted (not stopped) while one plays, so the AI never hears its own clip as the customer talking.
+  // Also whole lines prepared in advance ("Correct! Now click Models."), so a reaction is heard in ~0.1 s, not ~1 s.
+  // A newer clip replaces one still playing; the customer starting to talk stops it (see the voice detector below).
+  const clipStop = useRef<(() => void) | null>(null);
   useEffect(() => {
     const cache = new Map<string, HTMLAudioElement>();
     const load = (url: string) => {
@@ -134,11 +137,20 @@ export default function Meet() {
     const onClip = (e: Event) => {
       const d = (e as CustomEvent).detail || {};
       if (!d.url) return;
+      clipStop.current?.();
       const el = load(d.url);
       const mic = call.current?.mic;
       const wasMuted = !!mic?.muted;
       if (!wasMuted) mic?.setMuted(true).catch(() => {});
-      const done = () => { if (!wasMuted) mic?.setMuted(false).catch(() => {}); };
+      let over = false;
+      const done = () => {
+        if (over) return;
+        over = true;
+        if (clipStop.current === stop) clipStop.current = null;
+        if (!wasMuted) mic?.setMuted(false).catch(() => {});
+      };
+      const stop = () => { el.pause(); done(); };
+      clipStop.current = stop;
       el.currentTime = 0;
       el.onended = done;
       el.onerror = done;
@@ -197,12 +209,15 @@ export default function Meet() {
     };
     let ctx: AudioContext | null = null, an: AnalyserNode | null = null;
     const buf = new Float32Array(1024);              // ~21 ms at 48 kHz
+    let micCopy: MediaStreamTrack | null = null;
     try {
+      // A copy of the mic: it keeps hearing the customer while an instant clip mutes what Agora gets (barge-in).
       const track = call.current?.mic?.getMediaStreamTrack();
       if (track) {
+        micCopy = track.clone();
         ctx = new AudioContext();
         an = ctx.createAnalyser(); an.fftSize = buf.length;
-        ctx.createMediaStreamSource(new MediaStream([track])).connect(an);
+        ctx.createMediaStreamSource(new MediaStream([micCopy])).connect(an);
         void ctx.resume();
       }
     } catch { an = null; }
@@ -265,7 +280,8 @@ export default function Meet() {
       if (voiced && me.talking && !aiOn) voice = voice ? voice * 0.98 + typical * 0.02 : typical;
       const c = step(me, voiced, 0, now);
       if (c === "start") {
-        const barge = ai.talking;
+        const barge = ai.talking || !!clipStop.current;
+        clipStop.current?.();                          // they talk over a clip: it stops, and Agora hears them again
         send("customer", true, 0, { barge });
         setMeSpeaking(true);
         if (barge && !ducked) { if (!hushed) volume(10); ducked = now; }
@@ -282,6 +298,7 @@ export default function Meet() {
     }, 20);
     return () => {
       window.clearInterval(id); window.removeEventListener("ai-hush", onHush); volume(100); void ctx?.close();
+      try { micCopy?.stop(); } catch { /* already gone */ }
       aiLevel.current = 0; setMeSpeaking(false);
     };
   }, [joined, muted, sid, micGen]);

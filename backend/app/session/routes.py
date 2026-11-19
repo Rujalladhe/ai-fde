@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, WebSocket
 from fastapi.responses import Response
@@ -148,6 +149,10 @@ async def agent_start(sid: str, face: bool | None = None):
         raise HTTPException(503, "PUBLIC_BASE_URL is not set (start the tunnel: scripts/tunnel.sh)")
     if sess.get("agent_id"):
         return {"agent_id": sess["agent_id"], "already": True}
+    if sess.get("mode") == "done" and sess.get("kind", "help") == "help":
+        # The customer is back on a finished call (the same link): help them again. A "done" session keeps the AI
+        # from doing anything by itself (no reminders, no reactions to what they do), so it would only ever answer.
+        sess = await _reopen(sid, sess)
     if not await _tunnel_ok():
         msg = ("Voice is offline: Agora can't reach this server through PUBLIC_BASE_URL (the public tunnel is down). "
                "Run scripts/tunnel.sh, then restart the backend.")
@@ -163,6 +168,19 @@ async def agent_start(sid: str, face: bool | None = None):
     if sess.get("kind") != "teach":
         watcher.start(sid)
     return {"agent_id": agent_id}
+
+
+async def _reopen(sid: str, sess: dict) -> dict:
+    guide = await state.get_guide(sess)
+    steps = (guide or {}).get("steps") or []
+    fields = {"mode": "guiding", "human_joined": False, "tries": {}, "unclear_count": 0, "share_asks": 0,
+              "screen_shared": False, "expert": None, "listening": None}
+    if sess.get("step_index", 0) >= len(steps):
+        fields["step_index"] = 0                     # everything was done: start the guide again
+    if sess.get("ticket_summary"):
+        fields["phase"] = "confirm"
+    await state.add_event(sid, "session", "The customer is back on a finished call: the AI helps again")
+    return await state.update(sid, fields)
 
 
 async def _tunnel_ok() -> bool:
@@ -227,6 +245,9 @@ async def screen(sid: str, body: ScreenIn):
     await state.update(sid, {"screen_shared": body.shared})
     await state.add_event(sid, "screen", "Screen sharing started" if body.shared else "Screen sharing stopped")
     if body.shared and not was:
+        e = expect.current(sid)
+        if e and re.search(r"share|present|screen|स्क्रीन|शेयर", f"{e.value} {e.target}", re.I):
+            await expect.clear(sid)           # "click Share screen" is done; after_share says what's next
         fire(expect.after_share(sid))         # "Thanks, I can see your screen." + the first step, drawn on the page
     return {"ok": True}
 

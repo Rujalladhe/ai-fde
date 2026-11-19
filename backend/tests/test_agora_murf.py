@@ -139,6 +139,7 @@ async def test_steps_advance_on_the_screen_and_end_with_the_real_test(monkeypatc
         said.append(text)
     monkeypatch.setattr(voice, "say", fake_say)
     monkeypatch.setattr(watcher.voice, "say", fake_say)
+    monkeypatch.setattr(voice, "say_fast", lambda s, text, interrupt=False, **k: fake_say(s, text, interrupt))
 
     async def fake_check(s):
         return {"started": True, "status": "RUNNING", "ms": 1200}
@@ -191,6 +192,7 @@ async def test_says_at_once_which_tab_they_are_on(monkeypatch):
     async def no_cut(s):
         return False
     monkeypatch.setattr(apps.voice, "say", fake_say)
+    monkeypatch.setattr(apps.voice, "say_fast", lambda s, text, interrupt=False, **k: fake_say(s, text, interrupt))
     monkeypatch.setattr(apps.voice, "cut_in", no_cut)
     apps.forget(sid)
     pack = await apps._pack("agora-console")

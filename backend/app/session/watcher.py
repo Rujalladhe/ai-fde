@@ -1,7 +1,6 @@
 """The AI's eyes between turns: screen-share nags, typo catching, auto-advance when a step visibly succeeds."""
 import asyncio
 import logging
-import random
 import re
 import time
 
@@ -10,7 +9,7 @@ from ..ws import fire
 from . import escalation, expect, observer, state, voice
 
 log = logging.getLogger("watcher")
-NAG_EVERY_S = 20
+NAG_EVERY_S = 12
 MISTAKE_COOLDOWN_S = 25
 
 _loops: dict[str, asyncio.Task] = {}
@@ -32,7 +31,7 @@ def start(sid: str) -> None:
 
 
 async def _nag_loop(sid: str) -> None:
-    await asyncio.sleep(15)  # let the greeting finish
+    await asyncio.sleep(8)   # let the greeting finish
     last_ask = 0.0
     while True:
         sess = await state.get_session(sid)
@@ -50,8 +49,8 @@ async def _nag_loop(sid: str) -> None:
             await asyncio.sleep(4)
             continue
         tr = sess.get("transcript") or []
-        if tr and time.time() - tr[-1]["ts"] < 8:
-            last_ask = max(last_ask, tr[-1]["ts"] - NAG_EVERY_S + 8)   # someone just spoke: no reminder over it
+        if tr and time.time() - tr[-1]["ts"] < 6:
+            last_ask = max(last_ask, tr[-1]["ts"] - NAG_EVERY_S + 6)   # someone just spoke: no reminder over it
         n = sess.get("share_asks", 0)
         every = NAG_EVERY_S if n < len(SHARE_ASKS) else SHARE_REMIND_EVERY_S
         if sess.get("phase") == "confirm":
@@ -64,6 +63,7 @@ async def _nag_loop(sid: str) -> None:
         elif sess["mode"] == "guiding" and sess.get("screen_shared"):
             await expect.tick(sid)                  # waiting for an instruction to be done: help a stuck customer
             await observer.tick(sid)
+        await expect.drive(sid)                     # quiet for a few seconds: the AI takes the lead
         await asyncio.sleep(2)
 
 
@@ -159,13 +159,15 @@ def _now(text: str) -> str:
 
 
 async def _say_next(sid: str, text: str) -> None:
+    # say_fast: these lines were prepared while the customer worked on the step (expect.warm_next), so the meeting page
+    # plays them at once (~0.1 s); otherwise Agora speaks them (~1 s).
     if _after_click(sid):
-        await voice.say(sid, _OPENER.sub("", text), interrupt=False)    # queue it after the thank-you
+        await voice.say_fast(sid, _OPENER.sub("", text), interrupt=False)    # right after the thank-you
     elif await voice.cut_in(sid):
         # They did it while the AI was still explaining it: it stopped mid-sentence, now it reacts and moves on.
-        await voice.say(sid, f"{random.choice(CAUGHT)} {_now(_OPENER.sub('', text))}".strip(), interrupt=True)
+        await voice.say_fast(sid, f"{CAUGHT[0]} {_now(_OPENER.sub('', text))}".strip(), interrupt=True)
     else:
-        await voice.say(sid, text)
+        await voice.say_fast(sid, text)
 
 
 async def _switch_to(sid: str, step: dict) -> str:

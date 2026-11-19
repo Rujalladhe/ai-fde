@@ -64,7 +64,8 @@ async def prepare(sid: str) -> dict:
         if not text:
             continue
         try:
-            k, secs = await murf.sample(tts["voiceId"], tts["locale"], text, rate=get_settings().murf_rate)
+            async with _lock():                     # one Murf request at a time (the live voice comes first)
+                k, secs = await murf.sample(tts["voiceId"], tts["locale"], text, rate=get_settings().murf_rate)
         except Exception as e:  # a clip we can't make is just spoken through Agora instead
             log.warning("clip %s for %s failed: %s", key, sid, e)
             continue
@@ -80,6 +81,73 @@ def urls(sid: str) -> dict[str, str]:
     return {k: v["url"] for k, v in (_ready.get(sid) or {}).items()}
 
 
+# ---------------- whole lines prepared in advance ----------------
+# While the customer works on a step, the line the AI will most likely say next ("Correct! Now click Models.") is
+# made with Murf already. When it's time, the meeting page plays it at once instead of Agora speaking it (~1 s).
+# One Murf request at a time, so the AI's live voice (Agora streams from Murf too) never waits for these.
+_lines: dict[str, dict[str, dict]] = {}       # sid -> text -> {"url", "secs", "lang"}
+_making: set[tuple[str, str]] = set()
+_murf_lock = None
+MAX_LINES = 40
+
+
+def _lock():
+    global _murf_lock
+    import asyncio
+    if _murf_lock is None:
+        _murf_lock = asyncio.Semaphore(1)
+    return _murf_lock
+
+
+def _key(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+async def warm(sid: str, text: str) -> None:
+    """Make `text` (final words, already in the session's language) ready to play instantly. Safe to call often."""
+    k = _key(text)
+    if not enabled() or not k or k in (_lines.get(sid) or {}) or (sid, k) in _making or len(k) > 400:
+        return
+    sess = await state.get_session(sid)
+    if not sess:
+        return
+    lang = sess.get("language") or "en"
+    tts = i18n.tts_params(lang)
+    _making.add((sid, k))
+    try:
+        from ..integrations import murf  # local import: keeps this module light
+        async with _lock():
+            mk, secs = await murf.sample(tts["voiceId"], tts["locale"], k, rate=get_settings().murf_rate)
+        lines = _lines.setdefault(sid, {})
+        if len(lines) >= MAX_LINES:
+            lines.pop(next(iter(lines)))
+        lines[k] = {"url": f"/api/sessions/{sid}/voice-sample/{mk}", "secs": secs, "lang": lang}
+        await hub.publish(sid, "clips", {k[:40]: lines[k]["url"]})        # the page loads it now
+    except Exception as e:  # not ready = spoken through Agora as before
+        log.info("could not prepare a line for %s: %s", sid, e)
+    finally:
+        _making.discard((sid, k))
+
+
+def ready(sid: str, text: str) -> bool:
+    return _key(text) in (_lines.get(sid) or {})
+
+
+async def play_line(sid: str, text: str) -> float:
+    """Play a prepared line on the meeting page now. Returns its length, or 0 (not ready: say it through Agora)."""
+    line = (_lines.get(sid) or {}).get(_key(text))
+    if not line or hub.count(sid, "page") == 0:
+        return 0.0
+    sess = await state.get_session(sid)
+    if not sess or state.listening(sess) or (sess.get("language") or "en") != line["lang"]:
+        return 0.0
+    import time
+    from . import talk  # local import: avoid cycle
+    await hub.publish(sid, "clip", {"key": "line", "url": line["url"], "secs": line["secs"], "ts": time.time()})
+    talk.get(sid).clip_until = time.time() + line["secs"] + 0.2
+    return float(line["secs"])
+
+
 async def play(sid: str, key: str) -> float:
     """Play a clip on the meeting page now. Returns its length in seconds, or 0 if it can't be played (then the
     caller says the words through Agora). The clip's words go into the transcript like anything the AI says."""
@@ -90,10 +158,13 @@ async def play(sid: str, key: str) -> float:
     if not sess or state.listening(sess) or (sess.get("language") or "en") != clip["lang"]:
         return 0.0
     import time
+    from . import talk  # local import: avoid cycle
     await hub.publish(sid, "clip", {"key": key, "url": clip["url"], "secs": clip["secs"], "ts": time.time()})
+    talk.get(sid).clip_until = time.time() + clip["secs"] + 0.2
     await state.add_transcript(sid, "ai", clip["text"])
     return float(clip["secs"])
 
 
 def forget(sid: str) -> None:
     _ready.pop(sid, None)
+    _lines.pop(sid, None)

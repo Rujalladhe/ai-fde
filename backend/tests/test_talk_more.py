@@ -19,6 +19,7 @@ def _said(monkeypatch, *modules):
         said.append(text)
     for m in modules:
         monkeypatch.setattr(m.voice, "say", fake_say)
+        monkeypatch.setattr(m.voice, "say_fast", lambda sid, text, interrupt=False, **k: fake_say(sid, text, interrupt))
     return said
 
 

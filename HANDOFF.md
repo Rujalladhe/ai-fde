@@ -496,3 +496,41 @@ open the Agents tab.") in ONE call (2.4 s); plan_expect turned "Please close the
 **NOT verified (needs Rujal's Chrome + a real call):** the packaged extension 0.8.0 (tab events, the red tab group,
 clicks on Agora Console); clip playback latency and whether the mic mute avoids echo; Murf rate -5 and the 500 ms Hindi
 end-of-turn on a live call; the Present arrow. Reload the extension and restart the backend before testing.
+
+## 24. The AI leads, and reacts in under a second (2026-11-19, later)
+
+Rujal: "when it stops it doesn't start by itself, we always have to speak first; everything under 1 second".
+
+**What the real test showed** (session 58d0b00b, 23:02-23:05): it was an OLD link whose session had finished at 19:41
+("Waiting for a human timed out"). A "done" session turns off everything the AI does by itself (share reminders,
+reactions to actions, help for a stuck customer), so the tab opening was seen (✓ at 23:04:45) but nothing was said
+until Rujal spoke. Also measured: Claude's first words took ~2.1 s (thinking), and fixed Hindi lines waited ~1.7 s for a
+translation call.
+
+**Changed:**
+- Re-joining a finished call re-opens it (routes._reopen: guiding, step 0 if all done, phase confirm if a ticket).
+- `expect.drive`: quiet 5 s after the AI's last line (nobody talking, no action) -> the AI carries on: the step again
+  (drawn + watched), or Claude's next move; at most twice without a response. "Is that the problem?" unanswered ->
+  "Just say yes or no." The ladder now counts from when the AI stopped talking: 4 / 10 / 20 / 35 s.
+- Claude without thinking (`CLAUDE_THINKING=false`): first words 0.66 s vs 2.1 s (median of 5). With thinking off it
+  once narrated its plan ("Hindi-speaking guide. Current step 1: ...") and once wrote Hindi in English letters: replies
+  now pass sentence by sentence through `brain._Sentences` (plan sentences dropped) and the prompt says "everything you
+  write is spoken" + "write Hindi in its own script". 10 live replies afterwards: no plan talk, Devanagari kept.
+- Instant filler (`INSTANT_FILLER`): "Okay." / "जी।" yielded the moment a real question reaches us (not for 1-2 word
+  answers, language checks or maybe-the-TV turns); Claude is told not to acknowledge again. Answer at ~1.1 s median.
+- Prepared lines: `expect.warm_next` (on every new expectation) translates + makes with Murf the likely next lines;
+  `voice.say_fast` plays a prepared line on the meeting page (clip event), else Agora. Used by the guide's step changes,
+  wrong clicks, tab talk, after-share and then_say. `talk.clip_until` makes the AI count as talking during a clip;
+  `voice.say_only` waits for a clip to end. One Murf request at a time (`clips._lock`). Meet.tsx: a newer clip replaces
+  an older one; the customer starting to talk stops a clip (the voice detector listens on a clone of the mic track,
+  because the clip mutes the Agora mic).
+- Fixed lines from tables (pointing, confirm again, continue). Screen sharing clears a "click Share screen" expectation
+  (the prompt says never to instruct for it). Share reminders: first after 8 s, then every 12 s.
+
+**Measured (real Murf + real Claude, Agora mocked):** reaction clips ready 2.2 s (en) / 7.3 s (hi) after joining; the
+next step's 7 lines ready 5.7 s / 9.3 s after it starts; step done -> next line handed to the meeting page in 47 / 56 ms
+(was ~1.0-1.3 s through Agora). 159 tests.
+
+**NOT verified:** a real Agora call with all of this (page playback latency and echo, barge-in on a clip, the 5 s lead
+feeling natural, filler + Agora's sentence timing). Restart the backend, reload the meeting page, and use a NEW meeting
+link to test (old finished links now re-open too).

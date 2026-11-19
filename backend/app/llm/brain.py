@@ -164,6 +164,7 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         return
     if not event and not user_text.strip():
         return                         # no words recognised: nothing to answer (talk/observer handle "didn't catch that")
+    plain_turn = True             # an ordinary question or answer (not a language check, not maybe-the-TV)
     if not event:
         from ..session import talk  # local import: avoid cycle
         heard_voice = talk.spoke_recently(sid)
@@ -174,7 +175,11 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
                 return            # a few stray words with no voice on their mic: say nothing (not "was that for me?")
             talk.get(sid).background_at = time.time()
             messages = _append_note(messages, BACKGROUND_NOTE)
+            plain_turn = False
+        before = messages
         messages, asked_lang = await _language_turn(sid, sess, user_text, messages)
+        if asked_lang or messages is not before:
+            plain_turn = False            # a language question or switch: no filler before it
         if asked_lang and not get_settings().anthropic_api_key:
             yield asked_lang
             await state.add_transcript(sid, "ai", asked_lang)
@@ -205,7 +210,7 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         if asked and sess["mode"] != "done":
             label, on_screen = await pinpoint.resolve_label(sid, phrase)
             if label and on_screen:
-                line = await i18n.translate("Okay, pointing at it now.", sess.get("language"))
+                line = await intents.line("pointing", sess.get("language"))     # a fixed line: no translation call
                 from ..ws import fire
                 fire(pinpoint.show_after_speaking(sid, label, "asked"))
                 yield line
@@ -217,6 +222,14 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
                                                   "tell them how to get to it. Call point_at only once it's visible.]")
     out = []
     turn_at = time.time()
+    if not event and plain_turn and get_settings().instant_filler and get_settings().anthropic_api_key \
+            and intents.words(user_text) > 2:
+        # Heard you: a one-word reaction now (Agora speaks it at once), the answer follows from Claude.
+        filler = await _filler(sess.get("language"))
+        out.append(filler)
+        yield filler
+        messages = _append_note(messages, f"[You already said \"{filler.strip()}\" aloud: go straight to the answer, "
+                                          "no acknowledgement first.]")
     gen = _claude(sid, sess, messages) if get_settings().anthropic_api_key else _scripted(sid, user_text, event)
     async for chunk in gen:
         out.append(chunk)
@@ -285,6 +298,52 @@ async def _language_turn(sid: str, sess: dict, user_text: str, messages: list[di
                                        f"{cur_name}: would they like to continue in {name}, or stay in {cur_name}? Don't "
                                        "answer anything else yet, don't call switch_language.]"), question
     return messages, ""
+
+
+# Sentences that describe the AI's own plan instead of talking to the customer (seen with thinking off: "Hindi-speaking
+# guide. Current step 1: open the Models tab."). Never spoken.
+_META = re.compile(r"(current step|\bstep \d+\s*[:(]|\bthe customer\b|\bcustomer is\b|speaking guide|\bthe guide\b|"
+                   r"\binstruct\b|mark_step_done|select_guide|point_at|\btool\b|\[event\]|waiting for:|open tabs|"
+                   r"recent actions|verified on|screen fact)", re.I)
+
+
+class _Sentences:
+    """Streamed text -> whole sentences (Agora speaks per sentence anyway), dropping any that narrate the plan."""
+
+    def __init__(self) -> None:
+        self.buf = ""
+
+    def feed(self, text: str) -> list[str]:
+        self.buf += text
+        out = []
+        while True:
+            m = re.search(r"[.!?।](?=\s)", self.buf)
+            if not m:
+                return out
+            sentence, self.buf = self.buf[:m.end()], self.buf[m.end():]
+            if _META.search(sentence):
+                log.info("not speaking a plan sentence: %s", sentence.strip()[:120])
+                continue
+            out.append(sentence)
+
+    def flush(self) -> str:
+        rest, self.buf = self.buf, ""
+        if not rest.strip() or _META.search(rest):
+            return ""
+        return rest
+
+
+_FILLERS = {"en": ("Okay.", "Sure.", "Right."), "hi": ("जी।", "अच्छा।", "ठीक है।")}
+_filler_n: list[int] = [0]
+
+
+async def _filler(code: str | None) -> str:
+    _filler_n[0] += 1
+    base = "en" if i18n.is_english(code) else (code or "en").split("-")[0]
+    options = _FILLERS.get(base)
+    if options:
+        return options[_filler_n[0] % len(options)] + " "
+    return (await i18n.translate("Okay.", code)) + " "
 
 
 # Tools after which the model has nothing more to say this turn (saves a second round: ~1 s and tokens).
@@ -397,11 +456,15 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
     asked = _last_user_text(messages).lower()
     max_sentences = 3 if re.search(r"\b(why|how|what (is|does|are)|explain)\b", asked) else 2
     capped = False
+    # No thinking before speaking: first words in ~0.66 s instead of ~2.1 s (measured). Sentences are checked before
+    # they're spoken, so a model that narrates its plan ("Current step 1: ...") is never heard.
+    think = {} if get_settings().claude_thinking else {"thinking": {"type": "disabled"}}
     while rounds < MAX_ROUNDS:
+        sentences = _Sentences()
         try:
             async with client.messages.stream(
                 model=get_settings().claude_model, max_tokens=MAX_TOKENS, system=system,
-                tools=tools.SCHEMAS, messages=convo, output_config={"effort": "low"},
+                tools=tools.SCHEMAS, messages=convo, output_config={"effort": "low"}, **think,
             ) as stream:
                 async for event in stream:
                     if event.type == "text":
@@ -413,11 +476,21 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
                             return
                         if capped:
                             continue
-                        piece, capped = _cap(spoken, event.text, max_sentences)
-                        if piece:
-                            spoken += piece
-                            yield piece
+                        for sentence in sentences.feed(event.text):
+                            piece, capped = _cap(spoken, sentence, max_sentences)
+                            if piece:
+                                spoken += piece
+                                yield piece
+                            if capped:
+                                break
                 final = await stream.get_final_message()
+            if not capped:
+                rest = sentences.flush()
+                if rest:
+                    piece, capped = _cap(spoken, rest, max_sentences)
+                    if piece:
+                        spoken += piece
+                        yield piece
         except ValueError:
             # Tool input JSON the SDK could not parse: re-issue the turn (bounded).
             json_retries += 1

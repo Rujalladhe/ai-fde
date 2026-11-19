@@ -75,6 +75,9 @@ LINES: dict[str, dict[str, str]] = {
     "confused": {"en": "No problem, let me show you.", "hi": "कोई बात नहीं, ये देखिए।"},
     "look": {"en": "Look at the red circle on your screen.", "hi": "अपनी स्क्रीन पर लाल गोला देखिए।"},
     "not_yet": {"en": "Not quite yet.", "hi": "अभी नहीं हुआ।"},
+    "pointing": {"en": "Okay, pointing at it now.", "hi": "ठीक है, ये देखिए, लाल गोले में।"},
+    "confirm_again": {"en": "Is that the problem? Just say yes or no.", "hi": "क्या यही दिक्कत है? बस हाँ या ना बोलिए।"},
+    "continue": {"en": "Let's continue.", "hi": "चलिए, आगे बढ़ते हैं।"},
 }
 
 

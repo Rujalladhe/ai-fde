@@ -104,7 +104,7 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
     if sid in watcher._busy:
         return                                     # a step change is being announced: it covers this
     await voice.cut_in(sid)                        # mid-sentence about the old tab? stop, like a person would
-    await voice.say(sid, text, interrupt=True)
+    await voice.say_fast(sid, text, interrupt=True)   # prepared in advance (expect.warm_next): heard at once
 
 
 async def on_url(sid: str, pack_id: str, url: str) -> None:

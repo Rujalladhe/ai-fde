@@ -22,8 +22,18 @@ async def say(sid: str, text: str, interrupt: bool = False) -> None:
     await say_only(sid, text, interrupt, sess)
 
 
+async def _after_clip(sid: str) -> None:
+    """A prepared line or reaction is playing on the meeting page: start the next words when it ends, not over it."""
+    import asyncio
+    from . import talk  # local import: avoid cycle
+    wait = talk.get(sid).clip_until - time.time()
+    if wait > 0:
+        await asyncio.sleep(min(wait, 3.0))
+
+
 async def say_only(sid: str, text: str, interrupt: bool = False, sess: dict | None = None) -> None:
     """Speak via the agent without touching the transcript (caller already recorded it)."""
+    await _after_clip(sid)
     sess = sess or await state.get_session(sid)
     if sess and sess.get("agent_id"):
         try:
@@ -65,3 +75,28 @@ async def cut_in(sid: str) -> bool:
     await state.add_event(sid, "voice", f"✋ The customer did it while the AI was still talking, so it stopped at once "
                                         f"({round((time.time() - t0) * 1000)} ms)")
     return True
+
+
+async def say_fast(sid: str, text: str, interrupt: bool = False, translate: bool = True) -> None:
+    """Like say(), but when the line was prepared in advance (clips.warm), the meeting page plays it at once (~0.1 s)
+    instead of Agora speaking it (~1 s). Not prepared -> Agora, as before (and it's prepared for next time).
+    interrupt=False never plays over the AI: if it's talking, the line queues through Agora (APPEND)."""
+    sess = await state.get_session(sid)
+    if not sess or state.listening(sess):
+        return
+    from .. import i18n  # local import: avoid cycle
+    from . import clips, talk  # local import: avoid cycle
+    if translate:
+        text = await i18n.translate(text, sess.get("language"))
+    await _after_clip(sid)
+    if interrupt or not talk.ai_busy(sid, sess.get("transcript")):
+        if await clips.play_line(sid, text):
+            await state.add_transcript(sid, "ai", text)
+            if _cutting.pop(sid, None):
+                from ..ws import hub
+                await hub.publish(sid, "hush", {"phase": "stopped"})
+            return
+    await state.add_transcript(sid, "ai", text)
+    await say_only(sid, text, interrupt, sess)
+    from ..ws import fire
+    fire(clips.warm(sid, text))

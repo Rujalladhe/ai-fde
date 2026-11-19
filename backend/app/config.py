@@ -17,6 +17,12 @@ class Settings(BaseSettings):
     murf_voice_id: str = "en-US-matthew"
     anthropic_api_key: str = ""
     claude_model: str = "claude-haiku-5-5"
+    # Thinking before a spoken reply. Off: first words in ~0.66 s instead of ~2.1 s (measured 2026-11-19, Haiku 5.5,
+    # effort low, our prompt). Replies are filtered sentence by sentence so no plan or step talk is ever spoken.
+    claude_thinking: bool = False
+    # Say a one-word acknowledgement ("Okay." / "जी।") the moment the customer's turn reaches us, while Claude writes the
+    # answer, so they hear the AI react about a second sooner.
+    instant_filler: bool = True
     # Claude Haiku 5.5 list price per million tokens (prompts up to 100K), for the impact dashboard's AI cost.
     claude_input_usd_per_mtok: float = 0.10
     claude_output_usd_per_mtok: float = 0.50   # lightweight + cheap; vision-capable

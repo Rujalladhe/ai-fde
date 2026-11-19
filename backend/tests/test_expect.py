@@ -173,15 +173,15 @@ async def test_help_ladder(log, monkeypatch):
     await expect.from_ai(sid, "click", "Voice Library", say="Click Voice Library on the left.")
     e = expect.current(sid)
     monkeypatch.setattr(actions, "last_action_at", lambda _sid: 0.0)
-    e.set_at = time.time() - 9
+    t = talk.get(sid)
+    e.set_at = t.ai_end = time.time() - 5                               # the AI stopped talking 5 s ago
     await expect.tick(sid)
     assert [d["level"] for d in pub(log, "nudge")] == [1]           # silent: bigger arrow
-    talk.get(sid).ai_end = time.time() - 10
     await state.update(sid, {"transcript": []})
-    e.set_at = time.time() - 17
+    e.set_at = t.ai_end = time.time() - 11
     await expect.tick(sid)
     assert any(x[0] == "speak" and "red circle" in x[1] for x in log)
-    e.set_at = time.time() - 30
+    e.set_at = t.ai_end = time.time() - 21
     from app.session import observer
     observer.mem(sid).last_remark = 0
     await state.update(sid, {"transcript": []})                            # (its last line has finished)
@@ -331,3 +331,103 @@ async def test_clips_play_on_the_meeting_page_when_ready(log, monkeypatch):
 async def test_clips_in_hindi_are_written_in_hindi():
     sid = await _call(language="hi")
     assert await clips.phrase(sid, "ok") == "हाँ, बिल्कुल सही!"
+
+
+# ---------------- under a second: prepared lines, taking the lead, no thinking aloud ----------------
+
+async def test_prepared_line_is_played_by_the_meeting_page(log, monkeypatch):
+    sid = await _call()
+    monkeypatch.setattr(hub, "count", lambda _sid, kind: 1)
+    clips._lines[sid] = {"Correct! Click Models.": {"url": "/line.wav", "secs": 1.5, "lang": "en"}}
+    await voice.say_fast(sid, "Correct! Click Models.")
+    assert pub(log, "clip")[-1]["url"] == "/line.wav"
+    assert not [x for x in log if x[0] == "speak"]                     # not through Agora
+    assert talk.get(sid).clip_until > time.time() + 1                   # the AI counts as talking meanwhile
+    talk.get(sid).clip_until = 0
+    await voice.say_fast(sid, "Something new.")                         # not prepared: Agora says it
+    assert [x for x in log if x[0] == "speak"][-1][1] == "Something new."
+    clips.forget(sid)
+
+
+async def test_prepared_then_say_is_heard_at_once(log, monkeypatch):
+    sid = await _call()
+    _tabs(sid)
+    monkeypatch.setattr(hub, "count", lambda _sid, kind: 1)
+    await expect.from_ai(sid, "tab_closed", "Agent Analytics", then_say="Now open the Agents tab.")
+    clips._lines[sid] = {"Yes, that's it! Now open the Agents tab.": {"url": "/then.wav", "secs": 2.0, "lang": "en"}}
+    ev = await actions.on_tab(sid, {"kind": "removed", "tabId": 2})
+    assert await expect.on_event(sid, ev)
+    await _settle()
+    assert pub(log, "clip")[-1]["url"] == "/then.wav" and not [x for x in log if x[0] == "speak"]
+    clips.forget(sid)
+
+
+async def test_warm_next_prepares_the_likely_lines(monkeypatch):
+    sid = await _call("agora-murf-hindi-fix")
+    made = []
+
+    async def warm(sid_, text):
+        made.append(text)
+    monkeypatch.setattr(clips, "warm", warm)
+    monkeypatch.setattr(clips, "enabled", lambda: True)
+    from app.session import apps
+    apps.forget(sid)
+    await expect.warm_next(sid)
+    assert "Correct! Click the sliders on the ASR row, set Language to Hindi." in made        # the next step
+    assert "Open PizzaCo Hindi Bot, then the Models tab." in made                              # after "not that one"
+    assert any(t.startswith("That's Murf. Go to the Agora Console tab.") for t in made)       # wrong tab
+
+
+async def test_quiet_customer_the_ai_takes_the_lead(log, monkeypatch):
+    sid = await _call("agora-murf-hindi-fix")
+    await expect.clear(sid)
+    monkeypatch.setattr(actions, "last_action_at", lambda _sid: 0.0)
+    await state.update(sid, {"transcript": [{"ts": time.time() - 8, "role": "ai", "text": "Hi Priya!"}]})
+    talk.get(sid).ai_end = time.time() - 6
+    talk.get(sid).customer_end = 0
+    await expect.drive(sid)
+    spoken = [x[1] for x in log if x[0] == "speak"]
+    assert spoken and spoken[-1].startswith("Let's continue. Open PizzaCo Hindi Bot")
+    assert expect.current(sid) is not None                             # and it's drawn + watched for
+    await expect.drive(sid)                                            # not again after its own line right away
+    assert len([x for x in log if x[0] == "speak"]) == 1
+
+
+async def test_quiet_after_is_that_the_problem_asks_again(log, monkeypatch):
+    sid = await _call("agora-murf-hindi-fix", phase="confirm", ticket_summary="your bot sounds American")
+    monkeypatch.setattr(actions, "last_action_at", lambda _sid: 0.0)
+    await state.update(sid, {"transcript": [{"ts": time.time() - 9, "role": "ai", "text": "... Is that the problem?"}]})
+    talk.get(sid).ai_end = time.time() - 6
+    await expect.drive(sid)
+    assert [x[1] for x in log if x[0] == "speak"][-1] == "Is that the problem? Just say yes or no."
+
+
+async def test_rejoining_a_finished_call_helps_again(monkeypatch):
+    sid = await _call("agora-murf-hindi-fix")
+    await state.update(sid, {"mode": "done", "agent_id": None, "step_index": 9})
+    sess = await routes_mod._reopen(sid, await state.get_session(sid))
+    assert sess["mode"] == "guiding" and sess["step_index"] == 0
+
+
+def test_plan_sentences_are_never_spoken():
+    s = brain._Sentences()
+    out = s.feed("Hindi-speaking guide. Current step 1: open the Models tab. ")
+    out += s.feed("पहले Models टैब खोलिए। ")
+    assert [x.strip() for x in out] == ["पहले Models टैब खोलिए।"]      # the plan sentences are dropped
+    assert s.feed("Click Models") == [] and s.flush().strip() == "Click Models"
+
+
+async def test_instant_filler_before_claude(monkeypatch):
+    sid = await _call("agora-murf-hindi-fix")
+    monkeypatch.setattr(get_settings(), "anthropic_api_key", "test")
+    notes = []
+
+    async def fake_claude(sid_, sess, messages):
+        notes.append(str(messages[-1]["content"]))
+        yield "The Models tab is at the top."
+    monkeypatch.setattr(brain, "_claude", fake_claude)
+    talk.get(sid).customer_end = time.time()
+    talk.get(sid).customer_ms = 1200
+    chunks = [c async for c in brain.respond(sid, [{"role": "user", "content": "can you explain the models tab please"}])]
+    assert chunks[0].strip() in ("Okay.", "Sure.", "Right.") and chunks[1] == "The Models tab is at the top."
+    assert "go straight to the answer" in notes[0]

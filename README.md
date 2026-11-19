@@ -83,10 +83,26 @@ The customer is treated as a first-time user who has never used a computer: the 
 - **The short things new users say,** understood instantly without the model (English, Hinglish, Hindi script):
   "ruko / ek minute" → "Sure, take your time.", "samajh nahi aaya" → simpler words + bigger pointer, "kahan hai /
   dikh nahi raha" → points at it, "ho gaya" → checked against the tabs/screen ("Not quite yet..." if it isn't).
-- **Faster reactions:** short Murf clips in the AI's own voice and language are made when it joins and played by the
-  meeting page itself ~0.1 s after an action (`session/clips.py`), while the next line comes through Agora. An
-  instruction plus `instruct` ends the turn (no second model round). Hindi end-of-turn silence 700 → 500 ms; Murf a
-  little slower (`MURF_RATE=-5`) for first-time users. The share picker opens on "Window" (all tabs stay visible).
+- **Under a second** (measured 2026-11-19):
+  - **Action → next line: ~0.05 s to the meeting page** (was ~1.0-1.3 s through Agora). While the customer works on a
+    step, the lines the AI will most likely say next ("Correct! <next step>", "Oops, not that one. <step>", "That's
+    Murf. Go to the Agora Console tab.", the AI's own prepared `then_say`) are translated and made with Murf in its voice
+    (`expect.warm_next`, `clips.warm`: ready in ~6 s English / ~9 s Hindi, one Murf request at a time). When the moment
+    comes, the meeting page plays them itself; anything not prepared goes through Agora as before. The customer
+    talking over one stops it at once (the page keeps listening on a copy of the mic while a clip plays).
+  - **Customer speaks → first words: ~0.003 s after their turn reaches us** ("Okay." / "जी।", spoken by Agora at once),
+    the answer at **~1.1 s** (was ~2.1 s+): Claude answers without thinking first (first words 0.66 s vs 2.1 s, 5
+    questions each), every sentence is checked before it's spoken so no plan talk ("Current step 1: ...") is ever heard,
+    Hindi stays in Devanagari, and an instruction plus `instruct` ends the turn (no second model round).
+  - Fixed lines ("kahan hai" → "ठीक है, ये देखिए, लाल गोले में।") come from a table, never a translation call.
+  - Agora still needs its own time to hear the end of a sentence (500 ms of silence in Hindi, Agora's semantic
+    end-of-speech in English) and to recognise it; that part isn't ours to cut.
+- **The AI leads:** quiet for 5 s after its last line → it carries on (the step again, or Claude's next move; at most
+  twice without a response). Waiting for an instruction: bigger arrow at 4 s, "see the red circle?" at 10 s, simpler
+  words at 20 s, a close look at 35 s (counted from when it stopped talking). No answer to "Is that the problem?" →
+  "Just say yes or no." Re-opening an old meeting link restarts a finished call (it used to stay silent).
+- Hindi end-of-turn silence 700 → 500 ms; Murf a little slower (`MURF_RATE=-5`) for first-time users. The share
+  picker opens on "Window" (all tabs stay visible). `CLAUDE_THINKING=true` / `INSTANT_FILLER=false` undo those two.
 
 Settings: `POINTER_ALWAYS=false` brings back "border only when asked"; `INSTANT_CLIPS=false` speaks every reaction
 through Agora. Extension **0.8.0** is required (reload it in `chrome://extensions`; it asks for the tab-groups permission).

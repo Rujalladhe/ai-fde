@@ -26,6 +26,7 @@ class Talk:
     background_at: float = 0.0    # ...and when such a line came without any voice on the customer's mic (a TV?)
     unheard: list[float] = field(default_factory=list)   # end times of utterances nobody recognised
     cut_at: float = 0.0           # we stopped the AI on purpose (the customer did what it was explaining): don't resume
+    clip_until: float = 0.0       # the meeting page is playing one of the AI's prepared lines until then (clips.py)
 
 
 _t: dict[str, Talk] = {}
@@ -90,6 +91,8 @@ def ai_busy(sid: str, transcript: list[dict]) -> bool:
     """Is the AI saying something right now, or about to (a line was just sent and its audio hasn't started yet)?"""
     t = get(sid)
     now = time.time()
+    if now < t.clip_until:
+        return True
     if not t.known:
         return now < estimate_ai_end(transcript)
     last_ai = next((line["ts"] for line in reversed(transcript or []) if line["role"] == "ai"), 0.0)
@@ -100,7 +103,7 @@ def quiet(sid: str, transcript: list[dict], gap: float = AFTER_SPEECH_S) -> bool
     """True when nobody is talking and nobody just stopped."""
     now = time.time()
     t = get(sid)
-    if t.ai or t.customer:
+    if t.ai or t.customer or now < t.clip_until + gap:
         return False
     if t.known and now - max(t.ai_end, t.customer_end) < gap:
         return False

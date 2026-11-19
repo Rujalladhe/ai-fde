@@ -218,10 +218,8 @@ async def on_customer_click(sid: str, label: str, nav: bool) -> None:
     await hub.publish(sid, "feedback", {"ok": False, "ts": now})     # a red cross where they clicked
     await state.add_event(sid, "click", f"Wrong click: '{label}'")
     await voice.cut_in(sid)
-    secs = await clips.play(sid, "wrong")
-    if secs:
-        await asyncio.sleep(max(0.0, secs - 0.7))
-        await voice.say(sid, spoken(step), interrupt=True)
+    if await clips.play(sid, "wrong"):
+        await voice.say_fast(sid, spoken(step), interrupt=True)      # right after "Oops, not that one." (prepared)
     else:
         await voice.say(sid, f"Not that one. {spoken(step)}", interrupt=True)
     e = expect.current(sid)
