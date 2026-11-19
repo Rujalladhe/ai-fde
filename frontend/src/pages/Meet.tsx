@@ -1,31 +1,73 @@
-import { useEffect, useRef, useState } from "react";
+import { CSSProperties, FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { IAgoraRTCRemoteUser } from "agora-rtc-sdk-ng";
-import { api } from "../lib/api";
+import { api, Line, Pack, withKey } from "../lib/api";
 import { Call, joinCall, leaveCall, startScreen, stopScreen } from "../lib/agora";
 import { startFrameCapture } from "../lib/frames";
 import { useSession } from "../lib/useSession";
-import { Highlight, ModeBadge, Steps, Transcript } from "../components/Panels";
+import { useCamera } from "../lib/useCamera";
+import { Highlight, Steps } from "../components/Panels";
 import { Markdown, downloadText } from "../components/Markdown";
 import { FloatingHelper, useFloatingWindow } from "../components/FloatingHelper";
 import { LangPicker } from "../components/LangPicker";
 import { AgentGraph } from "../components/AgentGraph";
+import { Icon, IconName } from "../components/meet/Icon";
+import { AiPerson } from "../components/meet/AiPerson";
+import "../meet.css";
+
+type Panel = "info" | "people" | "chat" | "steps";
+type Menu = "more" | "react" | "mic" | "cam";
+
+const PANELS: { id: Panel; icon: IconName; label: string }[] = [
+  { id: "info", icon: "info", label: "Meeting details" },
+  { id: "people", icon: "people", label: "People" },
+  { id: "chat", icon: "chat", label: "In-call messages" },
+  { id: "steps", icon: "steps", label: "Steps" },
+];
+const REACTIONS = ["💖", "👍", "🎉", "👏", "😂", "😮", "😢", "🤔", "👎"];
+const MODE_NOTE: Record<string, string> = {
+  investigating: "Looking into it…", waiting_expert: "Checking with the team…", handoff: "Bringing in a specialist…",
+};
+const AVATAR_COLORS = ["#1e8e3e", "#e8710a", "#9334e6", "#d01884", "#1a73e8", "#12a4af", "#c5221f", "#795548"];
+const colorFor = (s: string) => AVATAR_COLORS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % AVATAR_COLORS.length];
+const initialOf = (s: string) => (s.trim()[0] || "?").toUpperCase();
+const KEY = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl";
+const clock = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 export default function Meet() {
   const { sid = "" } = useParams();
-  const { session, guide, pointerConnected, runs } = useSession(sid);
+  const { session, guide, pointerConnected, runs, audio } = useSession(sid);
   const call = useRef<Call | null>(null);
   const stopFrames = useRef<(() => void) | null>(null);
   const [joined, setJoined] = useState(false);
   const [joining, setJoining] = useState(false);
+  const [left, setLeft] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [aiSpeaking, setAiSpeaking] = useState(false);
+  const [meSpeaking, setMeSpeaking] = useState(false);
   const [humanIn, setHumanIn] = useState(false);
+  const [humanSpeaking, setHumanSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [micGen, setMicGen] = useState(0);        // bumped when the mic device changes, so the voice detector re-attaches
+  const [aiFailed, setAiFailed] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [typed, setTyped] = useState("");
   const [showReport, setShowReport] = useState(true);
+  const [panel, setPanel] = useState<Panel | null>(() => (window.innerWidth >= 1100 ? "steps" : null));
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [captions, setCaptions] = useState(true);
+  const [captionAt, setCaptionAt] = useState(0);
+  const [hand, setHand] = useState(false);
+  const [floats, setFloats] = useState<{ id: number; emoji: string; x: number }[]>([]);
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [pack, setPack] = useState<Pack | null>(null);
+  const [seenHighlight, setSeenHighlight] = useState(0);
+  const [now, setNow] = useState(() => new Date());
+  const aiLevel = useRef(0);                      // the AI's voice level right now (drives its mouth)
+  const screenEl = useRef<HTMLDivElement>(null);
+  const camWanted = useRef(true);
+  const cam = useCamera();
   const floating = useFloatingWindow();
   const [extensionVersion, setExtensionVersion] = useState<string | null>(null);
   useEffect(() => {
@@ -42,6 +84,35 @@ export default function Meet() {
   }, [sid]);
 
   useEffect(() => () => { stopFrames.current?.(); leaveCall(call.current); }, []);
+
+  // Like Meet's green room: the camera preview starts on arrival (it never leaves this device).
+  useEffect(() => { void cam.start(); }, []);
+
+  useEffect(() => {
+    if (session?.pack_id) api<Pack>(`/api/packs/${session.pack_id}`).then(setPack).catch(() => {});
+  }, [session?.pack_id]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 10_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // A Murf voice sample the AI wants everyone to hear: play it here, with the mic off meanwhile so the AI (and the
+  // customer's bot) don't hear it as the customer talking.
+  const [playing, setPlaying] = useState<string>("");
+  useEffect(() => {
+    if (!audio || !joined) return;
+    const el = new Audio(withKey(audio.url));
+    const mic = call.current?.mic;
+    const wasOn = !muted;
+    const restore = () => { setPlaying(""); if (wasOn) mic?.setEnabled(true).catch(() => {}); };
+    setPlaying(audio.label);
+    if (wasOn) mic?.setEnabled(false).catch(() => {});
+    el.onended = restore;
+    el.onerror = restore;
+    el.play().catch(restore);
+    return () => { el.pause(); restore(); };
+  }, [audio?.ts]);
 
   // Who is talking: the AI from Agora's audio level of its voice, the customer from their mic measured here in 20 ms
   // slices. The server uses it so the AI never talks over anyone, to notice speech that recognition missed, and to
@@ -109,10 +180,11 @@ export default function Meet() {
     };
     const id = window.setInterval(() => {
       const now = Date.now();
-      let aiLevel = 0;
-      try { aiLevel = agentAudio.current?.getVolumeLevel() ?? 0; } catch {}
+      let aiLevelNow = 0;
+      try { aiLevelNow = agentAudio.current?.getVolumeLevel() ?? 0; } catch {}
       // The AI's voice (Agora measures it before the playback volume, so turning it down doesn't hide it).
-      const a = step(ai, aiLevel > 0.03, 150, now);
+      const a = step(ai, aiLevelNow > 0.03, 150, now);
+      let mouth = 0;
       try {                                          // the AI's audio itself, 20 ms slices (for the hush)
         const tr = agentAudio.current?.getMediaStreamTrack();
         if (ctx && tr && tr.id !== aiTrackId) {
@@ -124,9 +196,12 @@ export default function Meet() {
           aiAn.getFloatTimeDomainData(aiBuf);
           let sum = 0;
           for (const v of aiBuf) sum += v * v;
-          if (Math.sqrt(sum / aiBuf.length) > 0.01) aiSoundAt = now;
+          mouth = Math.sqrt(sum / aiBuf.length);
+          if (mouth > 0.01) aiSoundAt = now;
         }
       } catch { aiAn = null; }
+      // Its face on screen moves with what the customer actually hears: still while hushed, barely while turned down.
+      aiLevel.current = hushed ? 0 : ducked ? mouth * 0.15 : mouth;
       if (hushed) {
         const silentFor = now - (aiAn ? aiSoundAt : ai.lastLoud);
         if ((hushStopped && silentFor > 120) || now - hushed > 2500) {
@@ -157,9 +232,10 @@ export default function Meet() {
       if (c === "start") {
         const barge = ai.talking;
         send("customer", true, 0, { barge });
+        setMeSpeaking(true);
         if (barge && !ducked) { if (!hushed) volume(10); ducked = now; }
       }
-      if (c === "stop") send("customer", false, me.lastLoud - me.start);
+      if (c === "stop") { send("customer", false, me.lastLoud - me.start); setMeSpeaking(false); }
       // Stay turned down while the customer talks (Agora's stop took 0.5-2.6 s with its speaker lock). If they've gone
       // quiet and the AI is still talking, Agora decided it wasn't the customer's voice (a cough, a knock): bring the
       // AI back up. Never longer than 3 s: by then Agora has stopped the AI if it's going to.
@@ -169,23 +245,91 @@ export default function Meet() {
         ducked = 0;
       }
     }, 20);
-    return () => { window.clearInterval(id); window.removeEventListener("ai-hush", onHush); volume(100); void ctx?.close(); };
-  }, [joined, muted, sid]);
+    return () => {
+      window.clearInterval(id); window.removeEventListener("ai-hush", onHush); volume(100); void ctx?.close();
+      aiLevel.current = 0; setMeSpeaking(false);
+    };
+  }, [joined, muted, sid, micGen]);
 
   const agentAudio = useRef<IAgoraRTCRemoteUser["audioTrack"] | null>(null);
+  const humanAudio = useRef<IAgoraRTCRemoteUser["audioTrack"] | null>(null);
   const onUser = (u: IAgoraRTCRemoteUser, kind: string, on: boolean) => {
     if (!call.current) return;
     if (u.uid === call.current.info.agent_uid && kind === "audio") agentAudio.current = on ? u.audioTrack || null : null;
-    if (u.uid === call.current.info.human_uid && kind === "audio") setHumanIn(on);
+    if (u.uid === call.current.info.human_uid && kind === "audio") {
+      humanAudio.current = on ? u.audioTrack || null : null;
+      setHumanIn(on);
+    }
   };
+
+  // The specialist's speaking ring (their Agora audio level, 5x a second is plenty for a border).
+  useEffect(() => {
+    if (!humanIn) { setHumanSpeaking(false); return; }
+    setHand(false);
+    const id = window.setInterval(() => {
+      let l = 0;
+      try { l = humanAudio.current?.getVolumeLevel() ?? 0; } catch {}
+      setHumanSpeaking(l > 0.05);
+    }, 200);
+    return () => window.clearInterval(id);
+  }, [humanIn]);
+
+  // Your presentation, shown back to you like Meet does.
+  useEffect(() => {
+    const t = call.current?.screen;
+    if (sharing && t && screenEl.current) t.play(screenEl.current, { fit: "contain" });
+  }, [sharing]);
+
+  // Captions: the latest line, for 9 s after it arrives.
+  const lines = session?.transcript ?? [];
+  useEffect(() => { if (joined && lines.length) setCaptionAt(Date.now()); }, [lines.length]);
+  useEffect(() => {
+    if (!captionAt) return;
+    const t = window.setTimeout(() => setCaptionAt(0), 9000);
+    return () => window.clearTimeout(t);
+  }, [captionAt]);
+
+  useEffect(() => {
+    if (!info) return;
+    const t = window.setTimeout(() => setInfo(""), 6000);
+    return () => window.clearTimeout(t);
+  }, [info]);
+
+  const hl = session?.highlight;
+  useEffect(() => { if (panel === "steps" && hl) setSeenHighlight(hl.ts); }, [panel, hl?.ts]);
+
+  const topic = guide?.title || "Help session";
+  useEffect(() => { document.title = `${topic} · ImplementAI`; }, [topic]);
+
+  // Meet's shortcuts: ⌘/Ctrl + D microphone, ⌘/Ctrl + E camera, Esc closes a menu.
+  const keys = useRef({ mic: () => {}, cam: () => {} });
+  keys.current = { mic: () => void toggleMute(), cam: toggleCam };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setMenu(null); return; }
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "d") { e.preventDefault(); keys.current.mic(); }
+      else if (k === "e") { e.preventDefault(); keys.current.cam(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   async function join() {
     setError("");
+    setAiFailed(false);
     setJoining(true);
     try {
       call.current = await joinCall(sid, "customer", onUser);
+      if (muted) await call.current.mic?.setEnabled(false).catch(() => {});
       setJoined(true);
-      await api(`/api/sessions/${sid}/agent/start`, { method: "POST" }).catch((e) => setError(`AI could not join: ${e.message}`));
+      setLeft(false);
+      if (camWanted.current && !cam.on && !cam.starting) void cam.start();
+      await api(`/api/sessions/${sid}/agent/start`, { method: "POST" }).catch((e) => {
+        setAiFailed(true);
+        setError(`The assistant could not join: ${e.message}`);
+      });
     } catch (e: any) {
       setError(e.message || String(e));
     } finally {
@@ -214,22 +358,38 @@ export default function Meet() {
   }
 
   async function toggleMute() {
-    if (!call.current?.mic) return;
-    await call.current.mic.setEnabled(muted);
+    const mic = call.current?.mic;
+    if (!mic) { setMuted((m) => !m); return; }      // in the green room: join muted or not
+    await mic.setEnabled(muted);
     setMuted(!muted);
   }
 
+  function toggleCam() {
+    camWanted.current = !(cam.on || cam.starting);
+    cam.toggle();
+  }
+
   async function leave() {
+    setMenu(null);
     stopFrames.current?.();
-    if (sharing) await api(`/api/sessions/${sid}/screen`, { method: "POST", json: { shared: false } });
+    stopFrames.current = null;
+    if (sharing) await api(`/api/sessions/${sid}/screen`, { method: "POST", json: { shared: false } }).catch(() => {});
     await api(`/api/sessions/${sid}/agent/stop`, { method: "POST" }).catch(() => {});
     await leaveCall(call.current);
     call.current = null;
+    agentAudio.current = null;
+    humanAudio.current = null;
     setJoined(false);
     setSharing(false);
+    setLeft(true);
+    setHand(false);
+    setAiSpeaking(false);
+    setHumanIn(false);
+    camWanted.current = cam.on;
+    cam.stop();
   }
 
-  async function sendTyped(e: React.FormEvent) {
+  async function sendTyped(e: FormEvent) {
     e.preventDefault();
     if (!typed.trim()) return;
     const t = typed;
@@ -237,102 +397,567 @@ export default function Meet() {
     await api(`/api/sessions/${sid}/chat`, { method: "POST", json: { text: t } }).catch((err) => setError(err.message));
   }
 
-  if (!session) return <div className="page center muted">Loading meeting…</div>;
+  async function raiseHand() {
+    setMenu(null);
+    if (hand) { setInfo("A specialist has already been asked to join."); return; }
+    setHand(true);
+    try {
+      await api(`/api/sessions/${sid}/call-human`, { method: "POST" });
+      setInfo("Hand raised: a specialist is being asked to join.");
+    } catch (e: any) {
+      setHand(false);
+      setError(e.message);
+    }
+  }
+
+  function testHighlight() {
+    setMenu(null);
+    api(`/api/sessions/${sid}/point`, { method: "POST", json: {} }).then((r) => setInfo(r.pointer_connected
+      ? `Highlight sent to "${r.target}". Switch to the product tab to see it.`
+      : `Highlight sent to "${r.target}", but the extension is not connected to this meeting. Reload the extension and this page.`))
+      .catch((e) => setError(e.message));
+  }
+
+  function react(emoji: string) {
+    const id = Date.now() + Math.random();
+    setFloats((f) => [...f.slice(-12), { id, emoji, x: Math.round(Math.random() * 64) }]);
+    window.setTimeout(() => setFloats((f) => f.filter((x) => x.id !== id)), 3200);
+  }
+
+  async function openDevices(kind: "mic" | "cam") {
+    if (menu === kind) { setMenu(null); return; }
+    setMenu(kind);
+    try { setDevices(await navigator.mediaDevices.enumerateDevices()); } catch { setDevices([]); }
+  }
+
+  async function pickMic(id: string) {
+    setMenu(null);
+    try {
+      await call.current?.mic?.setDevice(id);
+      setMicGen((g) => g + 1);
+    } catch (e: any) {
+      setError(`Could not switch microphone: ${e.message}`);
+    }
+  }
+
+  function pickCam(id: string) {
+    setMenu(null);
+    camWanted.current = true;
+    void cam.start(id);
+  }
+
+  function copyLink() {
+    navigator.clipboard?.writeText(location.href).then(() => setInfo("Meeting link copied")).catch(() => setError("Could not copy the link"));
+  }
+
+  if (!session) return <div className="gm-loading"><span className="gm-spinner" /> Loading meeting…</div>;
+
+  const assistant = pack?.name ? `${pack.name} Assistant` : "Assistant";
+  const specialist = pack?.human?.name || "Specialist";
+  const me = session.customer_name || "You";
+  const aiHere = !!session.agent_id;
+  const bot = session.listening?.what === "bot" ? session.listening.name : "";
+  const who = (role: string) => role === "ai" ? assistant : role === "customer" ? me : role === "expert" ? specialist
+    : role.charAt(0).toUpperCase() + role.slice(1);
+
+  const reportModal = session.report && showReport && (
+    <div className="gm-modal" role="dialog" aria-modal="true" aria-label="Session report">
+      <div className="gm-modal-card">
+        <Markdown text={session.report} />
+        {runs.find((r) => r.graph === "reflect") && <AgentGraph run={runs.find((r) => r.graph === "reflect")!} />}
+        <div className="gm-modal-actions">
+          <button className="gm-text-btn" onClick={() => window.print()}>Print / PDF</button>
+          <button className="gm-text-btn" onClick={() => setShowReport(false)}>Close</button>
+          <button className="gm-join" onClick={() => downloadText(`report-${sid}.md`, session.report!)}>Download report</button>
+        </div>
+      </div>
+    </div>
+  );
+
+  // ---------- Green room ----------
+  if (!joined && !left) {
+    return (
+      <>
+        <div className="gm-lobby">
+          <header className="gm-lobby-top">
+            <Logo />
+            <div className="gm-lobby-me"><span>{me}</span><Avatar name={me} size="sm" /></div>
+          </header>
+          <main className="gm-lobby-main">
+            <div className="gm-preview">
+              {cam.stream ? <SelfVideo stream={cam.stream} />
+                : <div className="gm-preview-off">{cam.starting ? "Camera is starting" : cam.error || "Camera is off"}</div>}
+              <div className="gm-preview-name">{me}</div>
+              <div className="gm-preview-ctrls">
+                <button className={`gm-round ${muted ? "is-off" : ""}`} onClick={toggleMute}
+                        aria-label={muted ? "Turn on microphone" : "Turn off microphone"} data-tip={muted ? "Turn on microphone" : "Turn off microphone"}>
+                  <Icon name={muted ? "micOff" : "mic"} />
+                </button>
+                <button className={`gm-round ${cam.on || cam.starting ? "" : "is-off"}`} onClick={toggleCam}
+                        aria-label={cam.on ? "Turn off camera" : "Turn on camera"} data-tip={cam.on ? "Turn off camera" : "Turn on camera"}>
+                  <Icon name={cam.on || cam.starting ? "cam" : "camOff"} />
+                </button>
+              </div>
+            </div>
+            <div className="gm-ready">
+              <h1>Ready to join?</h1>
+              <p className="gm-ready-topic">{topic}</p>
+              <div className="gm-ready-who">
+                <span className="gm-mini-ai"><AiPerson level={aiLevel} /></span>
+                <span>{assistant} will meet you in the call</span>
+              </div>
+              {session.returning && (
+                <p className="gm-ready-back">Welcome back! The assistant remembers your last call ({session.returning.last_topic}).</p>
+              )}
+              <button className="gm-join" onClick={join} disabled={joining}>
+                {joining ? <><span className="gm-spinner light" /> Joining…</> : "Join now"}
+              </button>
+              <p className="gm-fine">The assistant guides you by voice and tells you exactly where to click. You stay in
+                control: it never clicks for you. Your browser will ask to use your microphone.</p>
+              {error && <p className="gm-lobby-error" role="alert">{error}</p>}
+            </div>
+          </main>
+        </div>
+        {reportModal}
+      </>
+    );
+  }
+
+  // ---------- After leaving ----------
+  if (left && !joined) {
+    return (
+      <>
+        <div className="gm-lobby gm-left">
+          <header className="gm-lobby-top"><Logo /></header>
+          <main className="gm-left-main">
+            <h1>You left the meeting</h1>
+            <div className="gm-left-actions">
+              <button className="gm-outline" onClick={join} disabled={joining}>{joining ? "Rejoining…" : "Rejoin"}</button>
+              {session.report && <button className="gm-join" onClick={() => setShowReport(true)}>View report</button>}
+            </div>
+            {error && <p className="gm-lobby-error" role="alert">{error}</p>}
+          </main>
+        </div>
+        {reportModal}
+      </>
+    );
+  }
+
+  // ---------- In the call ----------
+  const aiTile = (
+    <Tile key="ai" name={assistant} tag speaking={aiSpeaking && aiHere}>
+      <AiPerson level={aiLevel} speaking={aiSpeaking} />
+      {!aiHere && <div className="gm-tile-status">{aiFailed ? "Not in the call" : <><span className="gm-spinner light" /> Joining…</>}</div>}
+    </Tile>
+  );
+  const others = [
+    aiTile,
+    humanIn && <Tile key="human" name={specialist} speaking={humanSpeaking}><Avatar name={specialist} /></Tile>,
+    bot && <Tile key="bot" name={bot}><Avatar name={bot} /></Tile>,
+  ].filter(Boolean);
+  const selfTile = (
+    <Tile key="me" name="You" muted={muted} speaking={meSpeaking && !muted} className="is-self">
+      {cam.stream ? <SelfVideo stream={cam.stream} /> : <Avatar name={me} />}
+      {hand && <span className="gm-tile-hand" title="Hand raised"><Icon name="hand" size={16} /></span>}
+    </Tile>
+  );
+  const layout = sharing ? "present" : others.length === 1 ? "solo" : "grid";
+
+  const notices: ReactNode[] = [];
+  if (!sharing) notices.push(
+    <Notice key="share" icon="present" action={{ label: "Present now", onClick: share }}>
+      Present your screen so the assistant can see where you are
+    </Notice>);
+  if (MODE_NOTE[session.mode]) notices.push(<Notice key="mode" busy>{MODE_NOTE[session.mode]}</Notice>);
+  if (bot) notices.push(
+    <Notice key="bot" icon="people">{bot} is in the call. Say something to it in Hindi
+      <span className="gm-dim"> (the assistant is listening quietly; say “theek hai” when you're done)</span></Notice>);
+  if (playing) notices.push(<Notice key="play" icon="sparkle">{playing}</Notice>);
+  if (hl && hl.ts !== seenHighlight && panel !== "steps") notices.push(
+    <Notice key="hl" icon="target" action={{ label: "Show", onClick: () => setPanel("steps") }}>
+      Look here: <b>{hl.target}</b></Notice>);
+  if (session.mode === "done" && session.report && !showReport) notices.push(
+    <Notice key="done" icon="check" action={{ label: "View report", onClick: () => setShowReport(true) }}>All done</Notice>);
+
+  const last: Line | undefined = lines[lines.length - 1];
+  const people = 2 + (humanIn ? 1 : 0) + (bot ? 1 : 0);
+  let micId: string | undefined;
+  try { micId = call.current?.mic?.getMediaStreamTrack().getSettings().deviceId; } catch { micId = undefined; }
+  const stepsTotal = guide?.steps.length || 0;
+  const stepsDone = Math.min(session.step_index, stepsTotal);
 
   return (
-    <div className="meet">
-      <header className="topbar">
-        <div className="brand">ImplementAI <span className="muted">· help session</span></div>
-        <div className="row">
-          <span className={`badge ${pointerConnected ? "pointer-on" : "pointer-off"}`}
-                title={pointerConnected ? "The pointer extension is listening to this meeting" : "Pointer extension not connected to this meeting"}>
-            🎯 Highlighter {pointerConnected ? "on" : "off"}
-          </span>
-          <LangPicker sid={sid} value={session.language} onError={setError} />
-          <ModeBadge mode={session.mode} />
-        </div>
-      </header>
+    <>
+      <div className="gm">
+        <div className="gm-body">
+          <main className="gm-main">
+            {layout === "present" && (
+              <div className="gm-stage is-present">
+                <div className="gm-tile gm-presenting">
+                  <div ref={screenEl} className="gm-screen" />
+                  <div className="gm-present-bar">
+                    <Icon name="present" size={18} />
+                    <span>You're presenting to the assistant</span>
+                    <button onClick={unshare}>Stop presenting</button>
+                  </div>
+                </div>
+                <div className="gm-strip">{others}{selfTile}</div>
+              </div>
+            )}
+            {layout === "solo" && (
+              <div className="gm-stage is-solo">
+                {aiTile}
+                <div className="gm-pip">{selfTile}</div>
+              </div>
+            )}
+            {layout === "grid" && <div className="gm-stage is-grid">{others}{selfTile}</div>}
 
-      <main className="stage">
-        {!joined ? (
-          <div className="lobby card">
-            <h1>Hi {session.customer_name} 👋</h1>
-            {session.returning && <p className="badge">Welcome back! The AI remembers your last call ({session.returning.last_topic}).</p>}
-            <p>An AI implementation engineer will guide you by voice. You'll share your screen, and it will tell you
-              exactly where to click. You stay in control: it never clicks for you.</p>
-            <button className="primary big" onClick={join} disabled={joining}>{joining ? "Joining…" : "Join the call"}</button>
-            <p className="muted small">Your browser will ask to use your microphone.</p>
-          </div>
-        ) : (
-          <div className="call-area">
-            <div className={`avatar ${aiSpeaking ? "speaking" : ""}`}>
-              <div className="orb" />
-              <div>{session.agent_id ? (aiSpeaking ? "AI is speaking…" : "AI is listening") : "AI not in the call"}</div>
+            {notices.length > 0 && <div className="gm-notices">{notices}</div>}
+
+            {captions && captionAt > 0 && last && (
+              <div className={`gm-captions ${layout === "solo" ? "beside-pip" : ""}`}>
+                <span className="gm-cap-face">
+                  {last.role === "ai" ? <span className="gm-mini-ai"><AiPerson level={aiLevel} /></span> : <Avatar name={who(last.role)} size="sm" />}
+                </span>
+                <div>
+                  <b>{last.role === "customer" ? "You" : who(last.role)}</b>
+                  <p>{captionTail(last.text)}</p>
+                </div>
+              </div>
+            )}
+
+            <div className="gm-floats" aria-hidden="true">
+              {floats.map((f) => <span key={f.id} style={{ "--x": `${f.x}px` } as CSSProperties}>{f.emoji}</span>)}
             </div>
-            {humanIn && <div className="human-in">🙋 A specialist joined the call</div>}
-            <div className="controls">
-              {!sharing
-                ? <button className="primary" onClick={share}>🖥 Share screen</button>
-                : <button onClick={unshare}>Stop sharing</button>}
-              <button onClick={toggleMute}>{muted ? "🔇 Unmute" : "🎙 Mute"}</button>
-              <button onClick={() => api(`/api/sessions/${sid}/point`, { method: "POST", json: {} }).then((r) => setInfo(r.pointer_connected
-                ? `Highlight sent to "${r.target}". Switch to the product tab to see it.`
-                : `Highlight sent to "${r.target}", but the extension is not connected to this meeting. Reload the extension and this page.`)).catch((e) => setError(e.message))}>🎯 Test highlight</button>
-              {floating.supported && !floating.win && (
-                <button onClick={floating.open}>📌 Keep steps on top</button>
+
+            {(error || info) && (
+              <div className={`gm-snack ${error ? "is-error" : ""}`} role={error ? "alert" : "status"}>
+                {error && <Icon name="error" size={20} />}
+                <span>{error || info}</span>
+                <button aria-label="Dismiss" onClick={() => { setError(""); setInfo(""); }}><Icon name="close" size={18} /></button>
+              </div>
+            )}
+          </main>
+
+          {panel && (
+            <aside className="gm-panel" aria-label={PANELS.find((p) => p.id === panel)!.label}>
+              <header className="gm-panel-head">
+                <h2>{PANELS.find((p) => p.id === panel)!.label}</h2>
+                <button className="gm-x" aria-label="Close" onClick={() => setPanel(null)}><Icon name="close" /></button>
+              </header>
+
+              {panel === "steps" && (
+                <div className="gm-panel-body">
+                  <h3 className="gm-guide-title">{guide ? guide.title : "Your steps"}</h3>
+                  {guide && stepsTotal > 0 && (
+                    <div className="gm-progress" aria-label={`${stepsDone} of ${stepsTotal} steps done`}>
+                      <div className="gm-progress-label">
+                        {session.mode === "done" ? "All steps done" : `Step ${Math.min(stepsDone + 1, stepsTotal)} of ${stepsTotal}`}
+                      </div>
+                      <div className="gm-progress-track"><i style={{ width: `${(stepsDone / stepsTotal) * 100}%` }} /></div>
+                    </div>
+                  )}
+                  <Steps session={session} guide={guide} />
+                  <Highlight session={session} />
+                  {runs.find((r) => r.graph === "investigate" && r.status === "running") && (
+                    <AgentGraph run={runs.find((r) => r.graph === "investigate" && r.status === "running")!} compact />
+                  )}
+                  {session.ticket && (
+                    <div className="gm-ticket">Ticket <b>{session.ticket.key || session.ticket.local_id}</b> created</div>
+                  )}
+                </div>
               )}
-              <button onClick={() => api(`/api/sessions/${sid}/call-human`, { method: "POST" })}>🙋 Talk to a person</button>
-              <button className="danger" onClick={leave}>Leave</button>
-            </div>
-            {!sharing && <div className="hint">Tip: click <b>Share screen</b> and pick the browser tab with the product.</div>}
-            <div className="hint" role="status">{pointerConnected
-              ? "✅ Highlighter connected. Ask \"where is it?\" and the AI will put a border around it on your screen."
-              : extensionVersion
-                ? "Highlighter found, connecting to this meeting…"
-                : <>Highlights on your screen need the ImplementAI Pointer extension. Without it, use <b>📌 Keep steps on top</b>.</>}</div>
-            <form className="typed" onSubmit={sendTyped}>
-              <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Or type a message to the AI…" aria-label="Message to the AI" />
-              <button type="submit">Send</button>
-            </form>
-          </div>
-        )}
-        {error && <div className="error" role="alert">{error}</div>}
-        {info && <div className="hint" role="status">{info}</div>}
-      </main>
 
-      <aside className="side">
-        <section>
-          <h3>{guide ? guide.title : "Your steps"}</h3>
-          <Steps session={session} guide={guide} />
-        </section>
-        <Highlight session={session} />
-        {runs.find((r) => r.graph === "investigate" && r.status === "running") && (
-          <AgentGraph run={runs.find((r) => r.graph === "investigate" && r.status === "running")!} compact />
-        )}
-        {session.ticket && (
-          <section className="ticket">🎫 Ticket <b>{session.ticket.key || session.ticket.local_id}</b> created</section>
-        )}
-        <section className="grow">
-          <h3>Conversation</h3>
-          <Transcript lines={session.transcript} />
-        </section>
-      </aside>
+              {panel === "chat" && (
+                <>
+                  <div className="gm-panel-body gm-chat">
+                    <p className="gm-chat-note">Messages go to the assistant{humanIn ? " and the specialist" : ""}. What's
+                      said out loud shows up here too.</p>
+                    <ChatList lines={lines} who={(r) => (r === "customer" ? "You" : who(r))} />
+                  </div>
+                  <form className="gm-chatbox" onSubmit={sendTyped}>
+                    <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Send a message" aria-label="Message to the assistant" />
+                    <button type="submit" aria-label="Send" disabled={!typed.trim()}><Icon name="send" size={20} /></button>
+                  </form>
+                </>
+              )}
+
+              {panel === "people" && (
+                <div className="gm-panel-body">
+                  <div className="gm-people-head">In the call <span>{people}</span></div>
+                  <ul className="gm-people">
+                    <Person name={`${me} (You)`} sub={sharing ? "Presenting" : undefined} muted={muted} speaking={meSpeaking && !muted}
+                            face={<Avatar name={me} size="sm" />} />
+                    <Person name={assistant} sub="AI implementation engineer" speaking={aiSpeaking}
+                            face={<span className="gm-mini-ai"><AiPerson level={aiLevel} /></span>} />
+                    {humanIn && <Person name={specialist} sub="Specialist" speaking={humanSpeaking} face={<Avatar name={specialist} size="sm" />} />}
+                    {bot && <Person name={bot} sub="Your bot" face={<Avatar name={bot} size="sm" />} />}
+                  </ul>
+                </div>
+              )}
+
+              {panel === "info" && (
+                <div className="gm-panel-body">
+                  <section className="gm-sec">
+                    <h3>Joining info</h3>
+                    <p className="gm-link">{location.host}{location.pathname}</p>
+                    <button className="gm-text-btn" onClick={copyLink}><Icon name="copy" size={18} /> Copy joining info</button>
+                  </section>
+                  <section className="gm-sec">
+                    <h3>Topic</h3>
+                    <p>{topic}</p>
+                  </section>
+                  <section className="gm-sec">
+                    <h3>Assistant's language</h3>
+                    <LangPicker sid={sid} value={session.language} onError={setError} />
+                    <p className="gm-note">Switches right away, even in the middle of the call.</p>
+                  </section>
+                  <section className="gm-sec">
+                    <h3>On-screen highlighter</h3>
+                    <p className="gm-status"><span className={`gm-dot ${pointerConnected ? "on" : ""}`} />
+                      {pointerConnected ? "Connected" : extensionVersion ? "Connecting to this meeting…" : "Not connected"}</p>
+                    <p className="gm-note">{pointerConnected
+                      ? "Ask \"where is it?\" and the assistant puts a border around it on your screen."
+                      : "Highlights on your screen need the ImplementAI Pointer extension. Without it, use Keep steps on top (in More options)."}</p>
+                    <button className="gm-text-btn" onClick={testHighlight}><Icon name="target" size={18} /> Test highlight</button>
+                  </section>
+                  <section className="gm-sec">
+                    <h3>Privacy</h3>
+                    <p className="gm-note">Your camera stays on this device: the assistant sees the screen you present, not you.
+                      It never clicks for you.</p>
+                  </section>
+                </div>
+              )}
+            </aside>
+          )}
+        </div>
+
+        <footer className="gm-bar">
+          <div className="gm-bar-left">
+            <span>{clock(now)}</span>
+            <span className="gm-sep" />
+            <span className="gm-title">{topic}</span>
+          </div>
+
+          <div className="gm-bar-center">
+            <div className="gm-pair">
+              <button className="gm-chev" aria-label="Microphone options" aria-expanded={menu === "mic"} onClick={() => openDevices("mic")}>
+                <Icon name="up" size={20} />
+              </button>
+              <button className={`gm-btn ${muted ? "is-off" : ""}`} onClick={toggleMute}
+                      aria-label={muted ? "Turn on microphone" : "Turn off microphone"}
+                      data-tip={`${muted ? "Turn on" : "Turn off"} microphone (${KEY} + D)`}>
+                <Icon name={muted ? "micOff" : "mic"} />
+              </button>
+              {menu === "mic" && (
+                <DeviceMenu title="Microphone" items={devices.filter((d) => d.kind === "audioinput")} current={micId} onPick={pickMic} />
+              )}
+            </div>
+
+            <div className="gm-pair">
+              <button className="gm-chev" aria-label="Camera options" aria-expanded={menu === "cam"} onClick={() => openDevices("cam")}>
+                <Icon name="up" size={20} />
+              </button>
+              <button className={`gm-btn ${cam.on || cam.starting ? "" : "is-off"}`} onClick={toggleCam}
+                      aria-label={cam.on ? "Turn off camera" : "Turn on camera"}
+                      data-tip={`${cam.on ? "Turn off" : "Turn on"} camera (${KEY} + E)`}>
+                <Icon name={cam.on || cam.starting ? "cam" : "camOff"} />
+              </button>
+              {menu === "cam" && (
+                <DeviceMenu title="Camera" items={devices.filter((d) => d.kind === "videoinput")} current={cam.deviceId} onPick={pickCam} />
+              )}
+            </div>
+
+            <button className={`gm-btn gm-opt ${captions ? "is-on" : ""}`} aria-pressed={captions} onClick={() => setCaptions((c) => !c)}
+                    aria-label="Captions" data-tip={captions ? "Turn off captions" : "Turn on captions"}>
+              <Icon name="cc" />
+            </button>
+
+            <div className="gm-anchor gm-opt">
+              <button className={`gm-btn ${menu === "react" ? "is-on" : ""}`} aria-expanded={menu === "react"}
+                      onClick={() => setMenu(menu === "react" ? null : "react")} aria-label="Send a reaction" data-tip="Send a reaction">
+                <Icon name="mood" />
+              </button>
+              {menu === "react" && (
+                <div className="gm-pop gm-emojis" role="menu" aria-label="Reactions">
+                  {REACTIONS.map((e) => <button key={e} role="menuitem" onClick={() => react(e)} aria-label={`React ${e}`}>{e}</button>)}
+                </div>
+              )}
+            </div>
+
+            <button className={`gm-btn ${sharing ? "is-on" : ""}`} onClick={sharing ? unshare : share}
+                    aria-label={sharing ? "Stop presenting" : "Present now"} data-tip={sharing ? "Stop presenting" : "Present now"}>
+              <Icon name={sharing ? "presentOff" : "present"} />
+            </button>
+
+            <button className={`gm-btn ${hand ? "is-on" : ""}`} aria-pressed={hand} onClick={raiseHand}
+                    aria-label="Raise hand to talk to a person" data-tip={hand ? "A specialist is on the way" : "Raise hand: talk to a person"}>
+              <Icon name="hand" />
+            </button>
+
+            <div className="gm-anchor">
+              <button className={`gm-btn ${menu === "more" ? "is-on" : ""}`} aria-expanded={menu === "more"} aria-label="More options"
+                      onClick={() => setMenu(menu === "more" ? null : "more")} data-tip="More options">
+                <Icon name="more" />
+              </button>
+              {menu === "more" && (
+                <div className="gm-pop gm-menu" role="menu" aria-label="More options">
+                  {floating.supported && !floating.win && (
+                    <MenuItem icon="pin" onClick={() => { setMenu(null); void floating.open(); }}>Keep steps on top</MenuItem>
+                  )}
+                  <MenuItem icon="target" onClick={testHighlight}>Test the on-screen highlight</MenuItem>
+                  <MenuItem icon="hand" onClick={raiseHand}>Talk to a person</MenuItem>
+                  <MenuItem icon="language" onClick={() => { setMenu(null); setPanel("info"); }}>Change the assistant's language</MenuItem>
+                  {session.report && <MenuItem icon="report" onClick={() => { setMenu(null); setShowReport(true); }}>Session report</MenuItem>}
+                </div>
+              )}
+            </div>
+
+            <button className="gm-btn gm-leave" onClick={leave} aria-label="Leave call" data-tip="Leave call">
+              <Icon name="callEnd" />
+            </button>
+          </div>
+
+          <div className="gm-bar-right">
+            {PANELS.map((p) => (
+              <button key={p.id} className={`gm-ibtn ${panel === p.id ? "is-on" : ""}`} aria-pressed={panel === p.id}
+                      aria-label={p.label} data-tip={p.label} onClick={() => setPanel(panel === p.id ? null : p.id)}>
+                <Icon name={p.icon} />
+                {p.id === "people" && <span className="gm-count">{people}</span>}
+              </button>
+            ))}
+          </div>
+        </footer>
+
+        {menu && <div className="gm-scrim" onClick={() => setMenu(null)} />}
+      </div>
 
       {floating.win && <FloatingHelper win={floating.win} session={session} guide={guide} />}
+      {reportModal}
+    </>
+  );
+}
 
-      {session.report && showReport && (
-        <div className="modal" role="dialog" aria-label="Session report">
-          <div className="card report">
-            <Markdown text={session.report} />
-            {runs.find((r) => r.graph === "reflect") && <AgentGraph run={runs.find((r) => r.graph === "reflect")!} />}
-            <div className="row">
-              <button className="primary" onClick={() => downloadText(`report-${sid}.md`, session.report!)}>Download report</button>
-              <button onClick={() => window.print()}>Print / PDF</button>
-              <button onClick={() => setShowReport(false)}>Close</button>
-            </div>
+function captionTail(text: string) {
+  if (text.length <= 220) return text;
+  const cut = text.slice(-220);
+  return "…" + cut.slice(cut.indexOf(" ") + 1);
+}
+
+function Logo() {
+  return (
+    <div className="gm-logo">
+      <span className="gm-logo-mark"><Icon name="sparkle" size={18} /></span>
+      <span>ImplementAI</span>
+    </div>
+  );
+}
+
+function Avatar({ name, size = "lg" }: { name: string; size?: "sm" | "lg" }) {
+  return <span className={`gm-avatar ${size}`} style={{ background: colorFor(name) }} aria-hidden="true">{initialOf(name)}</span>;
+}
+
+function SelfVideo({ stream }: { stream: MediaStream }) {
+  const el = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (el.current && el.current.srcObject !== stream) el.current.srcObject = stream;
+  }, [stream]);
+  return <video ref={el} className="gm-video is-mirror" autoPlay playsInline muted aria-label="Your camera" />;
+}
+
+function Tile({ name, tag, speaking, muted, className = "", children }: {
+  name: string; tag?: boolean; speaking?: boolean; muted?: boolean; className?: string; children: ReactNode;
+}) {
+  return (
+    <div className={`gm-tile ${speaking ? "is-speaking" : ""} ${className}`}>
+      {children}
+      <div className="gm-tile-name">
+        <span>{name}</span>
+        {tag && <span className="gm-ai-tag"><Icon name="sparkle" size={12} />AI</span>}
+      </div>
+      {muted ? <span className="gm-tile-mic" aria-label="Muted"><Icon name="micOff" size={16} /></span>
+        : speaking ? <Bars /> : null}
+    </div>
+  );
+}
+
+function Bars() {
+  return <span className="gm-bars" aria-hidden="true"><i /><i /><i /></span>;
+}
+
+function Notice({ icon, busy, action, children }: {
+  icon?: IconName; busy?: boolean; action?: { label: string; onClick: () => void }; children: ReactNode;
+}) {
+  return (
+    <div className="gm-notice" role="status">
+      {busy ? <span className="gm-spinner light" /> : icon ? <Icon name={icon} size={18} /> : null}
+      <span className="gm-notice-text">{children}</span>
+      {action && <button onClick={action.onClick}>{action.label}</button>}
+    </div>
+  );
+}
+
+function MenuItem({ icon, onClick, children }: { icon: IconName; onClick: () => void; children: ReactNode }) {
+  return (
+    <button className="gm-pop-item" role="menuitem" onClick={onClick}>
+      <Icon name={icon} size={20} />
+      <span>{children}</span>
+    </button>
+  );
+}
+
+function DeviceMenu({ title, items, current, onPick }: {
+  title: string; items: MediaDeviceInfo[]; current?: string; onPick: (id: string) => void;
+}) {
+  return (
+    <div className="gm-pop gm-menu gm-devices" role="menu" aria-label={title}>
+      <div className="gm-pop-title">{title}</div>
+      {items.length === 0 && <div className="gm-pop-empty">No {title.toLowerCase()} found</div>}
+      {items.map((d, i) => (
+        <button key={d.deviceId || i} className="gm-pop-item" role="menuitemradio" aria-checked={d.deviceId === current}
+                onClick={() => onPick(d.deviceId)}>
+          <span className="gm-pop-check">{d.deviceId === current && <Icon name="check" size={18} />}</span>
+          <span>{d.label || `${title} ${i + 1}`}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Person({ name, sub, face, muted, speaking }: {
+  name: string; sub?: string; face: ReactNode; muted?: boolean; speaking?: boolean;
+}) {
+  return (
+    <li className="gm-person">
+      {face}
+      <div className="gm-person-text"><b>{name}</b>{sub && <span>{sub}</span>}</div>
+      <span className="gm-person-mic">
+        {muted ? <Icon name="micOff" size={20} /> : speaking ? <Bars /> : <Icon name="mic" size={20} />}
+      </span>
+    </li>
+  );
+}
+
+function ChatList({ lines, who }: { lines: Line[]; who: (role: string) => string }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [lines.length]);
+  if (!lines.length) return <div className="gm-empty">No messages yet. What you and the assistant say appears here.</div>;
+  return (
+    <div className="gm-msgs" ref={box}>
+      {lines.map((l, i) => {
+        const head = i === 0 || lines[i - 1].role !== l.role;
+        return (
+          <div key={i} className={`gm-msg ${head ? "has-head" : ""} ${l.role === "ai" ? "is-ai" : ""}`}>
+            {head && (
+              <div className="gm-msg-head">
+                <b>{who(l.role)}</b>
+                <time>{new Date(l.ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>
+              </div>
+            )}
+            <p>{l.text}</p>
           </div>
-        </div>
-      )}
+        );
+      })}
     </div>
   );
 }
