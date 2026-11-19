@@ -14,6 +14,11 @@ from . import state, voice
 log = logging.getLogger("escalation")
 EXPERT_WAIT_S = 60          # wait for a Slack answer, then phone the expert
 PHONE_ANSWER_WAIT_S = 180   # after phoning: keep listening (phone or Slack) this long, then bring a human
+# While waiting for the expert, a person wouldn't sit in silence: (seconds into the wait, what the AI says).
+WAIT_LINES = [
+    (20, "Still waiting on {name}. I've sent them exactly what we're seeing, so they won't need to ask you anything again."),
+    (40, "Thanks for your patience. {name} usually answers quickly. If you have any other question meanwhile, just ask."),
+]
 HUMAN_WAIT_S = 120
 
 
@@ -131,6 +136,18 @@ async def _hang_up(sid: str, agent_session_id: str) -> None:
         log.info("hang up failed (call may have ended): %s", e)
 
 
+async def _keep_company(sid: str, qid: str, name: str, waited: float) -> None:
+    """Say the next waiting line once it's due, only if nobody is talking (observer etiquette, once per question)."""
+    from . import observer  # local import: avoid cycle
+    sess = await state.get_session(sid)
+    if not sess or sess.get("mode") != "waiting_expert" or not sess.get("agent_id"):
+        return
+    for n, (after_s, line) in enumerate(WAIT_LINES):
+        if waited >= after_s and f"wait:{qid}:{n}" not in observer.mem(sid).said:
+            await observer.remark(sid, sess, line.format(name=name), key=f"wait:{qid}:{n}", kind="expert")
+            return
+
+
 def _can_phone(pack: dict) -> bool:
     return get_settings().integrations().get("phone", False) and bool(_human_phone(pack))
 
@@ -139,12 +156,14 @@ async def _wait_for_answer(sid: str, qid: str) -> None:
     """1) wait EXPERT_WAIT_S for a Slack answer; 2) no answer: the Agora agent phones the expert and asks the
     question (answer by voice, or on Slack); 3) still nothing: bring a human into the call."""
     db = get_db()
-    deadline = time.time() + EXPERT_WAIT_S
+    start = time.time()
+    deadline = start + EXPERT_WAIT_S
     while time.time() < deadline:
         await asyncio.sleep(3)
         q = await _poll_answer(qid)
         if q["status"] == "answered":
             return await _tell_customer_answer(sid, q)
+        await _keep_company(sid, qid, q["expert"]["name"].split()[0], time.time() - start)
     q = await db.expert_questions.find_one({"_id": qid})
     sess = await state.get_session(sid)
     pack = await _pack(sess)

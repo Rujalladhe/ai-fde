@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, Expert, Pack, Step } from "../lib/api";
 
-const emptyStep = (): Step => ({ title: "", instruction: "", simpler_hint: "", where: "", target_text: "", success_text: "", test_id: "" });
+const emptyStep = (): Step => ({ title: "", instruction: "", simpler_hint: "", where: "", target_text: "", success_text: "", test_id: "", why: "" });
 
 /** 4-step onboarding: basics → knowledge → guides → people & tools. */
 export default function Admin() {
@@ -111,6 +111,7 @@ export default function Admin() {
                   <legend>Step {i + 1}</legend>
                   <input placeholder="Title" value={s.title} onChange={(e) => setStepField(i, "title", e.target.value)} />
                   <textarea placeholder="Instruction (what the AI says)" value={s.instruction} onChange={(e) => setStepField(i, "instruction", e.target.value)} />
+                  <input placeholder="Why it matters (the AI explains it to the customer)" value={s.why || ""} onChange={(e) => setStepField(i, "why", e.target.value)} />
                   <input placeholder="Simpler version (for the 2nd try)" value={s.simpler_hint} onChange={(e) => setStepField(i, "simpler_hint", e.target.value)} />
                   <div className="row">
                     <input placeholder="Where on screen" value={s.where} onChange={(e) => setStepField(i, "where", e.target.value)} />

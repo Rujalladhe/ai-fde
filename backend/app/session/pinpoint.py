@@ -138,11 +138,12 @@ async def on_click(sid: str, target: str) -> None:
 
 
 async def _continue_after_click(sid: str, target: str) -> None:
-    """Let the screen update after the click, then give the next single instruction (one short model turn)."""
+    """Let the screen update after the click, then say what changed and give the next single instruction."""
     await asyncio.sleep(1.8)
     from ..llm import brain  # local import: avoid cycle
     note = (f"[Event] The customer just clicked '{target}', which you highlighted. They were already thanked. "
-            "Look at the screen now and give the next single instruction, in one short sentence. "
+            "Look at the screen now: in one or two short sentences, say what changed and give the next single "
+            "instruction (with why, if it helps). "
             "If this finished the current step, call mark_step_done first.")
     text = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": note}], event=True)]).strip()
     if text:

@@ -130,7 +130,8 @@ def find_errors(frame: dict) -> list[str]:
 
 
 async def _error_line(sid: str, ocr_text: str) -> str:
-    """One natural spoken sentence about an error (OCR text is often glued, so Claude rewrites it)."""
+    """Two natural spoken sentences about an error: what it says and what it means (OCR text is often glued, so
+    Claude rewrites it)."""
     from ..agents import llm
     from ..config import get_settings
     plain = "I can see an error message on your screen. Let's fix that first."
@@ -139,11 +140,11 @@ async def _error_line(sid: str, ocr_text: str) -> str:
             f"I can see “{ocr_text}” on your screen. Let's fix that first."
     try:
         msg = await llm.client().messages.create(
-            model=get_settings().claude_model, max_tokens=120, output_config={"effort": "low"},
+            model=get_settings().claude_model, max_tokens=200, output_config={"effort": "low"},
             system="Text read off a customer's screen by OCR (spaces may be missing). Say, as a friendly support engineer "
-                   "on a voice call, ONE short sentence that names the error in plain words, then 'Let's fix that "
-                   "first.' Example: 'I can see an error saying the sender domain acme-invoces.com isn't verified. "
-                   "Let's fix that first.'",
+                   "on a voice call, two short sentences: name the error in plain words, then what it means for them, "
+                   "then 'Let's fix that first.' Example: 'I can see an error saying the sender domain acme-invoces.com "
+                   "isn't verified. That means your invoices can't be sent from that address. Let's fix that first.'",
             messages=[{"role": "user", "content": ocr_text[:300]}])
         await state.add_usage(sid, msg.usage)
         text = "".join(b.text for b in msg.content if b.type == "text").strip()
@@ -340,9 +341,12 @@ async def tick(sid: str) -> None:
         target = (step.get("target_text") or step["title"]).split("|")[0]
         if level == 0:
             if _moving(sid):
-                text = f"Looking for it? {target} is {step.get('where') or 'on the screen'}. Want me to highlight it?"
+                text = (f"Looking for it? {target} is {step.get('where') or 'on the screen'}. "
+                        "Want me to put a border around it on your screen?")
             else:
-                text = f"Take your time. When you're ready: {step['instruction']}"
+                where = f" You'll find it {step['where']}." if step.get("where") else ""
+                why = f" {step['why']}" if step.get("why") else ""
+                text = f"Take your time. When you're ready: {step['instruction']}{where}{why}"
         else:
             text = await inspect(sid, f"The customer has been stuck for a while on this step: {step['instruction']} "
                                       "Is something on screen blocking them (a greyed-out or disabled button, an empty "
@@ -386,8 +390,8 @@ async def check_unheard(sid: str) -> bool:
 
 
 async def inspect(sid: str, question: str) -> str:
-    """Claude looks at the screen (cropped around the current step's button when visible) and answers in one
-    spoken sentence, or '' if nothing is wrong. Used by the lost-customer nudge and the brain's inspect_screen."""
+    """Claude looks at the screen (cropped around the current step's button when visible) and answers in one or two
+    spoken sentences, or '' if nothing is wrong. Used by the lost-customer nudge and the brain's inspect_screen."""
     from ..agents import llm
     from ..config import get_settings
     if not llm.enabled():
@@ -414,10 +418,10 @@ async def inspect(sid: str, question: str) -> str:
     try:
         msg = await llm.client().messages.create(
             model=get_settings().claude_model, max_tokens=250, output_config={"effort": "low"},
-            system="You look at a customer's screen during a voice support call. Answer in ONE short, friendly spoken "
-                   "sentence that tells the customer what you see and what to do (e.g. 'The Save button is greyed out "
-                   "because the email field is empty, so fill that in first.'). If nothing is blocking them, reply "
-                   "with exactly NOTHING.",
+            system="You look at a customer's screen during a voice support call. Answer in one or two short, friendly "
+                   "spoken sentences: what you see, why it's in their way, and what to do (e.g. 'The Save button is "
+                   "greyed out because the email field is still empty. Fill that in first and Save will light up.'). "
+                   "If nothing is blocking them, reply with exactly NOTHING.",
             messages=[{"role": "user", "content": [await llm.image_block_async(jpeg),
                                                    {"type": "text", "text": question}]}])
         await state.add_usage(sid, msg.usage)

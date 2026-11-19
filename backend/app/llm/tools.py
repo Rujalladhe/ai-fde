@@ -149,7 +149,8 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
         g = await state.get_guide(s2)
         if g.get("account_id") and not sess.get("account_id"):
             await state.update(sid, {"account_id": g["account_id"]})
-        return {"guide": g["title"], "first_step": g["steps"][0]["instruction"] if g["steps"] else ""}
+        first = g["steps"][0] if g["steps"] else {}
+        return {"guide": g["title"], "first_step": first.get("instruction", ""), "why": first.get("why", "")}
 
     if name == "search_docs":
         hits = await docs.search(sess["pack_id"], args.get("query", ""))
@@ -187,7 +188,8 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
         await state.advance_if(sid, sess["step_index"])
         nxt = state.current_step(await state.get_session(sid), guide)
         if nxt:
-            return {"done": True, "next_step": nxt["title"], "next_instruction": nxt["instruction"]}
+            return {"done": True, "next_step": nxt["title"], "next_instruction": nxt["instruction"],
+                    "next_why": nxt.get("why", "")}
         return {"done": True, "all_steps_done": True, "say": guide.get("done_message", ""),
                 "next": "Tell the customer it's all done, then call finish_and_report."}
 

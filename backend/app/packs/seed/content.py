@@ -67,6 +67,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "where": "bottom of the left menu",
                     "target_text": "Settings",
                     "success_text": "Workspace settings",
+                    "why": "That's where InvoiceFlow keeps the address your invoices are sent from, which is usually what breaks delivery.",
                     "mistakes": [],
                 },
                 {
@@ -77,6 +78,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "target_text": "Email",
                     "success_text": "Sender email",
                     "page_text": "Workspace settings",
+                    "why": "The Email tab holds your sender address, the one every invoice is sent from.",
                     "mistakes": [],
                 },
                 {
@@ -87,6 +89,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "target_text": "Sender email",
                     "success_text": "Settings saved",
                     "page_text": "Workspace settings",
+                    "why": "Invoices can only be sent from your verified domain, acme-invoices.com. Even one wrong letter means the email provider rejects every invoice.",
                     "mistakes": [
                         {"pattern": r"acme-?invoice\.com", "say": "I think there's a small typo: it says acme-invoice dot com. It needs an s: acme-invoices dot com."},
                         {"pattern": r"acme-invoices\.co(?!m)", "say": "Almost! The address ends in dot co. It should end in dot com."},
@@ -102,10 +105,11 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "target_text": "",
                     "success_text": "",
                     "test_id": "send_test_invoice",
+                    "why": "I'm sending a real test invoice from your account, to prove emails go out again.",
                     "mistakes": [],
                 },
             ],
-            "done_message": "Your invoices will be delivered again. You can resend the two failed invoices from the Invoices page.",
+            "done_message": "So, to recap: the sender address had a typo, acme-invoces instead of acme-invoices, so every invoice was rejected. You fixed it, and the test invoice just went out. Your invoices will be delivered again. You can resend the two failed invoices from the Invoices page.",
         },
         {
             "_id": "invoiceflow-setup",
@@ -122,6 +126,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "where": "Settings, then the Email tab",
                     "target_text": "Settings",
                     "success_text": "Settings saved",
+                    "why": "Every invoice is sent from this address, so it has to use your verified domain, newco.io.",
                     "mistakes": [
                         {"pattern": r"newco\.com", "say": "Careful: your verified domain is newco dot io, not newco dot com."},
                         {"pattern": r"billing@newco(?!\.)", "say": "The address isn't finished yet: it should be billing@newco.io."},
@@ -135,6 +140,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "target_text": "Add customer",
                     "success_text": "Customer saved",
                     "page_text": "Customers",
+                    "why": "An invoice always goes to a customer, so we need at least one saved first.",
                     "mistakes": [],
                 },
                 {
@@ -146,10 +152,11 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "success_text": "Invoice sent",
                     "page_text": "Invoices",
                     "test_id": "first_invoice_sent",
+                    "why": "This is the real thing: the invoice goes out by email to your customer.",
                     "mistakes": [],
                 },
             ],
-            "done_message": "You're all set: your first invoice is on its way.",
+            "done_message": "You're all set. Your sender address is on your verified domain, your first customer is saved, and your first invoice is on its way. Next time, it's just New invoice and Create and send.",
         },
         {
             "_id": "invoiceflow-tour-recurring",
@@ -193,7 +200,7 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
                     "mistakes": [],
                 },
             ],
-            "done_message": "That's Recurring invoices. Any questions about it?",
+            "done_message": "That's Recurring invoices: set it once, and regular customers get billed on time without you lifting a finger. Any questions about it?",
         },
     ],
 }

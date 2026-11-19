@@ -124,6 +124,11 @@ It builds the trunk, imports the number into Agora, and writes the rest into `.e
   - If a noise still cuts the AI off and nobody speaks: "Sorry, as I was saying: …". If the customer spoke but nothing
     was recognised: "Sorry, I didn't catch that." If a background voice gets through with no voice on the customer's
     mic: "Sorry, was that for me?", then silence → "Anyway, as I was saying: …" (`session/resume.py`).
+- **Talks like an engineer, not a command line:** replies are 2-4 short sentences: what it sees, ONE step, and why it
+  matters or what comes next. Questions get a real answer, a found cause is explained in plain words, the test is
+  narrated ("I'm sending a real test invoice…"), and the call ends with a recap. Each guide step can carry a **why**
+  (admin form and teach mode). While waiting for an expert it keeps the customer company (at 20 s and 40 s). After a
+  tool call it never repeats what it already said.
 - **Feature tours follow the screen:** the tour step matches the page the customer is on, and each step says why it
   matters. Teach mode's apprentice asks what each screen is for.
 
@@ -156,6 +161,6 @@ backend/.venv/bin/python scripts/fake_agora.py <session_id> "my invoices are not
 - `backend/app/i18n.py`, `backend/app/session/language.py`: languages, Murf voices, mid-call switching
 - `frontend/src/pages/`: Home, Meet (customer), Agent (specialist), Expert, Admin (4-step onboarding), InvoiceFlow
 
-**Token saving:** Claude Haiku 5.5 at low effort, short replies, the last 6 messages, the screenshot only when the screen changed (OCR text otherwise, about 1000px wide), and a cached system prompt and tools. Per-session token counts show in the specialist view.
+**Token saving:** Claude Haiku 5.5 at low effort, 2-4 sentence replies, the last 6 messages, the screenshot only when the screen changed (OCR text otherwise, about 1000px wide), and a cached system prompt and tools. Per-session token counts show in the specialist view.
 
 Security: the public tunnel only serves `/llm/*`, and each session's LLM URL needs its own secret.

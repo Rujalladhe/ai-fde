@@ -106,19 +106,35 @@ async def _say_next(sid: str, text: str) -> None:
         await voice.say(sid, text)
 
 
-async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
+def _why(step: dict) -> str:
+    return f" {step['why']}" if step.get("why") else ""
+
+
+def _test_intro(step: dict) -> str:
+    """'Wait, I'll test it' plus what the test does (the step's why), so the customer knows what's happening."""
+    return f"Wait, I'll test it.{_why(step)}" if step.get("why") else \
+        "Wait, I'll test it. I'm running a real check on your account, it only takes a moment."
+
+
+async def _test_and_finish(sid: str, idx: int, guide: dict) -> None:
     from ..llm import tools  # local import: avoid cycle
+    res = await tools.run_test_core(sid, guide["steps"][idx]["test_id"])
+    if res.get("passed"):
+        await state.advance_if(sid, idx)
+        await voice.say(sid, f"The test passed: {res['detail']} {guide.get('done_message', '')}")
+        await escalation.finish(sid, "Resolved: test passed")
+    else:
+        detail = f" It says: {res['detail']}" if res.get("detail") else ""
+        await voice.say(sid, f"Hmm, the test didn't pass.{detail} Give me a moment, I'm looking into why "
+                             "in our past cases and records.")
+
+
+async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
     try:
         step = guide["steps"][idx]
         if step.get("test_id"):
-            await _say_next(sid, "That looks right. Wait, I'll test it.")
-            res = await tools.run_test_core(sid, step["test_id"])
-            if not res.get("passed"):
-                await voice.say(sid, "Hmm, the test didn't pass. Give me a moment, I'm looking into why.")
-                return
-            await state.advance_if(sid, idx)
-            await voice.say(sid, f"The test passed. {guide.get('done_message', '')}")
-            await escalation.finish(sid, "Resolved: test passed")
+            await _say_next(sid, f"That looks right. {_test_intro(step)}")
+            await _test_and_finish(sid, idx, guide)
             return
         if not await state.advance_if(sid, idx):
             return
@@ -129,16 +145,10 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
             return
         nxt = guide["steps"][nxt_i]
         if nxt.get("test_id") and not nxt.get("success_text"):
-            await _say_next(sid, "Great, that's saved. Wait, I'll test it.")
-            res = await tools.run_test_core(sid, nxt["test_id"])
-            if res.get("passed"):
-                await state.advance_if(sid, nxt_i)
-                await voice.say(sid, f"The test passed: {res['detail']} {guide.get('done_message', '')}")
-                await escalation.finish(sid, "Resolved: test passed")
-            else:
-                await voice.say(sid, "Hmm, the test didn't pass. Give me a moment, I'm looking into why.")
+            await _say_next(sid, f"Great, that's saved. {_test_intro(nxt)}")
+            await _test_and_finish(sid, nxt_i, guide)
             return
-        await _say_next(sid, f"Nice, that worked. Next: {nxt['instruction']}")
+        await _say_next(sid, f"Nice, that worked. Next: {nxt['instruction']}{_why(nxt)}")
     except Exception:
         log.exception("auto advance failed")
     finally:

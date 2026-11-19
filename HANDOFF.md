@@ -288,3 +288,19 @@ customer cuts in; harness in the session scratchpad, not in the repo):
   ARES, with or without SAL) → "Sorry, I didn't catch that."
 - NOT checked: laptop speakers without headphones (echo). The page learns the echo in the first 300 ms of each AI line
   and Agora's AEC is on, but a loud echo could dip the AI at the start of lines. Test once on a real call.
+
+## 18. The AI says more (2026-11-19)
+
+Rujal: "the bot should say more". The prompt said "1-2 short sentences" and the automatic lines were one-liners
+("Nice, that worked. Next: …"). Now:
+- llm/prompt.py: 2-4 short sentences (about 25-60 words): what it sees, ONE instruction, why / what's next. Questions
+  answered properly, causes explained, tests narrated, recap at the end. Only yes/no and language checks stay one line.
+  The current step's `why` is in the prompt for every guide type (was tours only).
+- Watcher lines carry the next step's `why`; the test is announced with what it does; a failed test says what it said.
+- Observer error lines, close looks (inspect), click follow-ups and expert answers: 2 sentences instead of 1.
+- Expert wait: "Still waiting on Rujal…" at 20 s, "Thanks for your patience…" at 40 s (observer etiquette, once each).
+- Brain: after a tool call, the model is told what it already said this turn (it used to repeat "Click Settings…").
+- InvoiceFlow guides have a `why` per step and recap done messages. The admin form has a "Why it matters" box.
+- Live with real Claude (scratch DB, synthetic screens): 46-68 words per reply, 1.2-3.0 s per full reply, no repeats.
+  At Murf's ~20 characters/s that's about 12-19 s of speech per reply. To make it shorter, change "25-60 words".
+- NOT checked: how it sounds in a real Agora call.

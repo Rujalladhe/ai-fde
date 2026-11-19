@@ -49,7 +49,7 @@ class Step(BaseModel):
     test_id: str = ""
     mistakes: list[dict] = Field(default_factory=list)
     page_text: str = ""      # the page this step happens on (wrong-page and scroll hints, tours follow the screen)
-    why: str = ""            # why it matters (spoken in feature tours)
+    why: str = ""            # why it matters (the AI explains it with the step)
 
 
 class GuideIn(BaseModel):

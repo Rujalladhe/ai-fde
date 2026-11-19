@@ -24,7 +24,7 @@ from ..session import language
 
 log = logging.getLogger("brain")
 MAX_ROUNDS = 4
-MAX_TOKENS = 1024          # spoken replies are 1-2 sentences; leaves room for brief thinking + a tool call
+MAX_TOKENS = 1024          # spoken replies are 2-4 short sentences; leaves room for brief thinking + a tool call
 HISTORY = 6                # messages of conversation sent per turn
 IMAGE_MAX_W = 1024         # ~800 image tokens instead of ~1600+
 OCR_CHARS = 1500
@@ -219,6 +219,7 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
     convo = await _with_screen(sid, _history(messages), sess.get("screen_shared"))
     json_retries = 0
     rounds = 0
+    spoken = ""                # what the customer has already heard this turn (so a tool round doesn't repeat it)
     while rounds < MAX_ROUNDS:
         try:
             async with client.messages.stream(
@@ -227,6 +228,7 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
             ) as stream:
                 async for event in stream:
                     if event.type == "text":
+                        spoken += event.text
                         yield event.text
                 final = await stream.get_final_message()
         except ValueError:
@@ -269,6 +271,10 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
             except Exception as e:  # a tool failure must not kill the call
                 log.exception("tool %s failed", b.name)
                 results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": True, "content": str(e)[:300]})
+        if spoken.strip():
+            results.append({"type": "text", "text": f"[Already said aloud this turn: \"{spoken.strip()[-400:]}\" "
+                                                    "Carry on from there. Don't repeat any of it; if there's nothing "
+                                                    "new to say, say nothing.]"})
         convo.append({"role": "user", "content": results})
     yield "Sorry, give me a second."
 
@@ -315,7 +321,7 @@ async def _scripted(sid: str, user_text: str, event: bool = False) -> AsyncItera
     if event:
         step = state.current_step(sess, await state.get_guide(sess))
         if step:
-            yield f"Next: {step['instruction']}"
+            yield _with_why(f"Next: {step['instruction']}", step.get("why"))
         return
     if pinpoint.pinpoint_request(user_text)[0] and sess.get("focus_target"):
         yield "I've put a border around it on your screen. Click it when you're ready."
@@ -362,7 +368,7 @@ async def _scripted(sid: str, user_text: str, event: bool = False) -> AsyncItera
                 else:
                     yield "The test didn't pass. I'm bringing in a specialist, please stay on the call."
                 return
-            yield f"Great. Next: {res['next_instruction']}"
+            yield _with_why(f"Great, that worked. Next: {res['next_instruction']}", res.get("next_why"))
             return
         r = await tools.run_tool(sid, "retry_step", {"reason": "screen does not show success yet"})
         if r.get("level", 4) >= 4:
@@ -370,7 +376,12 @@ async def _scripted(sid: str, user_text: str, event: bool = False) -> AsyncItera
         else:
             yield f"Not quite yet. {r.get('say_simpler', step['instruction'])}"
         return
-    yield step["instruction"]
+    yield _with_why(step["instruction"], step.get("why"))
+
+
+def _with_why(line: str, why: str | None) -> str:
+    """A step's instruction plus the reason for it, so even the scripted brain explains, not just commands."""
+    return f"{line} {why}" if why else line
 
 
 async def phrase_expert_answer(sid: str, question: str, answer: str) -> str:
@@ -382,8 +393,9 @@ async def phrase_expert_answer(sid: str, question: str, answer: str) -> str:
     try:
         r = await _client().messages.create(
             model=get_settings().claude_model, max_tokens=300, output_config={"effort": "low"},
-            system="Rephrase an expert's answer for a non-technical customer on a voice call. 1-2 short spoken "
-                   f"sentences, no markdown. Start with 'Good news, {name.split()[0]} just replied.'",
+            system="Rephrase an expert's answer for a non-technical customer on a voice call. 2-3 short spoken "
+                   "sentences: the answer in plain words, what it means for them, and what you'll do next together. "
+                   f"No markdown. Start with 'Good news, {name.split()[0]} just replied.'",
             messages=[{"role": "user", "content": f"Question: {question}\nExpert answer: {answer}"}])
         await state.add_usage(sid, r.usage)
         if r.stop_reason == "refusal":
