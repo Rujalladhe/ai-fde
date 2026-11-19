@@ -348,6 +348,8 @@ async def finish(sid: str, outcome: str) -> str:
     report = build_report(sess, pack, guide, outcome)
     await get_db().reports.replace_one({"_id": sid}, {"_id": sid, "markdown": report, "created_at": time.time()}, upsert=True)
     await state.update(sid, {"mode": "done", "report": report, "outcome": outcome, "finished_at": time.time()})
+    from . import expect  # local import: avoid cycle
+    await expect.clear(sid)                 # nothing left to wait for; the red tab mark (if any) goes
     await state.add_event(sid, "report", "Report ready")
     if sess.get("kind", "help") == "help":
         from ..agents.reflect import run_reflection  # local import: avoid cycle

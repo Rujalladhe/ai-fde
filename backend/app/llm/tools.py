@@ -37,6 +37,21 @@ SCHEMAS = [
         {"evidence": {"type": "string", "description": "What on the screen shows it worked"}}, ["evidence"]),
     _fn("retry_step", "The customer didn't follow the current instruction or got stuck. Returns how to explain it "
         "next (each retry is easier).", {"reason": {"type": "string"}}, ["reason"]),
+    _fn("instruct", "Call this with EVERY instruction you give, right after saying it. It draws the instruction on the "
+        "customer's real screen (an arrow and a red circle on the button, or marks the browser tab red) and watches "
+        "for them to do it, so you react the moment they do: they never have to tell you. expect = what happens once "
+        "it's done: click (they click a button, link, menu or tab inside the page), tab_closed (they close a browser "
+        "tab), tab_open (they switch to or open a browser tab), url (the page address changes), text (words that "
+        "appear on screen once it worked), typed (they type into a field).",
+        {"expect": {"type": "string", "enum": ["click", "tab_closed", "tab_open", "url", "text", "typed"]},
+         "value": {"type": "string", "description": "click: the button's exact visible text; tab_closed / tab_open: "
+                   "the tab's title or site as in OPEN TABS (e.g. 'Agent Analytics', 'Murf'); url: part of the "
+                   "address; text: the words that appear; typed: the field's label, optionally 'Label=expected value'"},
+         "target": {"type": "string", "description": "Exact visible text of what to circle on the page, if it differs "
+                    "from value (e.g. the Save button for a text expectation). Leave empty for tab instructions."},
+         "then_say": {"type": "string", "description": "Optional: the next short instruction to say the moment they've "
+                      "done it, if you already know it (in the language you're speaking)."}},
+        ["expect", "value"]),
     _fn("point_at", "Draw a border around a button or field on the customer's real screen (and circle it in the side "
         "panel). ONLY when the customer asks where something is, can't find it, or asks you to show/pinpoint it.",
         {"target_text": {"type": "string", "description": "The visible text of the button or field"}}, ["target_text"]),
@@ -107,8 +122,10 @@ async def run_test_core(sid: str, test_id: str) -> dict:
     return res
 
 
-async def point_at_core(sid: str, target_text: str, why: str = "stuck", live: bool = True) -> dict:
-    """Circle the target on the side-panel screenshot; with live=True also draw the border on the real screen."""
+async def point_at_core(sid: str, target_text: str, why: str = "stuck", live: bool = True,
+                        extra: dict | None = None) -> dict:
+    """Circle the target on the side-panel screenshot; with live=True also draw the border on the real screen.
+    extra: what the pointer shows with it (label "Click here", "Step 2 of 6", action click/typed)."""
     frame = await ocr.latest_frame(sid)
     item = None
     if frame:
@@ -122,7 +139,7 @@ async def point_at_core(sid: str, target_text: str, why: str = "stuck", live: bo
         box = [x / frame["w"], y / frame["h"], w / frame["w"], h / frame["h"]]
     # The border in the product page (extension) finds the element by its text; box is a fallback.
     if live:
-        await state.point(sid, target_text, box, why=why)
+        await state.point(sid, target_text, box, why=why, extra=extra)
     if not frame:
         return {"found": False, "note": "No screen frame yet. An arrow was sent to the product page if it supports it."}
     if not item:
@@ -244,6 +261,19 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
                     "note": "It's circled on the screenshot in their side panel. Offer to highlight it on their screen "
                             "if they want (only do it if they ask)."}
         return {"level": 4, "note": "Three tries done. Offer to bring in a person. If they agree, call call_human."}
+
+    if name == "instruct":
+        from ..session import expect  # local import: avoid cycle
+        try:
+            e = await expect.from_ai(sid, str(args.get("expect", "")), str(args.get("value", "")),
+                                     target=str(args.get("target", "") or ""), say=str(args.get("_said", "") or ""),
+                                     then_say=str(args.get("then_say", "") or ""))
+        except ValueError as err:
+            return {"error": str(err)}
+        if e.target:
+            await state.update(sid, {"focus_target": e.target}, publish=False)
+        return {"ok": True, "watching_for": expect.describe(e),
+                "note": "It's on their screen. Wait: you'll get an [Event] the moment they do it."}
 
     if name == "point_at":
         await state.update(sid, {"focus_target": args.get("target_text", "")}, publish=False)

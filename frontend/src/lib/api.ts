@@ -71,7 +71,13 @@ export type Session = {
   returning?: { calls: number; last_topic: string; last_outcome: string; note: string; language: string } | null;
   /** Someone else's voice is playing in the call (the customer's own bot, or a Murf voice sample): the AI is quiet. */
   listening?: { active: boolean; what: "bot" | "sample"; name: string; reason?: string; since: number; until: number } | null;
+  /** The customer's ticket, summarised when the meeting was made; phase "confirm" = the AI asked "is that the problem?" */
+  ticket_summary?: string | null; phase?: "confirm" | "guide" | null;
 };
+/** Something the customer did (tab, click, typing...): the AI's short-term memory. */
+export type Action = { ts: number; kind: string; text: string; data?: any };
+/** What the AI is waiting for the customer to do right now. */
+export type Expectation = { kind: string; value: string; text: string; source: "ai" | "step"; ts: number };
 export type PlayAudio = { url: string; seconds: number; label: string; ts: number };
 export type Lang = { code: string; name: string; native: string };
 export type RunNode = { id: string; label: string; role: string; ai: boolean };

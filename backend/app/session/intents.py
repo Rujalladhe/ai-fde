@@ -1,0 +1,87 @@
+"""Understanding the common short things a first-time customer says, instantly and without the model.
+
+A new user says the same few things again and again: "ruko" (wait), "kahan hai?" (where is it?), "samajh nahi aaya"
+(I don't get it), "ho gaya" (done), "haan" / "nahi". Recognising them locally (English, Hinglish and Hindi script)
+means the AI answers in a fraction of a second and stays in charge of the conversation; anything longer or different
+still goes to Claude.
+"""
+import re
+
+MAX_WORDS = 8           # only short utterances are taken as one of these (a longer sentence is a real question)
+
+_WHERE = re.compile(
+    r"\b(kahan|kahaan|kaha|kidhar|kidar)\b|\bdikh\s*(nahi|nahin|na)\b|\b(nahi|nahin)\s*dikh|\bmil\s*(nahi|nahin)\b|"
+    r"\b(nahi|nahin)\s*mil|"
+    r"कहाँ|कहां|किधर|दिख\s*नहीं|नहीं\s*दिख|मिल\s*नहीं|नहीं\s*मिल", re.I)
+_WAIT = re.compile(
+    r"\b(ruko|rukiye|rukie|ruk\s*jao|ruk\s*jaiye|ek\s*(minute|min|mint|second|sec|sekand)|wait|hold\s*on|"
+    r"one\s*(sec|second|minute|moment)|just\s*a\s*(sec|second|minute|moment)|give\s*me\s*a\s*(sec|second|minute))\b|"
+    r"रुको|रुकिए|रुक\s*जाओ|एक\s*(मिनट|सेकंड)", re.I)
+_CONFUSED = re.compile(
+    r"\b(samajh|samjh|samjha|samjhi|samaj)\s*(nahi|nahin|na)\b|\b(nahi|nahin)\s*(samajh|samjh|samjha|samjhi)|"
+    r"\bkuch\s*samajh|didn'?t\s*(get|understand|catch)|don'?t\s*(get|understand)|not\s*clear|confus|"
+    r"\bkya\s*matlab|\bmatlab\s*kya|what\s*do\s*you\s*mean|"
+    r"समझ\s*नहीं|समझा\s*नहीं|समझी\s*नहीं|क्या\s*मतलब", re.I)
+_DONE = re.compile(
+    r"\b(ho\s*gaya|ho\s*gya|hogaya|kar\s*diya|kar\s*liya|kardiya|done|did\s*it|finished|i\s*clicked|closed\s*it|"
+    r"band\s*kar\s*diya|band\s*ho\s*gaya)\b|हो\s*गया|कर\s*दिया|कर\s*लिया|बंद\s*कर\s*दिया", re.I)
+
+# Devanagari words end in vowel signs, which aren't "word" characters to `\b`: their end is "no more Devanagari".
+_DEVA_END = r"(?![\u0900-\u097F])"
+_YES = re.compile(
+    r"^\W*(?:(?:yes|yeah|yep|yup|ya|yah|right|correct|exactly|true|sure|ok(?:ay)?|haan?|ha+|haa+n|ji|jee|ji\s*haan?|"
+    r"bilkul|sahi|sahi\s*hai|haan\s*ji|wahi|yahi|same|that'?s\s*(?:it|right|correct)|yes\s*(?:it\s*is|exactly))\b|"
+    r"(?:जी\s*हाँ|जी\s*हां|हाँ|हां|जी|बिल्कुल|सही|वही|यही)" + _DEVA_END + ")", re.I)
+_NO = re.compile(
+    r"^\W*(?:(?:no|nope|nah|not\s*(?:really|exactly|quite)|nahi|nahin|na|galat|alag|different)\b|"
+    r"(?:नहीं|नही|ना|गलत|अलग)" + _DEVA_END + ")", re.I)
+
+
+def words(text: str) -> int:
+    return len((text or "").split())
+
+
+def classify(text: str) -> str | None:
+    """'where' | 'wait' | 'confused' | 'done' | None. Only for short utterances."""
+    t = (text or "").strip()
+    if not t or words(t) > MAX_WORDS:
+        return None
+    if _WHERE.search(t):
+        return "where"
+    if _CONFUSED.search(t):
+        return "confused"
+    if _WAIT.search(t):
+        return "wait"
+    if _DONE.search(t) and not re.search(r"\bkya\b|\bkyu\b|क्या|क्यों|\?", t, re.I):
+        return "done"                     # ("kya ho gaya?" is "what happened?", not "done")
+    return None
+
+
+def yes_no(text: str) -> str | None:
+    """'yes' | 'no' | None, for a reply to a yes/no question (in English, Hinglish or Hindi)."""
+    t = (text or "").strip()
+    if not t:
+        return None
+    if _NO.search(t):
+        return "no"
+    if _YES.search(t):
+        return "yes"
+    return None
+
+
+# What the AI says back. Hindi in Devanagari, no gendered verbs.
+LINES: dict[str, dict[str, str]] = {
+    "wait": {"en": "Sure, take your time. I'm right here.", "hi": "जी, आराम से। मैं यहीं हूँ।"},
+    "confused": {"en": "No problem, let me show you.", "hi": "कोई बात नहीं, ये देखिए।"},
+    "look": {"en": "Look at the red circle on your screen.", "hi": "अपनी स्क्रीन पर लाल गोला देखिए।"},
+    "not_yet": {"en": "Not quite yet.", "hi": "अभी नहीं हुआ।"},
+}
+
+
+async def line(key: str, lang: str | None) -> str:
+    from .. import i18n
+    table = LINES.get(key, {})
+    if i18n.is_english(lang):
+        return table.get("en", "")
+    base = (lang or "en").split("-")[0]
+    return table.get(base) or await i18n.translate(table.get("en", ""), lang)

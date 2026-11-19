@@ -30,7 +30,18 @@ class Settings(BaseSettings):
     vad_speech_threshold: float = 0.65          # 0-1, Agora default 0.5: higher = needs a clearer voice to count as speech
     interrupt_while_speaking_ms: int = 500      # Agora default 160. 500: a cough or a bump no longer cuts the AI off
     interrupt_ms: int = 300                     # same, while the AI is silent (start of the customer's turn)
-    end_of_speech_silence_ms: int = 700         # silence that ends the customer's turn (non-English languages)
+    # Silence that ends the customer's turn in non-English languages (English uses Agora's semantic end-of-speech).
+    # 500 (was 700, Agora's default is 640): the AI leads with yes/no questions, so answers are short; raise it if the
+    # AI starts answering before people finish.
+    end_of_speech_silence_ms: int = 500
+    # Murf speaking speed (-50..50, Agora passes it to Murf). A little slower and clearer for first-time users.
+    murf_rate: int = -5
+    # Guide like a person watching the screen (session/expect.py): every instruction is drawn on the real page (arrow,
+    # red circle, spotlight) and the AI reacts the moment it's done. False = the old "border only when asked".
+    pointer_always: bool = True
+    # Short Murf clips ("Yes, that's it!") played by the meeting page itself, ~0.1 s after a right click, while the
+    # next instruction is on its way through Agora (session/clips.py). Needs MURF_API_KEY.
+    instant_clips: bool = True
     # Screen reading: "auto" = Apple Vision on macOS (fast, exact; build with scripts/build_macocr.sh) else RapidOCR;
     # "apple" or "rapid" to force one. ocr_languages: Apple Vision recognition languages, comma-separated.
     ocr_engine: str = "auto"

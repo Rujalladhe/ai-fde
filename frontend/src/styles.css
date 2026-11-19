@@ -229,3 +229,8 @@ blockquote { margin: 0 0 16px; padding: 12px 16px; border-left: 4px solid var(--
 .oncall-btn.decline { background: #dc2626; }
 .ringing { background: radial-gradient(circle at 50% 30%, rgba(22,163,74,.12), transparent 60%); }
 @media (prefers-reduced-motion: reduce) { .oncall-icon.pulse { animation: none; } }
+
+/* A text-style button ("Use a sample ticket"). */
+button.link { background: none; border: 0; padding: 0; color: var(--accent, #2563eb); text-decoration: underline; cursor: pointer;
+  justify-self: start; align-self: flex-start; font: inherit; font-size: 13px; }
+.memory .timeline li { grid-template-columns: 84px 1fr; }

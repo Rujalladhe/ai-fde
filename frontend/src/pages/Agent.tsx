@@ -11,7 +11,7 @@ import { Markdown } from "../components/Markdown";
 /** The human specialist's view: live screen, transcript, current step, everything the AI learned. */
 export default function Agent() {
   const { sid = "" } = useParams();
-  const { session, guide, frameTick, runs, latency } = useSession(sid);
+  const { session, guide, frameTick, runs, latency, acts, tabs, expecting } = useSession(sid);
   const call = useRef<Call | null>(null);
   const videoEl = useRef<HTMLDivElement>(null);
   const [joined, setJoined] = useState(false);
@@ -102,6 +102,19 @@ export default function Agent() {
             <input value={say} onChange={(e) => setSay(e.target.value)} placeholder="Make the AI say something…" aria-label="Make the AI say" />
             <button type="submit">Say</button>
           </form>
+        </section>
+        <section className="card memory">
+          <h3>🧠 What the AI knows the customer did</h3>
+          {session.ticket_summary && <p className="small"><b>Ticket:</b> {session.ticket_summary}
+            {session.phase === "confirm" && <span className="muted"> (asked: is that the problem?)</span>}</p>}
+          <p className="small"><b>👀 Waiting for:</b> {expecting ? <>them to {expecting.text}
+            <span className="muted"> ({expecting.source === "step" ? "guide step" : "the AI's instruction"})</span></> : <span className="muted">nothing</span>}</p>
+          {tabs && <p className="small"><b>Open tabs:</b> {tabs}</p>}
+          <ol className="timeline small">
+            {acts.slice(-14).map((a, i) => (
+              <li key={`${a.ts}-${i}`}><span className="muted">{new Date(a.ts * 1000).toLocaleTimeString()}</span> {a.text}</li>))}
+            {acts.length === 0 && <li className="muted">No actions yet. They appear here as the customer clicks, types and switches tabs (needs the extension).</li>}
+          </ol>
         </section>
         {runs.filter((r) => r.graph === "investigate").slice(0, 1).map((r) => <AgentGraph key={r._id} run={r} />)}
         <section className="card">

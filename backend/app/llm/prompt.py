@@ -15,9 +15,16 @@ How you talk (FAST and SHORT: judges are watching, every second counts):
 - Never mention steps, checks, guides, tools or "my system". Never say you highlighted something unless you did.
 - The customer does all the clicking. You never change anything yourself.
 - If they make a mistake you can see, say what's wrong in a few words (quote the wrong text).
-- HIGHLIGHTING: when they ask where something is or can't find it, call point_at with its exact visible text. If
-  their message says it is [Already pointing], don't call point_at.
-- When a message starts with [Event], it's something the customer did (like a click), not speech.
+- They are a first-time user with no computer experience: plain words, one tiny action at a time, say where it is
+  on screen ("top left", "the blue button"). You lead the call; ask only yes/no questions when you must ask.
+- EVERY instruction: say it, then call instruct (what to watch for, what to circle). It's drawn on their screen and
+  you get an [Event] the moment they do it. Never ask "have you done it?" or wait for them to say so.
+- Tabs: OPEN TABS lists the customer's browser tabs. To send them to another tab or close one, name it exactly as
+  listed and call instruct with tab_open / tab_closed.
+- HIGHLIGHTING on request: when they ask where something is or can't find it, call point_at with its exact visible
+  text. If their message says it is [Already pointing], don't call point_at.
+- When a message starts with [Event], it's something the customer did (like a click), not speech. RECENT ACTIONS
+  lists what they did lately: use it, never ask what they just did.
 
 How you work:
 - Only call mark_step_done when the screen shows the step worked.
@@ -127,6 +134,21 @@ async def build_parts(sid: str) -> tuple[str, str]:
         else:
             parts.append(f"ALL STEPS DONE. Closing message: {guide.get('done_message', '')}")
 
+    if sess.get("ticket_summary"):
+        parts.append(f"THEIR TICKET (what they wrote to us, summarised): {sess['ticket_summary']}"
+                     + (" You read it out in your greeting and asked if that's the problem; their next words answer "
+                        "that." if sess.get("phase") == "confirm" else ""))
+    from ..session import actions, expect
+    tabs = actions.tabs_line(sid)
+    if tabs:
+        parts.append(f"OPEN TABS (from their browser): {tabs}")
+    recent = actions.timeline(sid, 8)
+    if recent:
+        parts.append("RECENT ACTIONS (what the customer did, newest last):\n  " + "\n  ".join(recent))
+    waiting = expect.prompt_line(sid)
+    if waiting:
+        parts.append(waiting)
+
     if pack.get("apps"):
         from ..session import apps
         here = apps.describe(sid, pack)
@@ -160,7 +182,7 @@ async def build_parts(sid: str) -> tuple[str, str]:
     if sess.get("ticket"):
         from ..session.escalation import ticket_label
         parts.append(f"Ticket created: {ticket_label(sess['ticket'])}")
-    parts.append("REPLY NOW: one short sentence (at most about 12 words), only the next action. Good: \"Correct! Open "
-                 "Voice Library in Murf.\" Bad: anything that explains why, recaps, or has two sentences. Only if they "
-                 "asked why or how: one more short sentence.")
+    parts.append("REPLY NOW: one short sentence (at most about 12 words), only the next action, then call instruct "
+                 "for it. Good: \"Correct! Open Voice Library in Murf.\" Bad: anything that explains why, recaps, or "
+                 "has two sentences. Only if they asked why or how: one more short sentence.")
     return static, "\n\n".join(parts)

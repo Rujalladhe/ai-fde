@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AgentRun, api, Ev, Guide, Line, PlayAudio, Session, TeachAction, wsUrl } from "./api";
+import { Action, AgentRun, api, Ev, Expectation, Guide, Line, PlayAudio, Session, TeachAction, wsUrl } from "./api";
 
 /** Live session state over WebSocket (state, transcript, events, frame ticks). */
 export function useSession(sid: string) {
@@ -12,6 +12,9 @@ export function useSession(sid: string) {
   const [actions, setActions] = useState<TeachAction[]>([]);           // teach mode: what the expert did
   const [audio, setAudio] = useState<PlayAudio | null>(null);          // a voice sample the AI asked the page to play
   const [latency, setLatency] = useState<{ n: number; median_ms?: number; p90_ms?: number; last_ms?: number; engine?: string }>({ n: 0 });
+  const [acts, setActs] = useState<Action[]>([]);                      // what the customer did (the AI's memory)
+  const [tabs, setTabs] = useState("");
+  const [expecting, setExpecting] = useState<Expectation | null>(null); // what the AI is waiting for
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
@@ -20,6 +23,8 @@ export function useSession(sid: string) {
     api<AgentRun[]>(`/api/learning/runs?session_id=${sid}`).then((rs) => setRuns(Object.fromEntries(rs.map((r) => [r._id, r])))).catch(() => {});
     api<TeachAction[]>(`/api/teach/${sid}/actions`).then(setActions).catch(() => {});
     api(`/api/sessions/${sid}/latency`).then(setLatency).catch(() => {});
+    api<{ actions: Action[]; tabs: string; expect: Expectation | null }>(`/api/sessions/${sid}/actions`)
+      .then((r) => { setActs(r.actions); setTabs(r.tabs); setExpecting(r.expect); }).catch(() => {});
     const connect = () => {
       const ws = new WebSocket(wsUrl(`/ws/sessions/${sid}`));
       wsRef.current = ws;
@@ -37,6 +42,11 @@ export function useSession(sid: string) {
         else if (event === "play_audio") setAudio(data as PlayAudio);
         else if (event === "teach_action") setActions((a) => (a.some((x) => x.id === data.id) ? a : [...a, data as TeachAction]));
         else if (event === "hush") window.dispatchEvent(new CustomEvent("ai-hush", { detail: data }));   // see Meet.tsx
+        else if (event === "clips") window.dispatchEvent(new CustomEvent("ai-clips", { detail: data }));  // preload
+        else if (event === "clip") window.dispatchEvent(new CustomEvent("ai-clip", { detail: data }));    // play now
+        else if (event === "action") setActs((a) => [...a.slice(-59), data as Action]);
+        else if (event === "expect") setExpecting(data as Expectation);
+        else if (event === "feedback" && data.ok) setExpecting(null);
       };
     };
     connect();
@@ -50,5 +60,5 @@ export function useSession(sid: string) {
   }, [session?.guide_id]);
 
   const runList = Object.values(runs).sort((a, b) => b.started_at - a.started_at);
-  return { session, guide, frameTick, connected, pointerConnected, runs: runList, actions, latency, audio };
+  return { session, guide, frameTick, connected, pointerConnected, runs: runList, actions, latency, audio, acts, tabs, expecting };
 }

@@ -120,6 +120,35 @@ export default function Meet() {
     return () => { el.pause(); restore(); };
   }, [audio?.ts]);
 
+  // Instant reactions: short Murf clips in the AI's own voice ("Yes, that's it!"), made when the AI joins and played
+  // right here ~0.1 s after the customer does something (the next instruction follows through Agora). The mic is
+  // muted (not stopped) while one plays, so the AI never hears its own clip as the customer talking.
+  useEffect(() => {
+    const cache = new Map<string, HTMLAudioElement>();
+    const load = (url: string) => {
+      let el = cache.get(url);
+      if (!el) { el = new Audio(withKey(url)); el.preload = "auto"; el.load(); cache.set(url, el); }
+      return el;
+    };
+    const onClips = (e: Event) => Object.values((e as CustomEvent).detail || {}).forEach((u) => load(String(u)));
+    const onClip = (e: Event) => {
+      const d = (e as CustomEvent).detail || {};
+      if (!d.url) return;
+      const el = load(d.url);
+      const mic = call.current?.mic;
+      const wasMuted = !!mic?.muted;
+      if (!wasMuted) mic?.setMuted(true).catch(() => {});
+      const done = () => { if (!wasMuted) mic?.setMuted(false).catch(() => {}); };
+      el.currentTime = 0;
+      el.onended = done;
+      el.onerror = done;
+      el.play().catch(done);
+    };
+    window.addEventListener("ai-clips", onClips);
+    window.addEventListener("ai-clip", onClip);
+    return () => { window.removeEventListener("ai-clips", onClips); window.removeEventListener("ai-clip", onClip); };
+  }, []);
+
   // Who is talking: the AI from Agora's audio level of its voice, the customer from their mic measured here in 20 ms
   // slices. The server uses it so the AI never talks over anyone, to notice speech that recognition missed, and to
   // carry on after a noise cut the AI off.
@@ -826,10 +855,19 @@ export default function Meet() {
               )}
             </div>
 
-            <button className={`gm-btn ${sharing ? "is-on" : ""}`} onClick={sharing ? unshare : share}
-                    aria-label={sharing ? "Stop presenting" : "Present now"} data-tip={sharing ? "Stop presenting" : "Present now"}>
-              <Icon name={sharing ? "presentOff" : "present"} />
-            </button>
+            <div className="gm-anchor">
+              {/* A first-time user can't miss it: once the AI wants to see the screen, an arrow points at Present. */}
+              {!sharing && session.agent_id && session.phase !== "confirm" && session.mode !== "done" && (
+                <div className="gm-attn" aria-hidden="true">
+                  <span>Click here to show your screen</span>
+                  <svg viewBox="0 0 32 40" width="32" height="40"><path d="M10 2h12v20h8L16 38 2 22h8z" fill="#ef4444" stroke="#fff" strokeWidth="2" strokeLinejoin="round" /></svg>
+                </div>)}
+              <button className={`gm-btn ${sharing ? "is-on" : ""} ${!sharing && session.agent_id && session.phase !== "confirm" ? "is-attn" : ""}`}
+                      onClick={sharing ? unshare : share}
+                      aria-label={sharing ? "Stop presenting" : "Present now"} data-tip={sharing ? "Stop presenting" : "Present now"}>
+                <Icon name={sharing ? "presentOff" : "present"} />
+              </button>
+            </div>
 
             <button className={`gm-btn ${hand ? "is-on" : ""}`} aria-pressed={hand} onClick={raiseHand}
                     aria-label="Raise hand to talk to a person" data-tip={hand ? "A specialist is on the way" : "Raise hand: talk to a person"}>

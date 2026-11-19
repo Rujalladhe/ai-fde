@@ -392,3 +392,14 @@
   .gm-modal { position: static; background: none; backdrop-filter: none; padding: 0; }
   .gm-modal-card { box-shadow: none; max-height: none; width: 100%; }
 }
+
+/* "Click here to show your screen": an arrow over Present for first-time users (the AI asked to see the screen). */
+.gm-btn.is-attn { background: #ef4444; color: #fff; box-shadow: 0 0 0 0 rgba(239,68,68,.6); animation: gm-attn-pulse 1.2s ease-in-out infinite; }
+.gm-btn.is-attn:hover { background: #dc2626; }
+@keyframes gm-attn-pulse { 50% { box-shadow: 0 0 0 12px rgba(239,68,68,0); } }
+.gm-attn { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column;
+  align-items: center; gap: 2px; pointer-events: none; z-index: 30; animation: gm-attn-bob .8s ease-in-out infinite; }
+.gm-attn span { background: #ef4444; color: #fff; font-weight: 700; font-size: 14px; white-space: nowrap; padding: 6px 10px;
+  border-radius: 10px; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+@keyframes gm-attn-bob { 0%, 100% { transform: translate(-50%, -8px); } 50% { transform: translate(-50%, 0); } }
+@media (prefers-reduced-motion: reduce) { .gm-btn.is-attn, .gm-attn { animation: none; } }

@@ -449,3 +449,50 @@ sessions never get the face.
 
 **Tests:** `tests/test_avatar.py` (10).
 
+
+## 23. Guide like a person watching the screen: say it, show it, watch for it (2026-11-19)
+
+Rujal (Hinglish): "I closed the tab you asked me to and the AI just waited for me to speak." Asked for: react to what
+the customer DOES without waiting for words; draw every instruction (arrows, red circles) for a user who knows nothing
+about computers; remember their actions (like Claude in Chrome); the AI leads, the customer talks little, interruptions
+handled; open with the ticket ("is this the problem?"); lowest latency. Researched first: Claude in Chrome (ref'd
+accessibility tree, tab group + tab context, memory = conversation), Copilot Vision Highlights, Gemini Live, browser-use,
+Nanobrowser, Stagehand, Playwright MCP, rrweb, PostHog/OpenReplay autocapture, driver.js/Shepherd/Whatfix, Agora ConvoAI
+2.14 docs, Murf Falcon, LiveKit/Pipecat. None of the "watch and guide" products publishes how it detects a finished step.
+
+**Why it stayed silent:** the extension sent no tabs.onRemoved, and an instruction Claude improvised had no completion
+check (auto-advance only existed for guide steps).
+
+**Built:**
+- `session/actions.py`: the customer's actions as a short timeline + open tabs, in every prompt (RECENT ACTIONS, OPEN
+  TABS). MongoDB `actions`, TTL 1 day. Typing merged per field, values masked (vision/redact.py), secrets never sent.
+- `session/expect.py`: one expectation at a time (click / tab_closed / tab_open / url / text / typed). Claude's new
+  `instruct` tool sets it with every instruction (`then_say` = next line, said the moment it's done); guide steps set it
+  in `state.point_at_step`; if Claude forgets, `brain.plan_expect` (structured output, ~3 s, background) works it out.
+  Match -> green tick, clip/ack, next line (cut_in + INTERRUPT). Wrong nav click -> red cross + "Oops, not that one" +
+  point again. Help ladder 8/16/28/45 s (bigger arrow, "see the red circle?", simpler words, inspect). observer.tick's
+  old "Let me point at it" is skipped while an expectation exists. An instruct-only round ends the turn (no 2nd call).
+- `session/intents.py`: wait / confused / where / done / yes / no in English, Hinglish and Devanagari, without the model
+  ("kya ho gaya?" is not "done"). Note: `\b` doesn't work after Devanagari vowel signs; use `_DEVA_END`.
+- `session/ticket.py` + Home's ticket box: summary + guide picked at meeting creation; greeting reads it back and asks
+  "Is that the problem?" (phase "confirm"); "haan" -> start at once; share nags, tab talk and the Present arrow wait
+  for the answer. After sharing: "Thanks, I can see your screen. <step>" (expect.after_share).
+- `session/clips.py`: Murf clips in the AI's voice/language/rate, made at join, played by the meeting page (mic muted
+  meanwhile, not stopped); the transcript records them. No Murf key -> spoken through Agora.
+- Extension 0.8.0 (`tabGroups` permission): tab events + tab list; `act` events (click, pointed click, typed, choose,
+  toggle, dialog, hover_target); overlay with dim spotlight (SVG cutout), ring, rotating bouncing arrow, label + step,
+  top-layer popover, re-find on re-render, nudge levels, ✓/✗, top-edge arrow, title flash, red blinking tab group.
+- Meeting page: clip playback, red arrow on Present once the AI wants the screen; share picker opens on "Window",
+  excludes the meeting tab. Specialist view: "🧠 What the AI knows the customer did" (waiting for, tabs, timeline).
+- Settings: POINTER_ALWAYS (true), INSTANT_CLIPS (true), MURF_RATE (-5), END_OF_SPEECH_SILENCE_MS 700 -> 500.
+
+**Verified:** 151 tests (42 new, tests/test_expect.py). pointer.js injected into a headless Chrome page with a stubbed
+chrome.runtime: arrow/circle/label (English and Hindi), nudge, ✓/✗, top arrow, title flash; real (trusted) clicks,
+typing (password value not sent), hover after 0.9 s and a popup all produced the right `act` events. Live with real
+Claude (scratch DB, no Agora): ticket read in 3.5 s with the right guide; asked "which tab do I close?", Claude said
+"Close "Agent Analytics", the tab in front..." and called instruct(tab_closed, "Agent Analytics", then_say "Thanks. Now
+open the Agents tab.") in ONE call (2.4 s); plan_expect turned "Please close the Agent Analytics tab" into tab_closed.
+
+**NOT verified (needs Rujal's Chrome + a real call):** the packaged extension 0.8.0 (tab events, the red tab group,
+clicks on Agora Console); clip playback latency and whether the mic mute avoids echo; Murf rate -5 and the 500 ms Hindi
+end-of-turn on a live call; the Present arrow. Reload the extension and restart the backend before testing.

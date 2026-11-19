@@ -62,6 +62,7 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
                     **i18n.tts_params(language),
                     "model": "FALCON",
                     "sample_rate": 24000,
+                    **({"rate": s.murf_rate} if s.murf_rate else {}),     # a little slower: first-time users
                 },
             },
         },

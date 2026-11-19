@@ -17,7 +17,7 @@ PUBLIC_FIELDS = (
     "step_index", "tries", "mode", "screen_shared", "share_asks", "unclear_count", "test_results",
     "events", "transcript", "highlight", "ticket", "report", "human_joined", "created_at", "expert", "usage",
     "focus_target", "kind", "language", "teach", "returning", "investigation", "page_title", "screen_error",
-    "offered_tour", "lang_offer", "listening",
+    "offered_tour", "lang_offer", "listening", "ticket_summary", "phase",
 )
 
 
@@ -191,20 +191,26 @@ async def add_usage(sid: str, usage) -> None:
     await get_db().sessions.update_one({"_id": sid}, {"$inc": inc})
 
 
-async def point(sid: str, target_text: str, box: list[float] | None = None, why: str = "step") -> None:
-    """Tell the product page (ai-pointer.js) to show the arrow at a UI element. No model call: free."""
+async def point(sid: str, target_text: str, box: list[float] | None = None, why: str = "step",
+                extra: dict | None = None) -> None:
+    """Tell the extension to draw the pointer at a UI element (arrow, red circle, label). No model call: free."""
     if not target_text and not box:
         return
-    await hub.publish(sid, "point", {"target": target_text, "box": box, "why": why, "ts": now()})
+    await hub.publish(sid, "point", {"target": target_text, "box": box, "why": why, "ts": now(), **(extra or {})})
 
 
 async def point_at_step(sid: str) -> None:
-    """New step: remember its button as the focus ('where is it?') and circle it in the side panel.
-    No border on the real screen: that only appears when the customer asks."""
+    """New step: remember its button as the focus ('where is it?'), wait for it to be done (session/expect.py) and
+    draw it on the customer's real page (arrow, red circle, "Step 2 of 6"). With POINTER_ALWAYS=false only the side
+    panel's screenshot is circled, and the border appears only when the customer asks (the old behaviour)."""
     sess = await get_session(sid)
     step = current_step(sess, await get_guide(sess))
     if step and step.get("target_text"):
         await get_db().sessions.update_one({"_id": sid}, {"$set": {"focus_target": step["target_text"]}})
+    from ..config import get_settings
+    from . import expect  # local import: avoid cycle
+    await expect.for_step(sid)
+    if step and step.get("target_text") and not get_settings().pointer_always:
         from ..llm.tools import point_at_core  # local import: avoid cycle
         await point_at_core(sid, step["target_text"], why="step", live=False)
 

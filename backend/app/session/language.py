@@ -6,6 +6,7 @@ and the session (current step, history) is in MongoDB, so the AI carries on exac
 """
 import asyncio
 import logging
+import re
 
 from .. import i18n
 from ..agora import agent as agora
@@ -24,6 +25,15 @@ async def greeting(sess: dict) -> str:
     if sess.get("kind") == "teach":
         text = (f"Hi {name}, I'm ready to learn. Share your screen, then do the task once, step by step, and say "
                 "out loud what you're doing and why. I'll watch, and ask if something isn't clear.")
+    elif sess.get("ticket_summary") and sess.get("phase") == "confirm":
+        # Ticket first, like a support engineer opening the call: who I am, what you wrote, is that it?
+        summary = sess["ticket_summary"].rstrip()
+        if summary[-1:] not in ".!?।":
+            summary += "."
+        said = (f"We got your ticket: {summary[0].lower()}{summary[1:]}" if re.match(r"(?i)your?\b", summary)
+                else f"We got your ticket. You wrote: {summary}")
+        text = (f"Hi {name}! I'm the {pack.get('name', '')} AI support engineer, here to fix this with you. "
+                f"{said} Is that the problem?")
     elif guide and guide.get("intro"):
         # The topic was chosen when the meeting was made: the AI knows the problem and its fix from the first word.
         apps = [a["name"] for a in pack.get("apps") or []]
@@ -47,6 +57,9 @@ async def start(sid: str, text: str | None = None) -> str:
     agent_id = await agora.start_agent(sid, sess["channel"], sess["llm_secret"], text, sess.get("language") or "en")
     await state.update(sid, {"agent_id": agent_id})
     await state.add_transcript(sid, "ai", text)
+    from . import clips  # local import: avoid cycle
+    if sess.get("kind") != "teach" and clips.enabled():
+        fire(clips.prepare(sid))          # "Yes, that's it!" in this voice and language, for instant reactions
     return agent_id
 
 

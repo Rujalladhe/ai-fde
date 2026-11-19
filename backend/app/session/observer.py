@@ -367,6 +367,9 @@ async def on_frame(sid: str, frame: dict) -> None:
 async def tick(sid: str) -> None:
     """Every few seconds while guiding: is the customer lost?"""
     try:
+        from . import expect  # local import: avoid cycle
+        if expect.current(sid):
+            return                       # the instruction being waited for has its own help ladder (expect.tick)
         sess = await state.get_session(sid)
         if not sess or sess.get("mode") != "guiding" or not sess.get("screen_shared"):
             return

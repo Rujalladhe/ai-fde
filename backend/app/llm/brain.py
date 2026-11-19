@@ -16,7 +16,7 @@ from PIL import Image
 
 from ..config import get_settings
 from ..db import get_db
-from ..session import pinpoint, state
+from ..session import intents, pinpoint, state
 from ..vision import ocr
 from . import prompt, tools
 from .. import i18n
@@ -179,9 +179,29 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             yield asked_lang
             await state.add_transcript(sid, "ai", asked_lang)
             return
+        if sess.get("phase") == "confirm" and sess["mode"] == "guiding" and not asked_lang:
+            # The AI read out their ticket and asked "is that the problem?": a plain yes moves on at once.
+            line, messages = await _confirm_turn(sid, sess, user_text, messages)
+            if line:
+                yield line
+                await state.add_transcript(sid, "ai", line)
+                return
+        # The few short things first-time users say all the time ("ruko", "samajh nahi aaya", "ho gaya"): answered
+        # at once, without the model, so the AI stays in charge of the call.
+        intent = intents.classify(user_text) if sess["mode"] == "guiding" and not asked_lang else None
+        if intent in ("wait", "confused", "done"):
+            line, messages = await _intent_turn(sid, sess, intent, messages)
+            if line == HANDLED:
+                return
+            if line:
+                yield line
+                await state.add_transcript(sid, "ai", line)
+                return
         # "Where is X?" / "can you locate it?": answer at once, no model ("Okay, pointing at it now."), and draw the
         # border right after that line has been said (never before it).
         asked, phrase = pinpoint.pinpoint_request(user_text)
+        if not asked and intent == "where":
+            asked, phrase = True, ""                  # "kahan hai?" / "dikh nahi raha": what we were just talking about
         if asked and sess["mode"] != "done":
             label, on_screen = await pinpoint.resolve_label(sid, phrase)
             if label and on_screen:
@@ -196,12 +216,24 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
                 messages = _append_note(messages, f"[They asked where '{label}' is. It is NOT on their current screen: "
                                                   "tell them how to get to it. Call point_at only once it's visible.]")
     out = []
+    turn_at = time.time()
     gen = _claude(sid, sess, messages) if get_settings().anthropic_api_key else _scripted(sid, user_text, event)
     async for chunk in gen:
         out.append(chunk)
         yield chunk
     reply = "".join(out)
     await state.add_transcript(sid, "ai", reply)
+    from ..session import expect  # local import: avoid cycle
+    cur = expect.current(sid)
+    needs = bool(get_settings().anthropic_api_key and _INSTRUCTION.search(reply) and (not cur or cur.set_at < turn_at))
+    if needs and cur and cur.source == "step":
+        # Still the guide's own step (it names that button): the guide already watches for it.
+        needs = not any(expect._norm(a) and expect._norm(a) in expect._norm(reply)
+                        for a in expect._alts(cur.target or cur.value))
+    if needs:
+        # It gave an instruction but didn't say what to watch for: work it out, so the moment they do it counts.
+        from ..ws import fire
+        fire(expect.plan_next(sid, reply.strip()))
     # Remember what the AI just talked about, so "where is it?" next turn means that.
     frame = await ocr.latest_frame(sid)
     sess = await state.get_session(sid)
@@ -253,6 +285,78 @@ async def _language_turn(sid: str, sess: dict, user_text: str, messages: list[di
                                        f"{cur_name}: would they like to continue in {name}, or stay in {cur_name}? Don't "
                                        "answer anything else yet, don't call switch_language.]"), question
     return messages, ""
+
+
+# Tools after which the model has nothing more to say this turn (saves a second round: ~1 s and tokens).
+FINAL_TOOLS = {"instruct"}
+# An instruction to do something on screen (English, Hinglish, Hindi): it needs something to watch for.
+_INSTRUCTION = re.compile(
+    r"\b(click|press|tap|open|close|go to|switch to|select|choose|pick|type|enter|scroll|turn (?:on|off)|"
+    r"kholiye|kholo|band kar|dabaiye|dabao|chuniye|likhiye|jaiye|kijiye|kariye)\b|"
+    r"क्लिक|खोलिए|खोलें|बंद कर|दबाइए|चुनिए|लिखिए|जाइए|कीजिए|करिए", re.I)
+
+
+async def _confirm_turn(sid: str, sess: dict, user_text: str, messages: list[dict]) -> tuple[str, list[dict]]:
+    """Their answer to "is this the problem?" (the ticket read out in the greeting). Yes -> start fixing it now (no
+    model); anything else -> Claude works out the real problem from what they said."""
+    from ..session.watcher import spoken  # local import: avoid cycle
+    await state.update(sid, {"phase": "guide"})          # (the meeting page now points at Present, if not sharing)
+    yn = intents.yes_no(user_text)
+    guide = await state.get_guide(sess)
+    if yn == "yes" and intents.words(user_text) <= 6 and guide:
+        await state.add_event(sid, "ticket", "The customer confirmed the problem in their ticket")
+        step = state.current_step(sess, guide)
+        if not sess.get("screen_shared"):
+            line = "Great, let's fix it together. First, please share your screen: click Present now, at the bottom."
+        elif step:
+            line = f"Great, let's fix it together. {spoken(step)}"
+        else:
+            line = "Great, let's fix it together."
+        return await i18n.translate(line, sess.get("language")), messages
+    await state.add_event(sid, "ticket", "The customer explained the problem in their own words")
+    note = ("[OPENING: you read out their ticket and asked whether that's the problem; their answer is above. "
+            + ("They said it isn't, or not exactly. " if yn == "no" else "") +
+            "Work out their real problem from what they said (call select_guide when a guide fits; ask ONE short "
+            "question only if it's still unclear), then give the first instruction. If their screen isn't shared "
+            "yet, the first instruction is: click Present now, at the bottom.]")
+    return "", _append_note(messages, note)
+
+
+HANDLED = "\x00"     # an intent fully handled elsewhere: say nothing now (the reaction is on its way)
+
+
+async def _intent_turn(sid: str, sess: dict, intent: str, messages: list[dict]) -> tuple[str, list[dict]]:
+    """'wait' / 'confused' / 'done' answered at once. Returns (line to say, '' to let Claude answer, or HANDLED)."""
+    from ..session import clips, expect  # local import: avoid cycle
+    from ..session.watcher import spoken  # local import: avoid cycle
+    lang = sess.get("language")
+    e = expect.current(sid)
+    step = state.current_step(sess, await state.get_guide(sess))
+    if intent == "wait":
+        expect.pause(sid, 40)
+        await state.add_event(sid, "intent", "Customer asked to wait: the AI gives them time")
+        return await intents.line("wait", lang), messages
+    if intent == "confused":
+        what = (step or {}).get("simpler_hint") or (e.say if e else "") or (spoken(step) if step else "")
+        if not what:
+            return "", messages
+        if not i18n.is_english(lang) and (step or {}).get("simpler_hint"):
+            what = await i18n.translate(what, lang)
+        await expect.nudge(sid, 2)
+        if e:
+            await expect._show(sid, e, None)
+        await state.add_event(sid, "intent", "Customer didn't understand: simpler words + bigger pointer")
+        return f"{await intents.line('confused', lang)} {what}", messages
+    # "done": check it ourselves before believing or doubting it
+    seen = await expect.verify_now(sid)
+    if seen is True and e:
+        await expect.complete(sid, "they said done and the screen agrees")   # reacts like any finished step
+        return HANDLED, messages
+    if seen is False and e:
+        await expect._show(sid, e, None)
+        return f"{await intents.line('not_yet', lang)} {e.say or expect.describe(e)}".strip(), messages
+    return "", _append_note(messages, "[They say they've done it. Check the screen: if it's done, carry on with the "
+                                      "next instruction; if not, say what's still missing in a few words.]")
 
 
 _SENT_END = re.compile(r"[.!?।](?=\s|$)")
@@ -348,12 +452,16 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
         for b in tool_uses:
             args = b.input if isinstance(b.input, dict) else {}
             await state.add_event(sid, "tool", f"AI used {b.name}", {"args": args})
+            if b.name == "instruct":
+                args = {**args, "_said": spoken.strip()}
             try:
                 result = await tools.run_tool(sid, b.name, args)
                 results.append({"type": "tool_result", "tool_use_id": b.id, "content": tools.dumps(result)})
             except Exception as e:  # a tool failure must not kill the call
                 log.exception("tool %s failed", b.name)
                 results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": True, "content": str(e)[:300]})
+        if spoken.strip() and all(b.name in FINAL_TOOLS for b in tool_uses):
+            return     # it said the instruction and set what to watch for: nothing more to say, no second round
         if spoken.strip():
             results.append({"type": "text", "text": f"[Already said aloud this turn: \"{spoken.strip()[-400:]}\" "
                                                     "Carry on from there. Don't repeat any of it; if there's nothing "
@@ -486,3 +594,42 @@ async def phrase_expert_answer(sid: str, question: str, answer: str) -> str:
         return next((b.text for b in r.content if b.type == "text"), plain) or plain
     except anthropic.APIError:
         return plain
+
+
+# ---------------- What to watch for, when the AI didn't say ----------------
+
+async def plan_expect(sid: str, said: str) -> dict | None:
+    """One small structured call: from an instruction the AI just said (and the screen and tabs), what will happen once
+    it's done. Used when the AI prepared its next line, or forgot to call instruct. None if it isn't a screen action."""
+    if not get_settings().anthropic_api_key or not said.strip():
+        return None
+    from typing import Literal
+
+    from pydantic import BaseModel
+
+    from ..agents.llm import AgentError, ask
+    from ..session import actions
+
+    class Plan(BaseModel):
+        expect: Literal["click", "tab_closed", "tab_open", "url", "text", "typed", "none"]
+        value: str
+        target: str = ""
+
+    frame = await ocr.latest_frame(sid)
+    screen = frame["text"][:1500] if frame else "(no screen yet)"
+    system = ("A support engineer just told a customer to do something on their screen. Say what will happen once it's "
+              "done, so software can notice it: click (value = the exact visible text of what they click), tab_closed "
+              "/ tab_open (value = the tab's title or site, as in OPEN TABS), url (value = part of the new address), "
+              "text (value = words that appear on screen), typed (value = the field's label). target = the exact "
+              "visible text of what to circle on the page ('' for tabs). expect = none if it isn't an action on the "
+              "screen (a question, sharing the screen, waiting, listening).")
+    content = (f"Instruction: \"{said[:400]}\"\nOPEN TABS: {actions.tabs_line(sid) or '(unknown)'}\n"
+               f"SCREEN TEXT:\n{screen}")
+    try:
+        plan = await ask(Plan, system, content, effort="low", max_tokens=1500)
+    except (AgentError, anthropic.APIError) as e:
+        log.info("plan_expect: %s", e)
+        return None
+    if plan.expect == "none" or not plan.value.strip():
+        return None
+    return plan.model_dump()

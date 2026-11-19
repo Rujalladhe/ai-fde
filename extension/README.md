@@ -1,20 +1,31 @@
-# ImplementAI Pointer (Chrome extension)
+# ImplementAI Pointer (Chrome extension) 0.8.0
 
-Draws a pulsing **border** on the real page around the button the AI is talking about. There is no arrow and
-no hover text. It works on **any website**, and the SaaS product does not need to change anything.
+The AI's eyes and pointer on the customer's real browser. Works on **any website**; the SaaS product changes nothing.
 
-- The border appears **only when the customer asks**: "where is it?", "can you pinpoint Settings?", "I can't find…".
-- When the customer clicks the bordered element, the AI says "Thanks for clicking! Let's move forward." and continues.
-- If the element isn't on the page yet (still loading, or a different screen), it keeps looking for 20 seconds.
+**What the customer sees** (every instruction, as the AI says it):
+- the page dims around the button, a red circle pulses on it, a big arrow bounces towards it, and a label says
+  "Click here" (in the customer's language) with "Step 2 of 6";
+- a green tick when they get it right, a red cross where they clicked wrong;
+- for a tab to go to or close: that tab becomes a red, blinking tab group in Chrome's tab strip ("👉 CLICK THIS TAB" /
+  "✕ CLOSE THIS TAB"), its title flashes, and an arrow at the top of the page points up at the tab strip;
+- if they're stuck, the arrow grows and bounces harder.
+
+**What the AI learns** (so the customer never has to say "done"):
+- tabs: opened, closed, switched to, new address (including in-app navigation), the window losing focus, and the
+  list of open tabs after every change;
+- clicks: on the button we pointed at, or anything else (and whether it navigates);
+- typing: once they pause for 1.5 s, press Enter or leave the field. Password, secret, token, key, OTP and PIN fields
+  never send their value;
+- dropdowns, checkboxes and switches; popups opening and closing; the mouse resting on the right button;
+- the page's text, positions and states (so the AI doesn't have to OCR the screen).
 
 Install (developer mode):
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and choose this `extension/` folder.
-3. Open your meeting link (`/meet/<id>`). The meeting page tells the extension which meeting it's in, even if the
-   app changed pages without a reload. The top bar of the meeting shows **🎯 Arrow on** once the server confirms the
-   extension is listening to *this* meeting.
+2. Click **Load unpacked** and choose this `extension/` folder (or **reload ↻** it after an update, and accept the
+   "tab groups" permission).
+3. Open your meeting link (`/meet/<id>`). The meeting page tells the extension which meeting it's in. The meeting's
+   details panel shows **Connected** once the server confirms the extension is listening to *this* meeting.
 
-After updating the extension's files, click **reload ↻** in `chrome://extensions`, then reload the meeting tab.
-
-The border appears in the tab you are working in. It finds the element by its visible text, puts the border on the
-clickable element around that text, and hides after you click it or after 20 seconds.
+The pointer finds the element by its visible text, follows it as the page scrolls or re-renders, waits up to 30 s for
+it to appear (page still loading), and stays until the step is done (at most 2 minutes). It sits in the browser's top
+layer, above the page's own popups, and never blocks a click.

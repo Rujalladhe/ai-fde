@@ -29,3 +29,6 @@ async def ensure_indexes() -> None:
     await db.teach_actions.create_index([("session_id", 1), ("n", 1)])
     await db.lessons.create_index("pack_id")
     await db.agent_runs.create_index("session_id")
+    # What customers did in their calls (tabs, clicks, typing): temporary memory, MongoDB deletes it after a day.
+    await db.actions.create_index("expire_at", expireAfterSeconds=0)
+    await db.actions.create_index([("session_id", 1), ("ts", 1)])

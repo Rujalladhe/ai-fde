@@ -14,7 +14,7 @@ from ..vision import dom, latency, ocr
 from ..ws import fire, hub
 from .. import i18n
 from ..learn import recorder
-from . import escalation, language, pinpoint, state, voice, watcher
+from . import actions, escalation, expect, language, pinpoint, state, ticket, voice, watcher
 
 router = APIRouter(tags=["sessions"])
 log = logging.getLogger("sessions")
@@ -27,6 +27,7 @@ class SessionIn(BaseModel):
     guide_id: str | None = None
     account_id: str | None = None
     language: str | None = None
+    ticket: str | None = None        # what the customer wrote to support (ticket or email): read out in the greeting
 
 
 class LanguageIn(BaseModel):
@@ -83,9 +84,24 @@ async def create(body: SessionIn):
     if not account and body.guide_id:
         g = await get_db().guides.find_one({"_id": body.guide_id})
         account = (g or {}).get("account_id")
-    sess = await state.create_session(body.pack_id, body.customer_name, body.guide_id,
+    guide_id = body.guide_id
+    prepared = None
+    if (body.ticket or "").strip():
+        # Read the ticket now (not during the call): a 2-sentence summary for the greeting, and the guide it needs.
+        prepared = await ticket.prepare(pack, body.ticket.strip(), body.customer_name)
+        guide_id = guide_id or prepared.get("guide_id")
+        if not account and guide_id:
+            g = await get_db().guides.find_one({"_id": guide_id})
+            account = (g or {}).get("account_id")
+    sess = await state.create_session(body.pack_id, body.customer_name, guide_id,
                                       account or pack.get("default_account_id"),
                                       language=i18n.resolve(body.language or "") or None)
+    if prepared:
+        sess = await state.update(sess["_id"], {"ticket_text": body.ticket.strip()[:4000],
+                                                "ticket_summary": prepared["summary"], "phase": "confirm"},
+                                  publish=False)
+        await state.add_event(sess["_id"], "ticket", f"Ticket read: {prepared['summary']}"
+                              + (f" (guide: {guide_id})" if guide_id else " (no matching guide: the AI will ask)"))
     await state.add_event(sess["_id"], "session", f"Session created for {sess['customer_name']}")
     return state.public(sess)
 
@@ -207,9 +223,22 @@ async def agent_resume(sid: str):
 @router.post("/api/sessions/{sid}/screen")
 async def screen(sid: str, body: ScreenIn):
     await _sess(sid)
+    was = (await state.get_session(sid) or {}).get("screen_shared")
     await state.update(sid, {"screen_shared": body.shared})
     await state.add_event(sid, "screen", "Screen sharing started" if body.shared else "Screen sharing stopped")
+    if body.shared and not was:
+        fire(expect.after_share(sid))         # "Thanks, I can see your screen." + the first step, drawn on the page
     return {"ok": True}
+
+
+@router.get("/api/sessions/{sid}/actions")
+async def session_actions(sid: str):
+    """What the customer did in this call (the AI's short-term memory) and what it's waiting for now."""
+    await _sess(sid)
+    e = expect.current(sid)
+    return {"actions": actions.recent(sid, 40), "tabs": actions.tabs_line(sid),
+            "expect": {"kind": e.kind, "value": e.value, "text": expect.describe(e), "source": e.source,
+                       "ts": e.set_at} if e else None}
 
 
 _hidden_said: dict[str, int] = {}
@@ -412,21 +441,71 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
                     msg = json.loads(raw)
                 except ValueError:
                     continue
-                if msg.get("type") == "clicked" and isinstance(msg.get("target"), str):
-                    fire(pinpoint.on_click(sid, msg["target"][:200]))
-                elif msg.get("type") == "customer_click" and isinstance(msg.get("label"), str):
+                t = msg.get("type")
+                if t == "act" and isinstance(msg.get("kind"), str):
+                    fire(_on_act(sid, msg))                     # extension 0.8: every click, typing, choice, popup
+                elif t == "tab" and isinstance(msg.get("kind"), str):
+                    fire(_on_tab(sid, sess, msg))               # tab opened / closed / switched / new address
+                elif t == "tabs" and isinstance(msg.get("tabs"), list):
+                    actions.on_tabs(sid, msg["tabs"])           # the open tabs, after every change
+                elif t == "clicked" and isinstance(msg.get("target"), str):
+                    fire(_on_pointed_click(sid, msg["target"][:200]))
+                elif t == "customer_click" and isinstance(msg.get("label"), str):     # extension 0.7.x
                     fire(pinpoint.on_customer_click(sid, msg["label"][:200], bool(msg.get("nav"))))
-                elif msg.get("type") == "dom" and isinstance(msg.get("snap"), dict):
+                elif t == "dom" and isinstance(msg.get("snap"), dict):
                     fire(dom.on_snapshot(sid, msg["snap"]))
                     if sess and isinstance(msg["snap"].get("url"), str):
                         from . import apps   # which app's tab just came to the front: ~0.2 s after the switch
                         fire(apps.on_url(sid, sess["pack_id"], msg["snap"]["url"]))
+                        fire(expect.on_event(sid, {"type": "url", "active": True,
+                                                   "tab": {"url": msg["snap"]["url"], "title": msg["snap"].get("title", "")}}))
                 elif msg.get("type") == "recorded" and isinstance(msg.get("action"), dict):
                     fire(recorder.on_action(sid, msg["action"]))
     except Exception:  # disconnect (any flavour)
         pass
     finally:
         await hub.disconnect(sid, websocket)
+
+
+async def _on_pointed_click(sid: str, target: str) -> None:
+    """They clicked the very thing we drew the pointer on."""
+    await actions.record(sid, "click", f"clicked '{target}' (the button we pointed at)", {"label": target})
+    if await expect.on_event(sid, {"type": "click", "label": target, "nav": True}):
+        return                                   # the AI's own instruction: expect.py reacts
+    await pinpoint.on_click(sid, target)
+
+
+async def _on_act(sid: str, msg: dict) -> None:
+    ev = await actions.on_act(sid, msg)
+    if not ev:
+        return
+    if ev["type"] == "click":
+        if msg.get("pointed") and isinstance(msg.get("target"), str):
+            if await expect.on_event(sid, {"type": "click", "label": msg["target"][:200], "nav": True}):
+                return
+            await pinpoint.on_click(sid, msg["target"][:200])
+            return
+        if await expect.on_event(sid, ev):
+            return
+        if await expect.on_wrong_click(sid, ev):
+            return
+        await pinpoint.on_customer_click(sid, ev["label"], ev["nav"])
+        return
+    if ev["type"] == "hover_target":
+        await pinpoint.on_hover(sid, ev["label"])
+        return
+    await expect.on_event(sid, ev)
+
+
+async def _on_tab(sid: str, sess: dict | None, msg: dict) -> None:
+    ev = await actions.on_tab(sid, msg)
+    if not ev:
+        return
+    await expect.on_event(sid, ev)
+    tab = ev.get("tab") or {}
+    if sess and ev["type"] in ("tab_active", "url") and ev.get("active", True) and tab.get("url"):
+        from . import apps   # tab events carry the address at once: the fastest "you're on Murf" there is
+        await apps.on_url(sid, sess["pack_id"], tab["url"])
 
 
 # ---------------- On-call: the free "app call" to the specialist (rings their On-call page) ----------------

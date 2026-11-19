@@ -55,11 +55,47 @@ Other stories:
 - **Feature tour:** "New feature tour: Recurring invoices".
 - **Screen-only real products:** the Agora Console and Murf AI packs.
 
+## Guides like a person watching your screen: say it, show it, watch for it
+
+The customer is treated as a first-time user who has never used a computer: the AI leads, they barely talk.
+
+- **They never have to say "done".** Every instruction comes with what to watch for (`session/expect.py`): a click on a
+  button, a tab closed or switched to, a new page address, words that appear, typing in a field. The extension reports
+  every action (`session/actions.py`); the match is checked locally in under a millisecond, with no model. When it
+  matches, the page shows a green tick, an instant Murf clip says "Yes, that's it!" and the next instruction follows
+  (prepared by the AI, the guide's next step, or Claude). Claude sets this with the `instruct` tool on every instruction;
+  if it forgets, a small structured call works it out from its words. Guide steps set it automatically.
+- **Every instruction is drawn on the real page,** not only on request: the page dims around the target, a red circle
+  pulses on it, a big arrow bounces towards it, and a label says "Click here" / "यहाँ क्लिक कीजिए" with "Step 2 of 6".
+  A tab to go to (or close) turns into a **red, blinking tab group** in Chrome's tab strip ("👉 CLICK THIS TAB" /
+  "✕ CLOSE THIS TAB"), its title flashes, and an arrow at the top of the page points up at it.
+- **Wrong click:** a red cross where they clicked, "Oops, not that one", and the pointer jumps back to the right one.
+  **Mouse resting on the right button:** "Yes, that one. Click it."
+- **Stuck:** more help, step by step: a bigger arrow (8 s), "Do you see the red circle? Just click right there." (16 s),
+  simpler words (28 s), then Claude looks at what's blocking them (45 s). "Ruko / wait" pauses it.
+- **Memory:** what the customer did (tabs, clicks, typing with secrets masked, dropdowns, popups) is a short timeline in
+  every prompt, with the open tabs (like Claude in Chrome's tab context): "12 s ago: closed the tab 'Agent Analytics'".
+  Kept for a day in MongoDB (`actions`), shown in the specialist view ("🧠 What the AI knows the customer did").
+- **Ticket first:** paste the customer's ticket or email when making the meeting. It's read before the call (summary +
+  the guide that fixes it, ~3.5 s), and the AI opens with: "Hi Priya! I'm the Agora Console AI support engineer, here to
+  fix this with you. We got your ticket: your Hindi pizza-ordering bot has an American accent... Is that the problem?"
+  "Haan" starts the fix at once (no model); anything else, Claude works out the real problem.
+- **The short things new users say,** understood instantly without the model (English, Hinglish, Hindi script):
+  "ruko / ek minute" → "Sure, take your time.", "samajh nahi aaya" → simpler words + bigger pointer, "kahan hai /
+  dikh nahi raha" → points at it, "ho gaya" → checked against the tabs/screen ("Not quite yet..." if it isn't).
+- **Faster reactions:** short Murf clips in the AI's own voice and language are made when it joins and played by the
+  meeting page itself ~0.1 s after an action (`session/clips.py`), while the next line comes through Agora. An
+  instruction plus `instruct` ends the turn (no second model round). Hindi end-of-turn silence 700 → 500 ms; Murf a
+  little slower (`MURF_RATE=-5`) for first-time users. The share picker opens on "Window" (all tabs stay visible).
+
+Settings: `POINTER_ALWAYS=false` brings back "border only when asked"; `INSTANT_CLIPS=false` speaks every reaction
+through Agora. Extension **0.8.0** is required (reload it in `chrome://extensions`; it asks for the tab-groups permission).
+
 ## Pointing at the screen (no changes to the SaaS product)
 
-- **Border on the real page, on request:** our Chrome extension in `extension/`. Load it unpacked from `chrome://extensions`.
-  When the customer asks "where is it?", a border appears around that button on any website, about 0.3 s after they
-  stop speaking. Clicking it gets a spoken "Thanks for clicking! Let's move forward." and the next step.
+- **Pointer on the real page:** our Chrome extension in `extension/` (load it unpacked from `chrome://extensions`). It
+  draws every instruction (see above) on any website. When the customer asks "where is it?", it points again about
+  0.3 s after they stop speaking.
 - **No-install fallback:** the **📌 Keep steps on top** button opens a floating always-on-top window
   (Chrome Document Picture-in-Picture) with the current step and the circled screenshot.
 - The "where is X?" request is understood locally before Claude runs, so the border appears instantly and costs no

@@ -141,15 +141,18 @@ async def check(voice: str, locale: str, want: tuple[str, ...] = HINDI) -> dict:
     return res
 
 
-async def sample(voice: str, locale: str, text: str) -> tuple[str, float]:
-    """Speak `text` with this voice (Murf FALCON, like the live call). Returns (key, seconds); the WAV is in memory."""
-    key = hashlib.sha1(f"{voice}|{locale}|{text}".encode()).hexdigest()[:16]
+async def sample(voice: str, locale: str, text: str, rate: int = 0) -> tuple[str, float]:
+    """Speak `text` with this voice (Murf FALCON, like the live call). Returns (key, seconds); the WAV is in memory.
+    rate: Murf's speed (-50..50), the same as the live voice so instant clips sound like it."""
+    key = hashlib.sha1(f"{voice}|{locale}|{text}|{rate}".encode()).hexdigest()[:16]
     if key in _samples:
         return key, _samples[key][1]
+    body = {"text": text, "voiceId": voice, "locale": locale, "model": "FALCON",
+            "format": "WAV", "sampleRate": SAMPLE_RATE, "channelType": "MONO"}
+    if rate:
+        body["rate"] = rate
     async with httpx.AsyncClient(timeout=30) as c:
-        r = await c.post(STREAM_URL, headers={"api-key": get_settings().murf_api_key},
-                         json={"text": text, "voiceId": voice, "locale": locale, "model": "FALCON",
-                               "format": "WAV", "sampleRate": SAMPLE_RATE, "channelType": "MONO"})
+        r = await c.post(STREAM_URL, headers={"api-key": get_settings().murf_api_key}, json=body)
     if r.status_code != 200 or "json" in r.headers.get("content-type", ""):
         raise RuntimeError(f"Murf {r.status_code}: {r.text[:200]}")
     wav = r.content

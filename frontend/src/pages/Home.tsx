@@ -5,6 +5,15 @@ import { useLanguages } from "../components/LangPicker";
 
 type Status = { integrations: Record<string, boolean>; public_base_url: string; model: string };
 
+/** Realistic tickets for the demo products (the AI reads them back at the start of the call). */
+const SAMPLE_TICKETS: Record<string, string> = {
+  "agora-console": "Subject: Our Hindi voice bot sounds American\n\nHi team, we built a Hindi pizza-ordering voice bot on Agora " +
+    "with a Murf voice. Our customers in India say it doesn't understand them when they speak Hindi, and it talks with an " +
+    "American accent. Please help, we launch next week!\n\nPriya, PizzaCo",
+  invoiceflow: "Subject: Invoices not reaching customers\n\nHello, since Monday none of our customers are getting the " +
+    "invoices we send from InvoiceFlow. Nothing shows an error on our side. Can someone help?\n\nThanks, Dana (Acme)",
+};
+
 export default function Home() {
   const [packs, setPacks] = useState<Pack[]>([]);
   const [status, setStatus] = useState<Status | null>(null);
@@ -12,6 +21,8 @@ export default function Home() {
   const [guideId, setGuideId] = useState("");
   const [name, setName] = useState("Dana");
   const [language, setLanguage] = useState("");   // "" = auto: a returning customer's language, else English
+  const [ticket, setTicket] = useState("");        // what the customer wrote to support: the AI opens with it
+  const [busy, setBusy] = useState(false);
   const langs = useLanguages();
   const [learned, setLearned] = useState<{ lessons_applied: number; calls_reviewed: number; guides_learned: number } | null>(null);
   const [created, setCreated] = useState<{ _id: string; account_id: string | null } | null>(null);
@@ -27,10 +38,13 @@ export default function Home() {
 
   async function start() {
     setError("");
+    setBusy(true);
     try {
-      const s = await api("/api/sessions", { method: "POST", json: { pack_id: packId, guide_id: guideId || null, customer_name: name, language: language || null } });
+      const s = await api("/api/sessions", { method: "POST", json: { pack_id: packId, guide_id: guideId || null, customer_name: name,
+                                                                      language: language || null, ticket: ticket.trim() || null } });
       setCreated(s);
     } catch (e: any) { setError(e.message); }
+    finally { setBusy(false); }
   }
 
   async function reset() {
@@ -71,13 +85,19 @@ export default function Home() {
                 {pack?.guides.map((g) => <option key={g._id} value={g._id}>[{g.type}] {g.title}</option>)}
               </select>
             </label>
+            <label>Customer's ticket or email (optional: the AI opens the call by reading it back and asking "is that the problem?")
+              <textarea rows={4} value={ticket} onChange={(e) => { setTicket(e.target.value); setCreated(null); }}
+                        placeholder="Paste what the customer wrote to support…" />
+            </label>
+            {SAMPLE_TICKETS[packId] && !ticket && (
+              <button type="button" className="link" onClick={() => setTicket(SAMPLE_TICKETS[packId])}>Use a sample ticket</button>)}
             <label>Language the AI starts in (the customer can switch any time)
               <select value={language} onChange={(e) => setLanguage(e.target.value)}>
                 <option value="">Auto: remembered language, otherwise English</option>
                 {langs.map((l) => <option key={l.code} value={l.code}>{l.native}{l.native !== l.name ? ` · ${l.name}` : ""}</option>)}
               </select>
             </label>
-            <button className="primary" onClick={start}>Create meeting link</button>
+            <button className="primary" onClick={start} disabled={busy}>{busy ? (ticket.trim() ? "Reading the ticket…" : "Creating…") : "Create meeting link"}</button>
           </div>
           {created && (
             <div className="links">

@@ -58,7 +58,12 @@ export async function joinCall(sid: string, role: "customer" | "human",
 }
 
 export async function startScreen(call: Call, onEnded: () => void): Promise<ILocalVideoTrack> {
-  const t = await AgoraRTC.createScreenVideoTrack({ encoderConfig: "1080p_1", optimizationMode: "detail" }, "disable");
+  // The share picker opens on "Window" (the whole Chrome window: the AI sees every tab they switch to), and leaves
+  // out this meeting tab itself; a shared tab gets Chrome's "share this tab instead" button.
+  const t = await AgoraRTC.createScreenVideoTrack({
+    encoderConfig: "1080p_1", optimizationMode: "detail",
+    displaySurface: "window", selfBrowserSurface: "exclude", surfaceSwitching: "include",
+  }, "disable");
   const track = Array.isArray(t) ? t[0] : t;
   track.on("track-ended", onEnded);
   await call.client.publish(track);

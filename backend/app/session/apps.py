@@ -70,9 +70,11 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
         return
     prev, m["app"], m["ts"] = m["app"], app_id, time.time()
     sess = await state.get_session(sid)
-    if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):
-        log.info("tab %s: on %s, not speaking (mode %s, agent %s)", sid, app_id, (sess or {}).get("mode"),
-                 bool((sess or {}).get("agent_id")))
+    if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess) \
+            or sess.get("phase") == "confirm":
+        # (While the AI is still asking "is this the problem?", tabs aren't talked about yet.)
+        log.info("tab %s: on %s, not speaking (mode %s, agent %s, phase %s)", sid, app_id, (sess or {}).get("mode"),
+                 bool((sess or {}).get("agent_id")), (sess or {}).get("phase"))
         return
     guide = await state.get_guide(sess)
     step = state.current_step(sess, guide)
@@ -82,11 +84,15 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
     here, need = name_of(pack, app_id), name_of(pack, step["app"])
     key = (sess.get("step_index", 0), app_id)
     from .watcher import spoken  # local import: avoid cycle
+    from . import expect  # local import: avoid cycle
     if app_id != step["app"]:
+        await expect.mark_app_tab(sid, sess, step["app"])        # the tab to go to turns red in the tab strip
         if key in m["said"]:
             return
         text = f"That's {here}. Go to the {need} tab."
     else:
+        from ..ws import hub
+        await hub.publish(sid, "clear_tab", {"ts": time.time()})  # they're there: the red tab mark goes
         key = (sess.get("step_index", 0), app_id, "ok")
         if key in m["said"]:
             return

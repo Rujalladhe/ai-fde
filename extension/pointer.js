@@ -1,7 +1,10 @@
-// Draws a pulsing border on the real page around the UI element the AI is talking about.
-// Shown only when the customer asks ("where is it?"). No arrow, no hover text.
-// Finds the element by its visible text in the page, so the SaaS product needs no changes.
-// When the customer clicks it, tells the AI (which says thanks and moves forward).
+// The AI's pointer and eyes on the customer's real page (any website; the SaaS product needs no changes).
+// - Draws every instruction as it's said: dimmed page, red circle, bouncing arrow, "Click here" / "Step 2 of 6".
+//   Finds the element by its visible text, follows it as the page scrolls or re-renders.
+// - Tells the AI what the customer does: clicks (and whether it was the one we pointed at), typing (once they
+//   pause; secrets never leave the page), dropdowns and switches, popups, the mouse resting on the right button.
+// - Reads the page (text, positions, states) so the AI doesn't have to OCR the screen.
+// - Shows a green tick / red cross, an arrow up at the tab strip, and flashes a tab's title, when the AI says so.
 (() => {
   if (window.__implementaiPointer) return;
   window.__implementaiPointer = true;
@@ -86,86 +89,258 @@
     return null;
   }
 
-  // ---- overlay: just a pulsing border (shadow DOM so the product's CSS can't touch it) ----
+  // ---- overlay: what a person would draw for a first-time user (shadow DOM so the product's CSS can't touch it) ----
+  // A dimmed page with a hole around the target, a pulsing red circle, a big bouncing arrow and a label in the
+  // customer's language ("Click here", "Step 2 of 6"). Nothing blocks clicks (pointer-events: none everywhere).
   const host = document.createElement("div");
   host.id = "implementai-pointer-host";
-  host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
+  host.setAttribute("aria-hidden", "true");
+  host.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;margin:0;padding:0;border:0;background:transparent;" +
+                       "overflow:visible;pointer-events:none;z-index:2147483647;";
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `
     <style>
-      .ring { position: fixed; border: 3px solid #ef4444; border-radius: 10px; opacity: 0; pointer-events: none;
-              box-shadow: 0 0 0 3px rgba(239,68,68,.25); transition: opacity .2s; }
-      .ring.on { opacity: 1; animation: pulse 1.2s ease-in-out infinite; }
-      @keyframes pulse { 50% { box-shadow: 0 0 0 10px rgba(239,68,68,0); } }
-      @media (prefers-reduced-motion: reduce) { .ring.on { animation: none; } }
-    </style>`;
-  const ring = document.createElement("div"); ring.className = "ring"; root.appendChild(ring);
+      :host { all: initial; }
+      * { box-sizing: border-box; }
+      .dim { position: fixed; inset: 0; width: 100vw; height: 100vh; opacity: 0; transition: opacity .35s; pointer-events: none; }
+      .dim.on { opacity: 1; }
+      .dim path { fill: rgba(15, 23, 42, var(--dim, .42)); transition: fill .6s; }
+      .ring { position: fixed; border: 4px solid #ef4444; border-radius: 12px; opacity: 0; pointer-events: none;
+              box-shadow: 0 0 0 4px rgba(239,68,68,.25), 0 0 24px rgba(239,68,68,.55); transition: opacity .2s; }
+      .ring.on { opacity: 1; animation: pulse 1.1s ease-in-out infinite; }
+      .ring.big { border-width: 6px; }
+      @keyframes pulse { 50% { box-shadow: 0 0 0 14px rgba(239,68,68,0), 0 0 32px rgba(239,68,68,.7); } }
+      .arrow { position: fixed; width: 56px; height: 64px; opacity: 0; pointer-events: none; transform-origin: 50% 100%;
+               transition: opacity .2s; }
+      .arrow.on { opacity: 1; }
+      .arrow .in { width: 100%; height: 100%; animation: bob .8s ease-in-out infinite; transform-origin: 50% 100%; }
+      .arrow.n1 .in { animation-duration: .55s; }
+      .arrow.n2 .in { animation-duration: .4s; }
+      @keyframes bob { 0%, 100% { transform: translateY(-14px) scale(var(--s, 1)); } 50% { transform: translateY(0) scale(var(--s, 1)); } }
+      .bubble { position: fixed; max-width: 280px; padding: 10px 14px; border-radius: 14px; background: #ef4444; color: #fff;
+                font: 700 17px/1.25 system-ui, -apple-system, "Segoe UI", "Noto Sans", "Noto Sans Devanagari", sans-serif;
+                box-shadow: 0 6px 20px rgba(0,0,0,.3); opacity: 0; transition: opacity .2s; pointer-events: none;
+                white-space: normal; text-align: center; }
+      .bubble.on { opacity: 1; }
+      .bubble.shake { animation: shake .5s ease-in-out 2; }
+      .bubble .step { display: block; font-size: 12px; font-weight: 600; opacity: .9; margin-top: 3px; letter-spacing: .02em; }
+      @keyframes shake { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+      .fb { position: fixed; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; display: grid;
+            place-items: center; color: #fff; font: 800 36px/1 system-ui, sans-serif; opacity: 0; pointer-events: none; }
+      .fb.ok { background: #16a34a; animation: pop .9s ease-out forwards; }
+      .fb.no { background: #dc2626; animation: nope .9s ease-out forwards; }
+      @keyframes pop { 0% { opacity: 0; transform: scale(.3); } 25% { opacity: 1; transform: scale(1.15); } 70% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(1); } }
+      @keyframes nope { 0% { opacity: 0; transform: scale(.4); } 20% { opacity: 1; transform: scale(1.1) translateX(0); }
+                        35% { transform: translateX(-8px); } 50% { transform: translateX(8px); } 65% { transform: translateX(-4px); opacity: 1; } 100% { opacity: 0; } }
+      .top { position: fixed; top: 4px; left: 50%; display: none; flex-direction: column; align-items: center; pointer-events: none; }
+      .top.on { display: flex; }
+      .top svg { width: 46px; height: 54px; animation: up .7s ease-in-out infinite; }
+      @keyframes up { 0%, 100% { transform: translateY(10px); } 50% { transform: translateY(0); } }
+      .top .bubble { position: static; opacity: 1; margin-top: 2px; }
+      @media (prefers-reduced-motion: reduce) { .ring.on, .arrow .in, .top svg { animation: none; } }
+    </style>
+    <svg class="dim" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd"/></svg>
+    <div class="ring"></div>
+    <div class="arrow"><svg class="in" viewBox="0 0 56 64" xmlns="http://www.w3.org/2000/svg">
+      <path d="M18 2 h20 v30 h14 L28 62 L4 32 h14 Z" fill="#ef4444" stroke="#fff" stroke-width="3" stroke-linejoin="round"/></svg></div>
+    <div class="bubble"><span class="txt"></span><span class="step"></span></div>
+    <div class="top"><svg viewBox="0 0 46 54" xmlns="http://www.w3.org/2000/svg">
+      <path d="M15 52 h16 v-24 h12 L23 2 L3 28 h12 Z" fill="#ef4444" stroke="#fff" stroke-width="3" stroke-linejoin="round"/></svg>
+      <div class="bubble"><span class="txt"></span></div></div>`;
+  const $ = (sel) => root.querySelector(sel);
+  const dim = $(".dim"), dimPath = $(".dim path"), ring = $(".ring"), arrow = $(".arrow"), bubble = $(".bubble");
+  const bubbleTxt = $(".bubble .txt"), bubbleStep = $(".bubble .step"), top = $(".top"), topTxt = $(".top .txt");
   // Some apps rebuild the whole page as they load (React/Next hydrating <html>, e.g. Agora Console) and drop nodes they
-  // didn't render, our border layer included. Put it back whenever it's needed, and whenever it goes missing.
-  const attach = () => { if (!host.isConnected) (document.body || document.documentElement).appendChild(host); };
+  // didn't render, our layer included. Put it back whenever it's needed, and whenever it goes missing.
+  const attach = () => {
+    if (host.isConnected) return;
+    (document.body || document.documentElement).appendChild(host);
+    if (host.hasAttribute("popover")) { try { host.showPopover(); } catch { host.removeAttribute("popover"); } }
+  };
   attach();
   new MutationObserver(() => { if (!host.isConnected) attach(); })
     .observe(document.documentElement, { childList: true, subtree: false });
   document.addEventListener("DOMContentLoaded", attach);
   addEventListener("load", attach);
   setInterval(attach, 1000);          // cheap: a single isConnected check
+  // Above modal dialogs too: the browser's top layer (where <dialog> modals live), when available.
+  const toTop = () => {
+    try {
+      if (!host.hasAttribute("popover")) host.setAttribute("popover", "manual");
+      if (host.matches(":popover-open")) host.hidePopover();
+      host.showPopover();
+    } catch { host.removeAttribute("popover"); /* older browsers: the max z-index is enough */ }
+  };
 
-  let targetEl = null, targetLabel = "", fallbackBox = null, hideTimer = null, raf = null;
+  let targetEl = null, targetLabel = "", fallbackBox = null, hideTimer = null, raf = null, refind = 0;
+  let pointAction = "click", hovered = "", dimTimer = null;
   const IS_TOP = window === window.top;
   let pending = null;   // { target, box, until, timer }
+  const SHOW_MS = 120000;             // an instruction stays drawn until it's done (or replaced), up to 2 minutes
+
+  function rectOf() {
+    if (targetEl && targetEl.isConnected) return targetEl.getBoundingClientRect();
+    if (fallbackBox) return { left: fallbackBox[0] * innerWidth, top: fallbackBox[1] * innerHeight,
+                              width: fallbackBox[2] * innerWidth, height: fallbackBox[3] * innerHeight,
+                              right: (fallbackBox[0] + fallbackBox[2]) * innerWidth,
+                              bottom: (fallbackBox[1] + fallbackBox[3]) * innerHeight };
+    return null;
+  }
 
   function place() {
-    let r;
-    if (targetEl && targetEl.isConnected) r = targetEl.getBoundingClientRect();
-    else if (fallbackBox) r = { left: fallbackBox[0] * innerWidth, top: fallbackBox[1] * innerHeight,
-                                width: fallbackBox[2] * innerWidth, height: fallbackBox[3] * innerHeight };
-    else return;
-    const pad = 5;
-    Object.assign(ring.style, { left: r.left - pad + "px", top: r.top - pad + "px",
-                                width: r.width + pad * 2 + "px", height: r.height + pad * 2 + "px" });
+    if (targetEl && !targetEl.isConnected && targetLabel && Date.now() - refind > 300) {
+      refind = Date.now();                      // the app re-rendered it: find it again by its text
+      const hit = findAny(targetLabel);
+      if (hit) targetEl = hit[1];
+    }
+    const r = rectOf();
+    if (!r) return;
+    const pad = 6, W = innerWidth, H = innerHeight;
+    const x = r.left - pad, y = r.top - pad, w = r.width + pad * 2, h = r.height + pad * 2;
+    Object.assign(ring.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
+    dim.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const rr = 12;
+    dimPath.setAttribute("d", `M0 0H${W}V${H}H0Z M${x + rr} ${y}H${x + w - rr}Q${x + w} ${y} ${x + w} ${y + rr}V${y + h - rr}` +
+      `Q${x + w} ${y + h} ${x + w - rr} ${y + h}H${x + rr}Q${x} ${y + h} ${x} ${y + h - rr}V${y + rr}Q${x} ${y} ${x + rr} ${y}Z`);
+    // The arrow comes from where there's room: above, below, left or right of the target.
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    let tipX, tipY, rot;
+    if (r.top > 150) { tipX = cx; tipY = r.top - 8; rot = 0; }
+    else if (H - r.bottom > 150) { tipX = cx; tipY = r.bottom + 8; rot = 180; }
+    else if (r.left > 150) { tipX = r.left - 8; tipY = cy; rot = -90; }
+    else { tipX = r.right + 8; tipY = cy; rot = 90; }
+    const aw = 56, ah = 64;
+    Object.assign(arrow.style, { left: tipX - aw / 2 + "px", top: tipY - ah + "px", transform: `rotate(${rot}deg)` });
+    const bw = bubble.offsetWidth || 160, bh = bubble.offsetHeight || 44, gap = ah + 26;
+    let bx, by;
+    if (rot === 0) { bx = tipX - bw / 2; by = tipY - gap - bh; }
+    else if (rot === 180) { bx = tipX - bw / 2; by = tipY + gap; }
+    else if (rot === -90) { bx = tipX - gap - bw; by = tipY - bh / 2; }
+    else { bx = tipX + gap; by = tipY - bh / 2; }
+    bubble.style.left = Math.max(8, Math.min(W - bw - 8, bx)) + "px";
+    bubble.style.top = Math.max(8, Math.min(H - bh - 8, by)) + "px";
   }
   function loop() { place(); raf = requestAnimationFrame(loop); }
 
-  function show(target, box) {
+  function show(target, box, opts = {}) {
     clearTimeout(hideTimer);
     if (pending) { clearInterval(pending.timer); pending = null; }
+    pointAction = opts.action || "click";
+    bubbleTxt.textContent = opts.label || "";
+    bubbleStep.textContent = opts.step || "";
+    bubbleStep.style.display = opts.step ? "block" : "none";
     const hit = findAny(target);
-    if (hit) return draw(hit[0], hit[1], null);
+    if (hit) return draw(hit[0], hit[1], null, opts);
     hide();
-    console.info("[ImplementAI] highlight", JSON.stringify(target), "not on this page yet, watching for it…");
+    console.info("[ImplementAI] pointer", JSON.stringify(target), "not on this page yet, watching for it…");
     // The page may still be loading, or the customer hasn't opened that screen yet: keep looking.
-    pending = { target, box, until: Date.now() + 20000 };
+    pending = { target, box, opts, until: Date.now() + 30000 };
     pending.timer = setInterval(() => {
       const hit2 = findAny(pending.target);
-      if (hit2) { clearInterval(pending.timer); pending = null; return draw(hit2[0], hit2[1], null); }
+      if (hit2) { const p = pending; clearInterval(p.timer); pending = null; return draw(hit2[0], hit2[1], null, p.opts); }
       if (Date.now() > pending.until) {
         const p = pending; clearInterval(p.timer); pending = null;
         const first = String(p.target).split("|")[0].trim();
-        if (IS_TOP && p.box) return draw(first, null, p.box);   // last resort: where OCR saw it on the shared screen
-        const t = compact(first);
-        const near = candidates().map((x) => compact(quickText(x))).filter((c) => c && c.length < 60 &&
-          (c.includes(t.slice(0, 5)) || t.includes(c.slice(0, 5)))).slice(0, 8);
-        console.info("[ImplementAI] gave up on", JSON.stringify(p.target), "- similar texts on page:", JSON.stringify(near));
+        if (IS_TOP && p.box) return draw(first, null, p.box, p.opts);   // last resort: where OCR saw it on the screen
+        console.info("[ImplementAI] gave up on", JSON.stringify(p.target));
       }
     }, 500);
   }
 
-  function draw(label, el, box) {
+  function draw(label, el, box, opts = {}) {
     attach();
-    targetEl = el; targetLabel = label;
+    toTop();
+    targetEl = el; targetLabel = label; hovered = "";
     fallbackBox = el ? null : box;
-    console.info("[ImplementAI] highlight", JSON.stringify(label), el ? "found" : "using screen position");
+    console.info("[ImplementAI] pointer on", JSON.stringify(label), el ? "found" : "using screen position");
     if (targetEl && !inView(targetEl)) targetEl.scrollIntoView({ block: "center", behavior: "smooth", inline: "nearest" });
     ring.classList.add("on");
+    arrow.classList.add("on");
+    arrow.classList.remove("n1", "n2");
+    ring.classList.remove("big");
+    arrow.style.setProperty("--s", "1");
+    bubble.classList.toggle("on", !!bubbleTxt.textContent);
+    // Dark for a moment so the eye goes there, then light enough to read the page.
+    dim.classList.add("on");
+    dim.style.setProperty("--dim", ".45");
+    clearTimeout(dimTimer);
+    dimTimer = setTimeout(() => dim.style.setProperty("--dim", ".18"), 3000);
     cancelAnimationFrame(raf); loop();
-    hideTimer = setTimeout(hide, 20000);
+    hideTimer = setTimeout(hide, SHOW_MS);
   }
 
   function hide() {
     cancelAnimationFrame(raf);
-    ring.classList.remove("on");
-    targetEl = null; fallbackBox = null;
+    ring.classList.remove("on", "big");
+    arrow.classList.remove("on", "n1", "n2");
+    bubble.classList.remove("on", "shake");
+    dim.classList.remove("on");
+    targetEl = null; fallbackBox = null; targetLabel = "";
   }
+
+  // Still not done: make it bigger and louder (the server's help ladder).
+  function nudge(level) {
+    if (!ring.classList.contains("on")) return;
+    arrow.classList.toggle("n1", level === 1);
+    arrow.classList.toggle("n2", level >= 2);
+    arrow.style.setProperty("--s", level >= 2 ? "1.6" : "1.3");
+    ring.classList.toggle("big", level >= 2);
+    dim.style.setProperty("--dim", ".45");
+    clearTimeout(dimTimer);
+    dimTimer = setTimeout(() => dim.style.setProperty("--dim", ".22"), 2500);
+    bubble.classList.remove("shake"); void bubble.offsetWidth; bubble.classList.add("shake");
+    if (targetEl && !inView(targetEl)) targetEl.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
+  // A green tick on what they got right, a red cross where they clicked wrong.
+  let lastDown = null;
+  function feedback(ok) {
+    if (!IS_TOP && !lastDown) return;
+    let x, y;
+    const r = ok ? rectOf() : null;
+    if (r) { x = r.left + r.width / 2; y = r.top + r.height / 2; }
+    else if (lastDown && Date.now() - lastDown.t < 4000) { x = lastDown.x; y = lastDown.y; }
+    else { x = innerWidth / 2; y = innerHeight / 3; }
+    attach();
+    const el = document.createElement("div");
+    el.className = "fb " + (ok ? "ok" : "no");
+    el.textContent = ok ? "✓" : "✕";
+    el.style.left = x + "px"; el.style.top = y + "px";
+    root.appendChild(el);
+    setTimeout(() => el.remove(), 1000);
+    if (!ok && ring.classList.contains("on")) nudge(2);
+  }
+
+  // Pointing at the browser's tab strip (we can't draw on Chrome itself): an arrow at the top edge of the page.
+  function topArrow(msg) {
+    if (!IS_TOP) return;
+    if (msg.off) { top.classList.remove("on"); return; }
+    attach(); toTop();
+    topTxt.textContent = msg.text || "";
+    let x = innerWidth / 2;
+    if (typeof msg.index === "number" && msg.count > 0) {
+      const strip = Math.min(innerWidth - 160, msg.count * 240);       // tabs are ~240 px wide until they shrink
+      x = 80 + strip * ((msg.index + 0.5) / msg.count);
+    }
+    top.style.left = Math.max(70, Math.min(innerWidth - 70, x)) + "px";
+    top.style.transform = "translateX(-50%)";
+    top.classList.add("on");
+    setTimeout(() => top.classList.remove("on"), 60000);
+  }
+
+  // The tab we want them to go to (or close) flashes its title in the tab strip.
+  let flash = null, flashTitle = "";
+  function tabFlash(on, label) {
+    if (!IS_TOP) return;
+    if (flash) { clearInterval(flash); flash = null; document.title = flashTitle; }
+    if (!on) return;
+    flashTitle = document.title;
+    let alt = false;
+    flash = setInterval(() => { alt = !alt; document.title = alt ? "🔴 " + (label || "👉") : flashTitle; }, 800);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && flash) tabFlash(false);   // they came to this tab
+  });
 
   // ---- Teach mode: record what the expert clicks and types, so the AI can learn the task ----
   let recording = false;
@@ -282,28 +457,108 @@
   addEventListener("focus", () => scheduleSnap(50));
   setInterval(() => scheduleSnap(0), 5000);
 
-  // The customer clicked the highlighted element: tell the AI (it thanks them and moves on), then remove the border.
+  // ---- What the customer does, as a person watching would notice it (sent while a meeting is connected) ----
+  function act(a) { chrome.runtime.sendMessage({ type: "act", act: { ...a, url: location.href } }).catch(() => {}); }
+  const isField = (el) => el.matches("input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox])" +
+                                     ":not([type=radio]):not([type=range]):not([type=color]),textarea,[contenteditable=''],[contenteditable=true]");
+
+  // Clicks: the pointer's own target ("pointed"), or anything else (with whether it navigates).
   document.addEventListener("pointerdown", (e) => {
-    if (targetEl && e.composedPath().includes(targetEl)) {
-      chrome.runtime.sendMessage({ type: "clicked", target: targetLabel }).catch(() => {});
-      setTimeout(hide, 250);
+    if (!e.isTrusted || e.button !== 0) return;
+    lastDown = { x: e.clientX, y: e.clientY, t: Date.now() };
+    const path = e.composedPath();
+    if (targetEl && path.includes(targetEl)) {
+      const label = targetLabel;
+      if (domOn && !recording) act({ kind: "click", pointed: true, target: label, label: clean(textOf(targetEl)) || label, nav: true });
+      else chrome.runtime.sendMessage({ type: "clicked", target: label }).catch(() => {});
+      if (pointAction !== "typed") setTimeout(hide, 250);
       return;
     }
-    // Any other click during a help call: the AI says at once "Yes, that one" or "Not that one" (it only reacts to
-    // navigation: links, tabs, menu items; clicks in fields and dropdowns are just working).
-    if (!domOn || recording || !IS_TOP || e.button !== 0) return;
-    const el = e.composedPath().find((n) => n instanceof Element && !n.closest?.("#implementai-pointer-host"));
+    if (!domOn || recording) return;
+    const el = path.find((n) => n instanceof Element && !n.closest?.("#implementai-pointer-host"));
     if (!el) return;
     const target = clickable(el);
-    if (target.matches("input,textarea,select,[role=combobox],[role=option],[role=listbox]")) return;
+    if (isField(target) || target.matches("select,[role=combobox],[role=listbox],[role=option]")) return;  // working, not navigating
     const nav = !!target.closest("a,[role=link],[role=tab],[role=menuitem],[role=treeitem],nav,aside,[role=navigation]");
-    const label = clean(target.getAttribute("aria-label") || target.innerText || target.title);
-    if (label) chrome.runtime.sendMessage({ type: "customer_click", label, nav, url: location.href }).catch(() => {});
+    const label = clean(target.getAttribute("aria-label") || target.innerText || target.title || target.value || "");
+    if (label) act({ kind: "click", label, nav, role: target.getAttribute("role") || target.tagName.toLowerCase() });
   }, true);
 
+  // Typing: once they pause (1.5 s), press Enter or leave the field. Passwords and secrets never leave the page.
+  const typing = new Map();          // element -> timer
+  function sendTyped(el) {
+    clearTimeout(typing.get(el)); typing.delete(el);
+    const secret = el.matches("[type=password]") || /password|secret|token|api.?key|otp|pin|cvv/i.test((el.name || "") + " " + (el.id || ""));
+    const value = el.isContentEditable ? el.innerText : el.value;
+    act({ kind: "typed", field: fieldLabel(el) || clean(el.getAttribute("placeholder")), secret,
+          value: secret ? "" : String(value || "").slice(0, 120) });
+  }
+  document.addEventListener("input", (e) => {
+    const el = e.target;
+    if (!domOn || recording || !e.isTrusted || !(el instanceof Element) || !isField(el)) return;
+    clearTimeout(typing.get(el));
+    typing.set(el, setTimeout(() => sendTyped(el), 1500));
+    if (targetEl && (el === targetEl || targetEl.contains(el))) hovered = "x";   // they're at it: no "click it" nudge
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target instanceof Element && typing.has(e.target)) sendTyped(e.target);
+  }, true);
+  document.addEventListener("focusout", (e) => { if (e.target instanceof Element && typing.has(e.target)) sendTyped(e.target); }, true);
+  document.addEventListener("change", (e) => {
+    const el = e.target;
+    if (!domOn || recording || !e.isTrusted || !(el instanceof Element)) return;
+    if (el.matches("select")) act({ kind: "choose", field: fieldLabel(el), value: clean(el.selectedOptions[0]?.text) });
+    else if (el.matches("[type=checkbox],[type=radio]")) act({ kind: "toggle", field: fieldLabel(el), on: !!el.checked });
+    else if (typing.has(el)) sendTyped(el);
+  }, true);
+
+  // Popups opening and closing.
+  let dialogs = 0, dialogTimer = null;
+  const DIALOG = "dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]";
+  function checkDialogs() {
+    dialogTimer = null;
+    const open = [...document.querySelectorAll(DIALOG)].filter((d) => visible(d));
+    if (open.length > dialogs) {
+      const h = open[open.length - 1].querySelector("h1,h2,h3,[role=heading]");
+      act({ kind: "dialog", open: true, title: clean(h ? h.innerText : open[open.length - 1].getAttribute("aria-label")) });
+      if (ring.classList.contains("on")) toTop();           // stay above the popup
+    } else if (open.length < dialogs) act({ kind: "dialog", open: false });
+    dialogs = open.length;
+  }
+  new MutationObserver(() => { if (domOn && IS_TOP && !dialogTimer) dialogTimer = setTimeout(checkDialogs, 250); })
+    .observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "aria-modal", "role"] });
+
+  // The mouse rests on the button we pointed at, but no click: "Yes, that one. Click it." (once per target).
+  // A resting mouse sends no more events, so a timer decides; moving away or clicking cancels it.
+  let moveAt = 0, hoverTimer = null;
+  const stopHover = () => { clearTimeout(hoverTimer); hoverTimer = null; };
+  document.addEventListener("pointermove", (e) => {
+    if (!domOn || !targetEl || !ring.classList.contains("on") || pointAction === "typed" || hovered) return stopHover();
+    const now = Date.now();
+    if (now - moveAt < 100) return;
+    moveAt = now;
+    const r = targetEl.getBoundingClientRect();
+    const inside = e.clientX > r.left - 12 && e.clientX < r.right + 12 && e.clientY > r.top - 12 && e.clientY < r.bottom + 12;
+    if (!inside) return stopHover();
+    if (hoverTimer) return;
+    const label = targetLabel;
+    hoverTimer = setTimeout(() => {
+      hoverTimer = null;
+      if (targetEl && targetLabel === label && !hovered && ring.classList.contains("on")) {
+        hovered = label;
+        act({ kind: "hover_target", label });
+      }
+    }, 900);
+  }, { capture: true, passive: true });
+  document.addEventListener("pointerdown", stopHover, true);
+
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-    if (msg.type === "point") show(msg.target, msg.box);
+    if (msg.type === "point") show(msg.target, msg.box, { label: msg.label, step: msg.step, action: msg.action });
     if (msg.type === "clear") { if (pending) { clearInterval(pending.timer); pending = null; } hide(); }
+    if (msg.type === "nudge") nudge(msg.level || 1);
+    if (msg.type === "feedback") feedback(!!msg.ok);
+    if (msg.type === "top_arrow") topArrow(msg);
+    if (msg.type === "tab_flash") tabFlash(!!msg.on, msg.label);
     if (msg.type === "record") { recording = !!msg.on; badgeEl.classList.toggle("on", recording && IS_TOP); }
     if (msg.type === "dom") { const was = domOn; domOn = !!msg.on; if (domOn && !was) { lastSnap = ""; scheduleSnap(50); } }
     reply({ ok: true });

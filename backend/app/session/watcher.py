@@ -7,7 +7,7 @@ import time
 
 from ..vision import ocr
 from ..ws import fire
-from . import escalation, observer, state, voice
+from . import escalation, expect, observer, state, voice
 
 log = logging.getLogger("watcher")
 NAG_EVERY_S = 20
@@ -54,14 +54,17 @@ async def _nag_loop(sid: str) -> None:
             last_ask = max(last_ask, tr[-1]["ts"] - NAG_EVERY_S + 8)   # someone just spoke: no reminder over it
         n = sess.get("share_asks", 0)
         every = NAG_EVERY_S if n < len(SHARE_ASKS) else SHARE_REMIND_EVERY_S
-        if sess["mode"] == "guiding" and not sess.get("screen_shared") and time.time() - last_ask > every:
+        if sess.get("phase") == "confirm":
+            last_ask = time.time()                  # the AI asked "is this the problem?": let them answer first
+        elif sess["mode"] == "guiding" and not sess.get("screen_shared") and time.time() - last_ask > every:
             # Not sharing is not a reason to call a specialist (Rujal): keep asking, briefly.
             await state.update(sid, {"share_asks": n + 1})
             await voice.say(sid, SHARE_ASKS[min(n, len(SHARE_ASKS) - 1)])
             last_ask = time.time()
         elif sess["mode"] == "guiding" and sess.get("screen_shared"):
+            await expect.tick(sid)                  # waiting for an instruction to be done: help a stuck customer
             await observer.tick(sid)
-        await asyncio.sleep(4)
+        await asyncio.sleep(2)
 
 
 async def on_frame(sid: str, frame: dict) -> None:
@@ -72,6 +75,8 @@ async def on_frame(sid: str, frame: dict) -> None:
             fire(apps.on_text(sid, sess["pack_id"], frame["text"]))   # which app's tab is on screen (no extension)
     await _step_checks(sid, frame)
     if frame.get("changed"):
+        # Words that appear once an instruction worked ("Saved"): the AI's own instructions are matched here.
+        fire(expect.on_event(sid, {"type": "screen", "items": frame["items"]}))
         # After the step checks, so an automatic step change (which marks the session busy) goes first.
         fire(observer.on_frame(sid, frame))
 

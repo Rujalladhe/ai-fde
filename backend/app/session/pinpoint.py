@@ -1,8 +1,9 @@
-"""Pinpointing on the customer's real screen (border drawn by the extension) + click acknowledgements.
+"""Pinpointing on the customer's real screen (drawn by the extension) + click acknowledgements.
 
-Rules (from Rujal): the border appears ONLY when the customer asks ("can you pinpoint where it is?",
-"where is Settings?", "I can't find it"). No arrow, no hover text. When they click the bordered element,
-the AI thanks them and moves forward.
+Since 2026-11-19 (Rujal: "treat them like a 5-year-old"), every instruction is drawn on the page as it's said
+(session/expect.py: arrow, red circle, label). This module still handles "where is it?" ("Okay, pointing at it
+now." + the pointer again), right/wrong clicks on guide steps (with a green tick / red cross on the page and an
+instant Murf clip), and the mouse resting on the right button ("Yes, that one. Click it.").
 """
 import asyncio
 import random
@@ -144,8 +145,12 @@ async def on_click(sid: str, target: str) -> None:
         return
     await state.add_event(sid, "click", f"Customer clicked '{target}'")
     last_ack_at[sid] = time.time()
+    from ..ws import hub
+    from . import clips  # local import: avoid cycle
+    await hub.publish(sid, "feedback", {"ok": True, "ts": now})
     await voice.cut_in(sid)          # mid-sentence? stop at once (the page mutes it right away), then thank them
-    await voice.say(sid, random.choice(ACKS), interrupt=True)
+    if not await clips.play(sid, "ok"):
+        await voice.say(sid, random.choice(ACKS), interrupt=True)
 
     guide = await state.get_guide(sess)
     step = state.current_step(sess, guide)
@@ -190,8 +195,12 @@ async def on_customer_click(sid: str, label: str, nav: bool) -> None:
         _fb_at[sid] = now
         last_ack_at[sid] = now
         await state.add_event(sid, "click", f"Right click: '{label}'")
+        from ..ws import hub
+        from . import clips  # local import: avoid cycle
+        await hub.publish(sid, "feedback", {"ok": True, "ts": now})
         await voice.cut_in(sid)
-        await voice.say(sid, random.choice(ACKS), interrupt=True)
+        if not await clips.play(sid, "ok"):
+            await voice.say(sid, random.choice(ACKS), interrupt=True)
         return
     if _matches(label, step.get("ok_clicks", "")) or not nav:
         return
@@ -204,6 +213,36 @@ async def on_customer_click(sid: str, label: str, nav: bool) -> None:
     _fb_said[sid] = (_compact(label), now)
     _fb_at[sid] = now
     from .watcher import spoken  # local import: avoid cycle
+    from ..ws import hub
+    from . import clips, expect  # local import: avoid cycle
+    await hub.publish(sid, "feedback", {"ok": False, "ts": now})     # a red cross where they clicked
     await state.add_event(sid, "click", f"Wrong click: '{label}'")
     await voice.cut_in(sid)
-    await voice.say(sid, f"Not that one. {spoken(step)}", interrupt=True)
+    secs = await clips.play(sid, "wrong")
+    if secs:
+        await asyncio.sleep(max(0.0, secs - 0.7))
+        await voice.say(sid, spoken(step), interrupt=True)
+    else:
+        await voice.say(sid, f"Not that one. {spoken(step)}", interrupt=True)
+    e = expect.current(sid)
+    if e:
+        await expect._show(sid, e, None)                              # and the pointer jumps back to the right one
+
+
+# ---------- 5. The mouse rests on the button we pointed at, but no click ----------
+
+_hover_said: dict[str, str] = {}
+
+
+async def on_hover(sid: str, label: str) -> None:
+    """Like a person watching: "Yes, that one. Click it." (once per button)."""
+    sess = await state.get_session(sid)
+    if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):
+        return
+    from . import clips, talk  # local import: avoid cycle
+    if _hover_said.get(sid) == _compact(label) or talk.get(sid).ai or talk.get(sid).customer:
+        return
+    _hover_said[sid] = _compact(label)
+    await state.add_event(sid, "hover", f"Mouse on '{label}' without clicking: encouraged them")
+    if not await clips.play(sid, "hover"):
+        await voice.say(sid, "Yes, that one. Click it.")
