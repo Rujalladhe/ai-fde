@@ -50,6 +50,9 @@ async def chat_completions(sid: str, request: Request):
         log.warning("LLM auth mismatch for %s (header present: %s)", sid, bool(auth))
         raise HTTPException(401, "bad api key")
     body = await request.json()
+    msgs = body.get("messages", [])
+    log.info("agora turn %s: %d messages, last: %s", sid, len(msgs),
+             json.dumps(msgs[-1] if msgs else None, ensure_ascii=False)[:400])
     if body.get("stream") is False:
         raise HTTPException(400, "chat completions require streaming")
     return StreamingResponse(sse(sid, body.get("messages", []), body.get("model", "implementai")),

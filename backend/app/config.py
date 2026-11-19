@@ -23,7 +23,10 @@ class Settings(BaseSettings):
     # Interruptions. The meeting page turns the AI down the moment the customer starts talking (~150 ms) and Agora then
     # stops it (~0.8 s, measured). Agora's speaker lock (SAL) keeps other voices and room noise from interrupting or
     # being transcribed as the customer. A noise that still cuts the AI off -> it carries on (session/resume.py).
-    voice_speaker_lock: bool = True             # Agora Selective Attention Locking: ignore ~95% of background voices/noise
+    # Agora Selective Attention Locking: ignores ~95% of background voices/noise. OFF by default: on a real laptop
+    # (2026-11-19) Agora's VAD heard the customer but ARES returned EMPTY text for every turn while it was on (it had
+    # locked onto another voice), so the AI couldn't hear the customer at all. VOICE_SPEAKER_LOCK=true to turn it on.
+    voice_speaker_lock: bool = False
     vad_speech_threshold: float = 0.65          # 0-1, Agora default 0.5: higher = needs a clearer voice to count as speech
     interrupt_while_speaking_ms: int = 250      # Agora default 160. The meeting page turns the AI down at once anyway
     interrupt_ms: int = 200                     # same, while the AI is silent (start of the customer's turn)

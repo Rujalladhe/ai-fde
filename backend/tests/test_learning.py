@@ -216,5 +216,5 @@ def test_speak_text_fits_agora_limit_and_noise_settings():
     assert agora.split_for_speak("Click Settings.") == ["Click Settings."]
     td = agora.turn_detection("en")["config"]
     assert td["start_of_speech"]["vad_config"]["speaking_interrupt_duration_ms"] >= 200   # a click can't stop the AI
-    assert agora.speaker_lock()["sal"]["sal_mode"] == "locking"                           # other voices/noise ignored
+    assert agora.speaker_lock() == {}                                    # speaker lock off by default (see config)
     assert agora.turn_detection("hi")["config"]["end_of_speech"]["mode"] == "vad"         # semantic is English/Chinese only

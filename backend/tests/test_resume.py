@@ -19,10 +19,19 @@ def test_rest_of_the_line_from_the_cut_sentence():
     assert resume.unfinished([{"role": "customer", "ts": 100.0, "text": LINE}], 100.0, 106.0) is None
 
 
-def test_speaker_lock_is_on_in_the_join_request():
+def test_speaker_lock_is_off_by_default_and_can_be_turned_on():
+    # Off by default: on a real laptop it locked onto another voice and the customer's speech came back empty.
     body = agora.build_join_body("s", "c", "x", "hi", "en")["properties"]
-    assert body["advanced_features"]["enable_sal"] is True and body["sal"]["sal_mode"] == "locking"
+    assert "sal" not in body and "advanced_features" not in body
     assert body["interruption"] == {"enable": True, "mode": "start_of_speech"}
+    from app.config import get_settings
+    s = get_settings()
+    s.voice_speaker_lock = True
+    try:
+        body = agora.build_join_body("s", "c", "x", "hi", "en")["properties"]
+        assert body["advanced_features"]["enable_sal"] is True and body["sal"]["sal_mode"] == "locking"
+    finally:
+        s.voice_speaker_lock = False
 
 
 async def _cut_off_session(monkeypatch):
