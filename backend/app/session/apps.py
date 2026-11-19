@@ -71,6 +71,8 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
     prev, m["app"], m["ts"] = m["app"], app_id, time.time()
     sess = await state.get_session(sid)
     if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):
+        log.info("tab %s: on %s, not speaking (mode %s, agent %s)", sid, app_id, (sess or {}).get("mode"),
+                 bool((sess or {}).get("agent_id")))
         return
     guide = await state.get_guide(sess)
     step = state.current_step(sess, guide)
@@ -101,7 +103,9 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
 async def on_url(sid: str, pack_id: str, url: str) -> None:
     """Fast path: the extension's snapshot of the tab that just came to the front (~0.2 s after the switch)."""
     pack = await _pack(pack_id)
-    await seen(sid, from_url(pack, url), "tab")
+    app_id = from_url(pack, url)
+    log.info("tab %s: %s -> %s", sid, (url or "")[:60], app_id)
+    await seen(sid, app_id, "tab")
 
 
 async def on_text(sid: str, pack_id: str, text: str) -> None:

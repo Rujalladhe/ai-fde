@@ -135,6 +135,8 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
     if not event and state.listening(sess):
         # A voice sample is playing in the call: stay silent (an empty reply makes Agora say nothing).
         return
+    if not event and not user_text.strip():
+        return                         # no words recognised: nothing to answer (talk/observer handle "didn't catch that")
     if not event:
         from ..session import talk  # local import: avoid cycle
         heard_voice = talk.spoke_recently(sid)
@@ -221,6 +223,8 @@ async def _language_turn(sid: str, sess: dict, user_text: str, messages: list[di
 
 async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:
     client = _client()
+    from ..session import apps  # local import: avoid cycle
+    app_at_start = apps.current(sid)
     static, dynamic = await prompt.build_parts(sid)
     # Stable instructions first (cached), live state after. Kept fixed for the whole turn.
     system = [{"type": "text", "text": static, "cache_control": {"type": "ephemeral"}},
@@ -237,6 +241,11 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
             ) as stream:
                 async for event in stream:
                     if event.type == "text":
+                        if apps.current(sid) != app_at_start:
+                            # They switched tabs while this reply was being written: it describes a screen that's
+                            # gone (apps.py has already said where they are now). Drop the rest.
+                            log.info("dropping a stale reply for %s (tab changed mid-reply)", sid)
+                            return
                         spoken += event.text
                         yield event.text
                 final = await stream.get_final_message()
