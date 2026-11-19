@@ -66,8 +66,11 @@ def asr_language(code: str | None) -> str:
     l = lang(code)
     if is_english(code):
         return l["asr"]
-    english = "en-IN" if l["asr"].endswith("-IN") else "en-US"
-    return f"{l['asr']},{english}"
+    if l["asr"].endswith("-IN"):
+        # Indian languages: also Hindi and Indian English, so a customer switching language mid-call is understood
+        extra = [x for x in ("hi-IN", "en-IN") if x != l["asr"]]
+        return ",".join([l["asr"], *extra])
+    return f"{l['asr']},en-US"
 
 
 def tts_params(code: str | None) -> dict:
@@ -91,15 +94,24 @@ async def translate(text: str, code: str | None) -> str:
     key = (code or "en", text)
     if key in _cache:
         return _cache[key]
+    from pydantic import BaseModel
+
     from .agents.llm import client  # local import: avoid cycle
+
+    class Spoken(BaseModel):
+        translation: str
+
     try:
-        msg = await client().messages.create(
-            model=get_settings().claude_model, max_tokens=400, output_config={"effort": "low"},
-            system="Translate the user's text for a friendly spoken voice assistant. Keep product button names "
-                   "(like 'Save changes', 'Settings') in English inside quotes. Reply with the translation only.",
-            messages=[{"role": "user", "content": f"Target language: {lang(code)['name']}\n\n{text}"}])
-        out = "".join(b.text for b in msg.content if b.type == "text").strip()
-        if out:
+        # Structured output: only the translated words can come back (never the instructions).
+        msg = await client().messages.parse(
+            model=get_settings().claude_model, max_tokens=600, output_config={"effort": "low"}, output_format=Spoken,
+            system="You translate one line that a friendly voice assistant will say out loud. Translate the text inside "
+                   "<line> into the target language, naturally and warmly. Keep product button and field names "
+                   "(like \"Settings\", \"Save changes\") in English inside quotes. Put only the translated line in "
+                   "`translation`.",
+            messages=[{"role": "user", "content": f"Target language: {lang(code)['name']}\n<line>{text}</line>"}])
+        out = (msg.parsed_output.translation if msg.parsed_output else "").strip()
+        if out and msg.stop_reason != "refusal":
             _cache[key] = out
             return out
     except Exception as e:
@@ -134,4 +146,94 @@ def requested_language(utterance: str, current: str | None = None) -> str | None
         for word, code in _NATIVE.items():
             if word in low and code != (current or "en").split("-")[0]:
                 return code
+    return None
+
+
+# ---------------- which language is the customer speaking? (to OFFER a switch, never to switch silently) ----------------
+
+_SCRIPTS = [  # (first, last, code or script name)
+    (0x0900, 0x097F, "deva"), (0x0600, 0x06FF, "ar"), (0x0B80, 0x0BFF, "ta"), (0x0C00, 0x0C7F, "te"),
+    (0x0C80, 0x0CFF, "kn"), (0x0980, 0x09FF, "bn"), (0xAC00, 0xD7AF, "ko"), (0x3040, 0x30FF, "ja"), (0x4E00, 0x9FFF, "zh"),
+]
+# Hindi and Marathi share the Devanagari script: tell them apart by their everyday words.
+_HI_WORDS = {"है", "हैं", "नहीं", "मुझे", "मेरा", "मेरे", "मेरी", "क्या", "कैसे", "आप", "में", "और", "चाहिए", "करो", "कीजिए",
+             "हो", "रहा", "रही", "रहे", "था", "थी", "हूँ", "हूं", "यह", "वह", "को", "से", "का", "की", "के", "पर", "बताइए", "हाँ"}
+_MR_WORDS = {"आहे", "आहेत", "नाही", "मला", "माझा", "माझे", "माझी", "काय", "कसं", "कसे", "तुम्ही", "मध्ये", "आणि", "पाहिजे",
+             "करा", "झालं", "झाले", "होत", "नाहीत", "हे", "ते", "ला", "ची", "चा", "चे", "वर", "सांगा", "होय", "आम्ही"}
+_HI_LATIN = {"hai", "hain", "nahi", "nahin", "mujhe", "mera", "mere", "kya", "kaise", "aap", "kijiye", "karo", "chahiye",
+             "raha", "rahe", "rahi", "hoon", "haan", "bataiye", "matlab", "accha"}
+_LATIN_STOP = {
+    "en": {"the", "is", "are", "my", "i", "you", "not", "what", "how", "and", "to", "it", "can", "please", "where"},
+    "es": {"el", "la", "los", "es", "mi", "no", "que", "cómo", "por", "favor", "está", "y", "de", "puedo"},
+    "fr": {"le", "la", "les", "est", "mon", "ne", "pas", "que", "comment", "je", "vous", "et", "de", "merci"},
+    "de": {"der", "die", "das", "ist", "mein", "nicht", "was", "wie", "ich", "sie", "und", "zu", "bitte"},
+    "pt": {"o", "a", "os", "é", "meu", "não", "que", "como", "eu", "você", "e", "de", "por", "favor"},
+    "it": {"il", "lo", "la", "è", "mio", "non", "che", "come", "io", "lei", "e", "di", "per", "favore"},
+}
+
+
+def detect_language(text: str) -> str | None:
+    """Best guess of the language of one utterance, or None when it's too short or mixed to tell."""
+    t = (text or "").strip()
+    if not t:
+        return None
+    counts: dict[str, int] = {}
+    latin = 0
+    for ch in t:
+        o = ord(ch)
+        if ch.isascii() and ch.isalpha() or 0xC0 <= o <= 0x24F:
+            latin += 1
+            continue
+        for lo, hi, name in _SCRIPTS:
+            if lo <= o <= hi:
+                counts[name] = counts.get(name, 0) + 1
+                break
+    letters = latin + sum(counts.values())
+    if letters < 6:
+        return None
+    top = max(counts, key=counts.get) if counts else None
+    if top and counts[top] >= letters * 0.6:
+        if top in ("ja", "zh"):
+            return "ja" if counts.get("ja") else "zh"
+        if top != "deva":
+            return top
+        words = set(re.findall(r"[ऀ-ॿ]+", t))
+        hi, mr = len(words & _HI_WORDS), len(words & _MR_WORDS)
+        if hi > mr:
+            return "hi"
+        if mr > hi:
+            return "mr"
+        return None                      # Devanagari, but can't tell Hindi from Marathi
+    if latin >= letters * 0.8:
+        words = re.findall(r"[a-zà-ÿ']+", t.lower())
+        if len(words) < 3:
+            return None
+        if len(set(words) & _HI_LATIN) >= 2:
+            return "hi"                  # Hindi written in Latin letters ("mujhe samajh nahi aa raha")
+        scores = {code: len(set(words) & stop) for code, stop in _LATIN_STOP.items()}
+        best = max(scores, key=scores.get)
+        return best if scores[best] >= 2 else None
+    return None
+
+
+_YES = re.compile(r"\b(yes|yeah|yep|sure|ok(ay)?|please|haan?|ha|ji|sí|si|oui|ja|sim)\b|हाँ|हां|हो\b|होय|जी|ہاں|نعم|ஆம்|అవును|ಹೌದು|হ্যাঁ", re.I)
+_NO = re.compile(r"\b(no|nope|nahi|nahin|nako|non|nein|não)\b|नहीं|नही|नाही|नको|لا|இல்லை|కాదు|ಇಲ್ಲ|না", re.I)
+
+
+def offer_reply(text: str, offered: str, current: str) -> str | None:
+    """The customer's answer to "continue in <offered>?": 'switch', 'stay', or None (not an answer)."""
+    t = text or ""
+    names = lambda code: {code, LANGS[code]["name"].lower(), LANGS[code]["native"].lower()} | \
+        {w for w, c in _NATIVE.items() if c == code} | {a for a, c in _ALIASES.items() if c == code}
+    low = t.lower()
+    said_offered = any(n and n in low for n in names(offered) if len(n) > 2)
+    said_current = any(n and n in low for n in names(current.split("-")[0] if current else "en") if len(n) > 2)
+    if said_offered and not said_current:
+        return "switch"
+    if said_current and not said_offered:
+        return "stay"
+    if _NO.search(t):
+        return "stay"
+    if _YES.search(t):
+        return "switch"
     return None

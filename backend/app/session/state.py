@@ -17,7 +17,7 @@ PUBLIC_FIELDS = (
     "step_index", "tries", "mode", "screen_shared", "share_asks", "unclear_count", "test_results",
     "events", "transcript", "highlight", "ticket", "report", "human_joined", "created_at", "expert", "usage",
     "focus_target", "kind", "language", "teach", "returning", "investigation", "page_title", "screen_error",
-    "offered_tour",
+    "offered_tour", "lang_offer",
 )
 
 

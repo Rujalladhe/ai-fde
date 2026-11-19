@@ -34,6 +34,12 @@ async def sse(sid: str, messages: list[dict], model: str, phone: bool = False):
     yield "data: [DONE]\n\n"
 
 
+@router.get("/llm/ping")
+async def ping():
+    """Reachable through the public tunnel: used to check Agora can reach us before the AI joins a call."""
+    return {"ok": True}
+
+
 @router.post("/llm/{sid}/chat/completions")
 async def chat_completions(sid: str, request: Request):
     sess = await state.get_session(sid)

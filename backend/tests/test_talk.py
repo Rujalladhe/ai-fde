@@ -7,9 +7,10 @@ from app.session import language, observer, state, talk
 
 
 def test_listens_for_english_too_in_other_languages():
-    assert i18n.asr_language("mr") == "mr-IN,en-IN" and i18n.asr_language("ar") == "ar-AE,en-US"
+    assert i18n.asr_language("mr") == "mr-IN,hi-IN,en-IN" and i18n.asr_language("ar") == "ar-AE,en-US"
+    assert i18n.asr_language("hi") == "hi-IN,en-IN"
     assert i18n.asr_language("en") == "en-US"
-    assert agora.build_join_body("s", "c", "x", "hi", "mr")["properties"]["asr"]["language"] == "mr-IN,en-IN"
+    assert agora.build_join_body("s", "c", "x", "hi", "mr")["properties"]["asr"]["language"] == "mr-IN,hi-IN,en-IN"
     assert i18n.requested_language("इंग्लिश मध्ये बोला", "mr") == "en"     # "speak in English", in Marathi
     assert i18n.requested_language("मराठी", "mr") is None                   # already Marathi
     assert i18n.requested_language("please switch to Hindi", "en") == "hi"
@@ -61,3 +62,49 @@ async def test_recognised_speech_resets_the_counter():
     assert len(talk.get(sid).unheard) == 1
     await state.add_transcript(sid, "customer", "my invoices are failing")
     assert talk.get(sid).unheard == []
+
+
+def test_detects_the_spoken_language():
+    assert i18n.detect_language("मेरे इनवॉइस ग्राहकों तक नहीं पहुँच रहे हैं") == "hi"
+    assert i18n.detect_language("माझे इनवॉइस ग्राहकांपर्यंत पोहोचत नाहीत, काय करू?") == "mr"
+    assert i18n.detect_language("my invoices are not reaching my customers") == "en"
+    assert i18n.detect_language("mujhe samajh nahi aa raha hai") == "hi"
+    assert i18n.detect_language("فواتيري لا تصل إلى العملاء") == "ar"
+    assert i18n.detect_language("Settings") is None and i18n.detect_language("ok") is None
+
+
+async def _chat(sid, text):
+    from app.llm import brain
+    return "".join([c async for c in brain.respond(sid, [{"role": "user", "content": text}])])
+
+
+async def test_other_language_asks_first_then_switches_on_yes(monkeypatch):
+    switched = []
+
+    async def fake_switch(sid, code, delay_s=0):
+        switched.append(code)
+        return {"language": code}
+    monkeypatch.setattr(language, "switch", fake_switch)
+    s = await state.create_session("invoiceflow", "Asha", "invoiceflow-fix-delivery", "acme", language="mr")
+    sid = s["_id"]
+    reply = await _chat(sid, "मेरे इनवॉइस ग्राहकों तक नहीं पहुँच रहे हैं")
+    assert "continue in Hindi" in reply and "stay in Marathi" in reply and switched == []   # asks, doesn't switch
+    assert (await state.get_session(sid))["lang_offer"]["code"] == "hi"
+    await _chat(sid, "हाँ, हिंदी में बात कीजिए")
+    assert switched == ["hi"]
+
+
+async def test_other_language_asks_then_stays_on_no_and_does_not_ask_again(monkeypatch):
+    switched = []
+
+    async def fake_switch(sid, code, delay_s=0):
+        switched.append(code)
+        return {"language": code}
+    monkeypatch.setattr(language, "switch", fake_switch)
+    s = await state.create_session("invoiceflow", "Ravi", "invoiceflow-fix-delivery", "acme", language="mr")
+    sid = s["_id"]
+    assert "continue in Hindi" in await _chat(sid, "मुझे सेटिंग्स कहाँ मिलेगी, बताइए")
+    await _chat(sid, "नाही, मराठी")
+    s2 = await state.get_session(sid)
+    assert switched == [] and s2["lang_offer"] is None and "hi" in s2["lang_declined"]
+    assert "continue in Hindi" not in await _chat(sid, "मेरे इनवॉइस नहीं जा रहे हैं")      # not asked again

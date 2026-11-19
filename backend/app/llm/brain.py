@@ -8,6 +8,7 @@ import base64
 import io
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
 
 import anthropic
@@ -122,13 +123,11 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         return
     if not event:
         await state.add_transcript(sid, "customer", user_text)
-        # "Can you speak Hindi?" -> switch voice + ears (the agent re-joins after this short reply is spoken).
-        want = i18n.requested_language(user_text, sess.get("language"))
-        if want and want != (sess.get("language") or "en"):
-            await language.switch(sid, want, delay_s=5)
-            messages = _append_note(messages, f"[The language is being switched to {i18n.lang(want)['name']} right now. "
-                                              f"Reply with ONE short sentence in {i18n.lang(want)['name']} saying you'll "
-                                              "continue in that language. Don't call switch_language.]")
+        messages, asked_lang = await _language_turn(sid, sess, user_text, messages)
+        if asked_lang and not get_settings().anthropic_api_key:
+            yield asked_lang
+            await state.add_transcript(sid, "ai", asked_lang)
+            return
         # "Where is X?" / "can you pinpoint it?": draw the border right now, before the model runs
         # (instant and free), and tell the model it's already shown so it skips a tool round.
         asked, phrase = pinpoint.pinpoint_request(user_text)
@@ -155,6 +154,50 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
     focus = pinpoint.focus_from_reply(reply, frame["items"] if frame else [], (step or {}).get("target_text", ""))
     if focus:
         await state.update(sid, {"focus_target": focus}, publish=False)
+
+
+def _base(code: str | None) -> str:
+    return "en" if i18n.is_english(code) else (code or "en")
+
+
+async def _language_turn(sid: str, sess: dict, user_text: str, messages: list[dict]) -> tuple[list[dict], str]:
+    """Languages, the human way:
+    - "Can you speak Hindi?" -> switch now.
+    - The customer starts speaking another language -> ASK first ("continue in Hindi, or stay in Marathi?").
+    - Their answer -> switch, or stay (and don't ask about that language again).
+    Returns (messages with a note for the model, the question text when we asked; used without Claude)."""
+    current = sess.get("language") or "en"
+    cur_name = i18n.lang(current)["name"]
+    offer = sess.get("lang_offer")
+    want = i18n.requested_language(user_text, current)
+    if offer and time.time() - offer.get("ts", 0) < 180 and not want:
+        ans = i18n.offer_reply(user_text, offer["code"], current)
+        if ans == "switch":
+            want = offer["code"]
+        elif ans == "stay":
+            await state.update(sid, {"lang_offer": None, "lang_declined": list({*(sess.get("lang_declined") or []),
+                                                                                  offer["code"]})}, publish=False)
+            await state.add_event(sid, "language", f"Customer chose to stay in {cur_name}")
+            return _append_note(messages, f"[They want to stay in {cur_name}. Say one short sentence in {cur_name} that "
+                                          "you'll continue in it, then carry on helping. Don't call switch_language.]"), ""
+    if want and _base(want) != _base(current):
+        name = i18n.lang(want)["name"]
+        await state.update(sid, {"lang_offer": None}, publish=False)
+        await language.switch(sid, want, delay_s=5)
+        return _append_note(messages, f"[The language is being switched to {name} right now. Reply with ONE short "
+                                      f"sentence in {name} saying you'll continue in {name}. Don't call switch_language.]"), ""
+    spoken = i18n.detect_language(user_text)
+    if spoken and _base(spoken) != _base(current) and spoken not in (sess.get("lang_declined") or []) \
+            and not (offer and offer.get("code") == spoken):
+        name = i18n.lang(spoken)["name"]
+        await state.update(sid, {"lang_offer": {"code": spoken, "ts": time.time()}}, publish=False)
+        await state.add_event(sid, "language", f"Customer is speaking {name}; asked whether to continue in {name}")
+        question = (f"I hear you're speaking {name}. Would you like to continue in {name}, or stay in {cur_name}?")
+        return _append_note(messages, f"[LANGUAGE CHECK: the customer just spoke {name}, but you're speaking {cur_name}. "
+                                       f"Reply ONLY with one short question, first in {name}, then the same question in "
+                                       f"{cur_name}: would they like to continue in {name}, or stay in {cur_name}? Don't "
+                                       "answer anything else yet, don't call switch_language.]"), question
+    return messages, ""
 
 
 async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:

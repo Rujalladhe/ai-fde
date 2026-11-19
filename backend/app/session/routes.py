@@ -120,6 +120,11 @@ async def agent_start(sid: str):
         raise HTTPException(503, "PUBLIC_BASE_URL is not set (start the tunnel: scripts/tunnel.sh)")
     if sess.get("agent_id"):
         return {"agent_id": sess["agent_id"], "already": True}
+    if not await _tunnel_ok():
+        msg = ("Voice is offline: Agora can't reach this server through PUBLIC_BASE_URL (the public tunnel is down). "
+               "Run scripts/tunnel.sh, then restart the backend.")
+        await state.add_event(sid, "error", msg)
+        raise HTTPException(503, msg)
     try:
         agent_id = await language.start(sid)
     except agora.AgoraError as e:
@@ -130,6 +135,17 @@ async def agent_start(sid: str):
     if sess.get("kind") != "teach":
         watcher.start(sid)
     return {"agent_id": agent_id}
+
+
+async def _tunnel_ok() -> bool:
+    """Agora calls our brain at PUBLIC_BASE_URL. A dead tunnel means a deaf AI, so check before joining."""
+    import httpx
+    url = get_settings().public_base_url.rstrip("/") + "/llm/ping"
+    try:
+        async with httpx.AsyncClient(timeout=6) as c:
+            return (await c.get(url)).status_code == 200
+    except httpx.HTTPError:
+        return False
 
 
 @router.get("/api/languages")
@@ -213,6 +229,13 @@ async def talking(sid: str, body: TalkIn):
     from . import talk
     talk.report(sid, body.who, body.talking, body.ms)
     return {"ok": True}
+
+
+@router.get("/api/sessions/{sid}/talk")
+async def talking_state(sid: str):
+    from . import talk
+    t = talk.get(sid)
+    return {"known": t.known, "ai": t.ai, "customer": t.customer, "unheard": len(t.unheard)}
 
 
 @router.get("/api/sessions/{sid}/latency")

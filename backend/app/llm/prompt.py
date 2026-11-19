@@ -53,9 +53,11 @@ async def build_parts(sid: str) -> tuple[str, str]:
     if not i18n.is_english(sess.get("language")):
         parts.append(f"LANGUAGE: speak {lang['name']} ({lang['native']}) in every reply. Keep on-screen button and field "
                      f"names exactly as written on screen (usually English), in quotes. The guide below is in English: "
-                     f"translate it as you speak. If the customer asks for another language, call switch_language.")
+                     f"translate it as you speak. Call switch_language only when the customer clearly asks for another language "
+                     f"or says yes to switching.")
     else:
-        parts.append("LANGUAGE: English. If the customer asks for another language (or speaks one), call switch_language.")
+        parts.append("LANGUAGE: English. Call switch_language only when the customer clearly asks for another language "
+                     "or says yes to switching.")
     if sess.get("returning"):
         r = sess["returning"]
         parts.append(f"RETURNING CUSTOMER ({r.get('calls')} earlier call(s)). Last topic: {r.get('last_topic')}; outcome: "

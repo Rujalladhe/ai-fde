@@ -56,7 +56,7 @@ SCHEMAS = [
     _fn("call_human", "Bring a human from the company into this meeting. Tell the customer: 'I'm bringing in a "
         "specialist, please stay on the call.'", {"reason": {"type": "string"}}, ["reason"]),
     _fn("switch_language", "Switch the language you speak and listen in (the call continues; takes a few seconds). "
-        "Use when the customer asks for another language, or clearly speaks one.",
+        "Use only when the customer clearly asks for another language, or says yes when you asked whether to switch.",
         {"language": {"type": "string", "description": "Language name or code, e.g. Hindi, ar, Spanish"}}, ["language"]),
     _fn("finish_and_report", "All done: write the end report for the customer.",
         {"outcome": {"type": "string"}}, ["outcome"]),
