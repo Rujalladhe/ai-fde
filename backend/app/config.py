@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     voice_speaker_lock: bool = False
     vad_speech_threshold: float = 0.65          # 0-1, Agora default 0.5: higher = needs a clearer voice to count as speech
     interrupt_while_speaking_ms: int = 500      # Agora default 160. 500: a cough or a bump no longer cuts the AI off
+    # Agora stops the AI on any sound on the customer's mic (its VAD), or not. Off (default): Agora never cuts the AI
+    # mid-line; the meeting page's own voice detector (words, not a fan, a TV or typing) asks the server to stop it.
+    # Measured 2026-11-20 with a talking fake customer: on, a 10.6 s line was cut at 2.8 s; off, a 12.5 s line played in
+    # full and the interrupt API still stopped one at exactly 3.0 s. Call 295c52ef: lines played 0-3 s of 1-9 s.
+    agora_cuts_on_sound: bool = False
     interrupt_ms: int = 300                     # same, while the AI is silent (start of the customer's turn)
     # Silence that ends the customer's turn in non-English languages (English uses Agora's semantic end-of-speech).
     # 500 (was 700, Agora's default is 640): the AI leads with yes/no questions, so answers are short; raise it if the

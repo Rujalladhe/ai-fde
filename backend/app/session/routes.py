@@ -57,6 +57,7 @@ class TalkIn(BaseModel):
     ms: int = 0          # how long the utterance lasted (sent when it ends)
     quiet_ms: int | None = None   # how long ago the sound actually stopped (the page waits 700 ms to be sure)
     barge: bool = False  # the customer started talking while the AI was talking
+    interrupt: bool = False   # ...and kept talking (a voice, not a noise): stop the AI now
 
 
 class PointIn(BaseModel):
@@ -379,6 +380,10 @@ async def talking(sid: str, body: TalkIn):
     """Who is talking (Agora audio levels on the meeting page). The AI waits for quiet before volunteering a remark."""
     from . import talk
     talk.report(sid, body.who, body.talking, body.ms, body.quiet_ms, body.barge)
+    if body.interrupt and body.who == "customer":
+        from . import voice
+        from ..ws import fire
+        fire(voice.barge_in(sid, body.ms))
     return {"ok": True}
 
 

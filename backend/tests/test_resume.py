@@ -23,7 +23,7 @@ def test_speaker_lock_is_off_by_default_and_can_be_turned_on():
     # Off by default: on a real laptop it locked onto another voice and the customer's speech came back empty.
     body = agora.build_join_body("s", "c", "x", "hi", "en")["properties"]
     assert "sal" not in body and "advanced_features" not in body
-    assert body["interruption"] == {"enable": True, "mode": "start_of_speech"}
+    assert body["interruption"] == {"enable": False, "disabled_config": {"strategy": "append"}}
     from app.config import get_settings
     s = get_settings()
     s.voice_speaker_lock = True

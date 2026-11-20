@@ -40,9 +40,7 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
             "idle_timeout": 120,
             **({"geofence": {"area": s.agora_geofence.upper()}} if s.agora_geofence else {}),
             "turn_detection": turn_detection(language),
-            # The customer stops the AI by talking ("wait, where?"). Background sound must not: the speaker lock
-            # keeps a TV, colleagues, a fan or a keyboard out of both interruptions and speech recognition.
-            "interruption": {"enable": True, "mode": "start_of_speech"},
+            "interruption": interruption(),
             **speaker_lock(),
             "asr": {"language": i18n.asr_language(language), "vendor": "ares", "params": {}},
             "llm": {
@@ -68,6 +66,17 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
             },
         },
     }
+
+
+def interruption() -> dict:
+    """Who may stop the AI mid-line (join.md `interruption`, checked 2026-11-20). Agora's own trigger is any sound on the
+    customer's mic for 0.5 s: in call 295c52ef a fan/room noise with no words cut nearly every line (0 to 3 s played of
+    1 to 9 s; the text showed, the voice didn't). So by default Agora never cuts it ("append": what the customer says
+    meanwhile is answered right after the line) and the meeting page, which tells a voice from noise, asks the server
+    to stop the AI when the customer really talks over it (voice.barge_in -> the interrupt API)."""
+    if get_settings().agora_cuts_on_sound:
+        return {"enable": True, "mode": "start_of_speech"}
+    return {"enable": False, "disabled_config": {"strategy": "append"}}
 
 
 def speaker_lock() -> dict:

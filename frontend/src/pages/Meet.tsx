@@ -187,6 +187,10 @@ export default function Meet() {
     const ai: Sp = { talking: false, start: 0, lastLoud: 0, loudSince: 0 };
     const me: Sp = { talking: false, start: 0, lastLoud: 0, loudSince: 0 };
     let ducked = 0;     // when the AI was turned down for the customer (0 = normal volume)
+    // Agora no longer stops the AI on any sound (a fan, a TV, typing cut nearly every line in call 295c52ef): when the
+    // customer's voice keeps going over the AI for half a second, this page asks the server to stop it.
+    const BARGE_MS = 500;
+    let bargeAsked = false;
     // Hush: the customer just did what the AI was explaining (the server saw it on screen), so the AI stops mid-sentence
     // like a person would. Muted here at once; Agora's interrupt stops the line itself a little later. The voice comes
     // back once the old line has really stopped (no AI sound for 120 ms, measured on its audio in 20 ms slices, after
@@ -297,7 +301,11 @@ export default function Meet() {
         setMeSpeaking(true);
         if (barge && !ducked) { if (!hushed) volume(10); ducked = now; }
       }
-      if (c === "stop") { send("customer", false, me.lastLoud - me.start); setMeSpeaking(false); }
+      if (c === "stop") { send("customer", false, me.lastLoud - me.start); setMeSpeaking(false); bargeAsked = false; }
+      if (ducked && me.talking && aiOn && !bargeAsked && me.lastLoud - me.start >= BARGE_MS) {
+        bargeAsked = true;
+        send("customer", true, me.lastLoud - me.start, { barge: true, interrupt: true });
+      }
       // Stay turned down while the customer talks (Agora's stop took 0.5-2.6 s with its speaker lock). If they've gone
       // quiet and the AI is still talking, Agora decided it wasn't the customer's voice (a cough, a knock): bring the
       // AI back up. Never longer than 3 s: by then Agora has stopped the AI if it's going to.

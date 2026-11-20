@@ -110,6 +110,28 @@ async def cut_in(sid: str) -> bool:
     return True
 
 
+async def barge_in(sid: str, ms: int = 0) -> bool:
+    """The customer is talking over the AI (the meeting page heard a voice for ms, not a noise): stop it now, like a
+    person who hears "wait...". Agora no longer stops it on any sound (agent.interruption), so this is the only way a
+    customer cuts the AI off. What they say is answered next. Returns True if the AI was stopped."""
+    sess = await state.get_session(sid)
+    if not sess or not sess.get("agent_id"):
+        return False
+    from . import talk  # local import: avoid cycle
+    if not talk.ai_busy(sid, sess.get("transcript")):
+        return False
+    t0 = time.time()
+    try:
+        await agora.interrupt(sess["agent_id"], sess["channel"])
+    except Exception as e:  # the page has turned the AI down anyway
+        log.warning("barge-in interrupt failed: %s", e)
+        await state.add_event(sid, "error", f"Interrupt failed: {str(e)[:200]}")
+        return False
+    await state.add_event(sid, "voice", f"✋ The customer talked over the AI ({ms} ms of voice), so it stopped and "
+                                        f"listens ({round((time.time() - t0) * 1000)} ms)")
+    return True
+
+
 async def say_fast(sid: str, text: str, interrupt: bool = False, translate: bool = True) -> None:
     """Like say(), but when the line was prepared in advance (clips.warm), the meeting page plays it at once (~0.1 s)
     instead of Agora speaking it (~1 s). Not prepared -> Agora, as before (and it's prepared for next time).

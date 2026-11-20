@@ -151,6 +151,13 @@ def _append_note(messages: list[dict], note: str) -> list[dict]:
     return msgs
 
 
+def _said_again(sess: dict, text: str, within: float = 5.0) -> bool:
+    """The customer's last line is this same sentence, a moment ago (Agora asked twice for one utterance)."""
+    last = next((l for l in reversed(sess.get("transcript") or []) if l["role"] == "customer"), None)
+    norm = lambda s: " ".join(s.lower().split()).strip(" .?!")
+    return bool(last and time.time() - last["ts"] < within and norm(last["text"]) == norm(text))
+
+
 async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncIterator[str]:
     """Yield spoken text chunks for one customer turn (or, with event=True, for a UI event like a click)."""
     sess = await state.get_session(sid)
@@ -173,7 +180,8 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
     if not event:
         from ..session import talk, voice  # local import: avoid cycle
         heard_voice = talk.spoke_recently(sid)
-        await state.add_transcript(sid, "customer", user_text)
+        if not _said_again(sess, user_text):         # Agora re-sends a turn it dropped: one line, not two
+            await state.add_transcript(sid, "customer", user_text)
         voice.claim(sid, voice.P_FOLLOW, "answer")    # they spoke: slower remarks from before are out of date
         if not heard_voice:
             last_ai = next((l for l in reversed(sess.get("transcript") or []) if l["role"] == "ai"), None)

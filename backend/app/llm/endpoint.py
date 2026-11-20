@@ -20,12 +20,23 @@ def _chunk(cid: str, model: str, delta: dict, finish: str | None = None) -> str:
     return f"data: {json.dumps(body)}\n\n"
 
 
+# The newest customer turn per call. Agora asks again when it drops a turn (call 295c52ef: "What should I do now" came
+# twice 0.5 s apart, both were answered and recorded, one was heard). A newer turn means the older answer won't be
+# played: it stops, and isn't recorded, so the text on screen is only what's said.
+_turn: dict[str, int] = {}
+
+
 async def sse(sid: str, messages: list[dict], model: str, phone: bool = False):
     cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     t0, first = time.time(), True
+    my = _turn[sid] = _turn.get(sid, 0) + 1
     yield _chunk(cid, model, {"role": "assistant", "content": ""})
+    gen = phone_brain.respond(sid, messages) if phone else brain.respond(sid, messages)
     try:
-        async for text in (phone_brain.respond(sid, messages) if phone else brain.respond(sid, messages)):
+        async for text in gen:
+            if _turn.get(sid) != my:
+                log.info("newer turn for %s: the older answer stops here (not recorded)", sid)
+                break
             if first and text.strip():
                 first = False      # speed check: from Agora's turn to our first words (Agora + Murf then speak them)
                 log.info("first words for %s in %d ms: %s", sid, round((time.time() - t0) * 1000), text[:60])
@@ -34,6 +45,8 @@ async def sse(sid: str, messages: list[dict], model: str, phone: bool = False):
         log.exception("brain failed")
         await state.add_event(sid, "error", f"Brain error: {str(e)[:200]}")
         yield _chunk(cid, model, {"content": "Sorry, I had a hiccup. Could you say that again?"})
+    finally:
+        await gen.aclose()          # a stopped answer ends here: what's after its last word (recording it) never runs
     yield _chunk(cid, model, {}, "stop")
     yield "data: [DONE]\n\n"
 
