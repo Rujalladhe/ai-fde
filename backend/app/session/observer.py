@@ -227,6 +227,10 @@ async def _page_logic(sid: str, sess: dict, guide: dict | None, frame: dict, tit
                     and not any(s.get("test_id") for s in steps[i:j + 1]):
                 if await _skip_to(sid, i, j + 1):
                     nxt = steps[j + 1]["instruction"] if j + 1 < len(steps) else guide.get("done_message", "")
+                    if j + 1 < len(steps) and steps[j + 1].get("actions"):
+                        from .watcher import spoken  # local import: avoid cycle
+                        await state.point_at_step(sid)      # one action at a time: wait for its first action
+                        nxt = spoken(steps[j + 1], sid)
                     await react(sid, sess, f"Oh, you've already done that part, nice. {nxt}", gap=2)
                 return
 
@@ -400,7 +404,7 @@ async def tick(sid: str) -> None:
             return
         if level == 0:
             from .watcher import spoken  # local import: avoid cycle
-            text = spoken(step)
+            text = spoken(step, sid)
         else:
             text = await inspect(sid, f"The customer has been stuck for a while on this step: {step['instruction']} "
                                       "Is something on screen blocking them (a greyed-out or disabled button, an empty "

@@ -1,0 +1,412 @@
+"""One action at a time (Rujal, call 8e9b1b94: "every step should be guided one by one, not together ... only when the
+person does it, then the next prompt"; "it said click the Models tab when it was already open"; "as soon as I click
+the wrong thing it should just say no, that's wrong").
+
+A guide step can list its single actions in order ("actions"). Each is one short sentence and one thing that shows it
+was done:
+    {"click": "Agents|My Agents", "say": "Click Agents in the left menu.", "done_url": "/agents"}
+    {"type": "Voice=en-IN-samar", "say": "In the Voice box, type en-IN-samar."}
+    {"app": "murf"}                                     (the sentence is "Go to the Murf tab." / "Open murf.ai ...")
+    {"pick": "Hindi - India", "say": "Pick Hindi - India in the list."}   (no event: the step's own check finishes it)
+
+The AI says one action and waits for exactly that. The moment it happens: a short varied reaction and the next action,
+as ONE line in the call's voice ("Nice. Click PizzaCo Hindi Bot."). Before saying an action it looks at their page:
+one already done there (the address already has ?tab=models) is skipped. A click on a later action skips ahead to it.
+Any other button or link in the step's app gets "No, that's not it." and the action again, with the arrow on it.
+After the last action the step's own checks (watcher, tab address) move to the next step, as before.
+Steps without "actions" work exactly as before.
+"""
+import asyncio
+import logging
+import re
+import time
+
+from ..ws import fire, hub
+from . import actions, state, voice
+
+log = logging.getLogger("walk")
+
+WRONG_GAP_S = 4.0            # at most one "No, that's not it." this often
+SAME_WRONG_S = 8.0           # ...and not twice for the same button
+AFTER_LAST_S = 6.0           # the last action was done but the step didn't move on: look again
+BUTTONS = {"button", "a", "tab", "link", "menuitem", "treeitem", "switch", "checkbox", "radio", "summary"}
+
+_cur: dict[str, dict] = {}   # sid -> {"step": index, "i": action index, "say": the sentence for it}
+_wrong: dict[str, tuple[str, float]] = {}
+_locks: dict[str, asyncio.Lock] = {}
+
+
+def _lock(sid: str) -> asyncio.Lock:
+    if sid not in _locks:
+        _locks[sid] = asyncio.Lock()
+    return _locks[sid]
+
+
+def forget(sid: str) -> None:
+    _cur.pop(sid, None)
+    _wrong.pop(sid, None)
+    _locks.pop(sid, None)
+
+
+def of(step: dict | None) -> list[dict]:
+    return list((step or {}).get("actions") or [])
+
+
+def _alts(s: str) -> list[str]:
+    return [a.strip() for a in (s or "").split("|") if a.strip()]
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9@.]", "", (s or "").lower())
+
+
+def _words(s: str) -> list[str]:
+    return re.findall(r"[a-z0-9@.]+", (s or "").lower())
+
+
+def _has_run(seq: list[str], sub: list[str]) -> bool:
+    n = len(sub)
+    return n > 0 and any(seq[k:k + n] == sub for k in range(len(seq) - n + 1))
+
+
+def same_label(got: str, want: str) -> bool:
+    """A click on `got` is one on `want` (alternatives with |). Strict, unlike the old containment match:
+    'PizzaCo Hindi Bot  Live · 2 days ago' is 'PizzaCo Hindi Bot' (the row starts with its words), but 'Agent Studio'
+    isn't 'Agents', 'Settings' isn't 'Open ASR settings' and 'Model' isn't 'Models'."""
+    g, gw = _norm(got), _words(got)
+    if not g:
+        return False
+    for alt in _alts(want):
+        a, aw = _norm(alt), _words(alt)
+        if not a:
+            continue
+        if g == a or (aw and gw[:len(aw)] == aw):
+            return True
+        if len(g) >= 0.6 * len(a) and _has_run(aw, gw):      # most of the label, as whole words
+            return True
+    return False
+
+
+def _typed_ok(spec: str, field_: str, value: str) -> bool:
+    f, _, want = spec.partition("=")
+    f, want = f.strip(), want.strip()
+    from .expect import label_match  # local import: avoid cycle
+    if f and f != "*" and not label_match(field_, f):
+        return False
+    return not want or _norm(want) in _norm(value)
+
+
+def _kind(a: dict) -> str:
+    for k in ("app", "click", "type", "pick"):
+        if a.get(k):
+            return k
+    return ""
+
+
+# ---------------- where are we ----------------
+
+def current(sid: str, step_index: int | None = None) -> dict | None:
+    """The action being waited for (with its sentence), if the session is walking a step's actions."""
+    c = _cur.get(sid)
+    if not c or (step_index is not None and c["step"] != step_index):
+        return None
+    return c
+
+
+def line_for(sid: str, step: dict, step_index: int | None = None) -> str:
+    """What to say for this step right now: the action being waited for (never the whole step at once)."""
+    c = current(sid, step_index)
+    if c and c.get("title") == step.get("title"):
+        return c.get("say", "")                     # "" = all done here: the step's own check is moving on
+    acts = of(step)
+    first = next((a for a in acts if a.get("say")), None)
+    return (first or {}).get("say") or step.get("short") or step.get("instruction", "")
+
+
+async def walking(sid: str, sess: dict | None = None) -> tuple[dict, dict, dict, int] | None:
+    """(session, guide, step, step index) if the session is guiding through a step that has actions."""
+    sess = sess or await state.get_session(sid)
+    if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):
+        return None
+    guide = await state.get_guide(sess)
+    step = state.current_step(sess, guide)
+    if not of(step):
+        return None
+    return sess, guide, step, sess.get("step_index", 0)
+
+
+def active(sid: str, step: dict | None) -> bool:
+    return bool(of(step))
+
+
+async def _done_now(sid: str, a: dict, was_in: str | None = None) -> bool:
+    """Is this action already done on their page right now? (the app in front, or the address shows it).
+    was_in: the app the previous step happened in; if we can't tell which app is in front (no extension, nothing
+    recognised on screen yet), they're taken to still be there."""
+    from . import apps  # local import: avoid cycle
+    if a.get("app"):
+        here = apps.current(sid)
+        return here == a["app"] or (here is None and not actions.tabs_known(sid) and was_in == a["app"])
+    url = ((actions.active_tab(sid) or {}).get("url") or "")
+    return bool(a.get("done_url") and url and any(p in url for p in _alts(a["done_url"])))
+
+
+async def _first_todo(sid: str, acts: list[dict], start: int = 0, was_in: str | None = None) -> int:
+    """The first action from `start` that still needs doing: after the furthest one already done on their page."""
+    for j in range(len(acts) - 1, start - 1, -1):
+        if await _done_now(sid, acts[j], was_in):
+            return j + 1
+    return start
+
+
+async def _say_of(sid: str, sess: dict, a: dict) -> str:
+    if a.get("app"):
+        from . import apps  # local import: avoid cycle
+        if a.get("say"):
+            return a["say"]
+        pack = await apps._pack(sess["pack_id"])
+        if not actions.tabs_known(sid):                 # can't see their tabs: one action, not "go there, or open"
+            app = next((x for x in pack.get("apps") or [] if x["id"] == a["app"]), {})
+            name, url = app.get("name", a["app"]), app.get("url", "")
+            return f"Now open {name}, {url}." if url else f"Go to the {name} tab."
+        return apps.go_line(sid, pack, a["app"])
+    return a.get("say", "")
+
+
+async def _expect(sid: str, sess: dict, guide: dict, idx: int, a: dict, say: str):
+    from . import apps, expect  # local import: avoid cycle
+    k = _kind(a)
+    n = len(guide.get("steps") or [])
+    if k == "app":
+        pack = await apps._pack(sess["pack_id"])
+        app = next((x for x in pack.get("apps") or [] if x["id"] == a["app"]), {"id": a["app"]})
+        value = "|".join(x for x in (app.get("url", ""), app.get("name", "")) if x) or a["app"]
+        kind, target = "tab_open", ""
+    elif k == "type":
+        f, _, want = a["type"].partition("=")
+        kind, value, target = "typed", f"{f.strip() or 'the box'}={want.strip()}", f.strip()
+    else:
+        kind, value = "click", a.get("click") or a.get("pick")
+        target = value
+    return await expect.set_expect(sid, kind, value, target=target, say=say, source="walk", step_index=idx,
+                                   step_no=(idx + 1, n))
+
+
+async def begin(sid: str, sess: dict, guide: dict, step: dict, idx: int):
+    """A step starts (or is looked at again): wait for its first action not yet done. Says nothing (the caller
+    speaks line_for(), with whatever comes before it). Returns the expectation, or None if all are done already."""
+    async with _lock(sid):
+        return await _begin(sid, sess, guide, step, idx)
+
+
+async def _begin(sid: str, sess: dict, guide: dict, step: dict, idx: int):
+    from . import expect  # local import: avoid cycle
+    acts = of(step)
+    prev = current(sid, idx)
+    steps = guide.get("steps") or []
+    was_in = steps[idx - 1].get("app") if 0 < idx <= len(steps) else None
+    i = await _first_todo(sid, acts, was_in=was_in)
+    if prev:
+        i = max(i, prev["i"])                       # never back to an action they've already done
+    if i >= len(acts):
+        _cur[sid] = {"step": idx, "i": len(acts), "say": "", "title": step.get("title")}
+        expect.drop(sid)
+        return None
+    say = await _say_of(sid, sess, acts[i])
+    _cur[sid] = {"step": idx, "i": i, "say": say, "title": step.get("title")}
+    return await _expect(sid, sess, guide, idx, acts[i], say)
+
+
+def _still(sid: str, idx: int, i: int):
+    def ok() -> bool:
+        c = _cur.get(sid)
+        return bool(c and c["step"] == idx and c["i"] == i)
+    return ok
+
+
+def _reaction(sid: str) -> str:
+    from . import clips  # local import: avoid cycle
+    if not clips.ack_due(sid):
+        return ""
+    text = clips.ack_en(sid)
+    clips.used_ack(sid)
+    return f"{text} "
+
+
+async def _speak(sid: str, line: str, idx: int, i: int) -> bool:
+    """One line, in the call's voice. It stops a line still being said (now out of date) and is dropped if the
+    customer has moved on again before it goes out. The guide's own voice (P_STEP "step"): a quick next move right
+    after a step line is still answered, and slower remarks about the moment before stay quiet."""
+    from . import pinpoint  # local import: avoid cycle
+    if not voice.claim(sid, voice.P_STEP, "step"):
+        return False
+    pinpoint.last_ack_at[sid] = time.time()
+    await voice.cut_in(sid)
+    await voice.say(sid, line, interrupt=True, still=_still(sid, idx, i))
+    return True
+
+
+async def _advance(sid: str, sess: dict, guide: dict, step: dict, idx: int, to: int, why: str) -> None:
+    """They did action to-1 (or a later one): react and say the next one, as one line."""
+    from . import expect  # local import: avoid cycle
+    acts = of(step)
+    to = await _first_todo(sid, acts, to)
+    await hub.publish(sid, "feedback", {"ok": True, "ts": time.time()})
+    await state.add_event(sid, "walk", f"✓ {why} (action {min(to, len(acts))} of {len(acts)} in step {idx + 1})")
+    if to >= len(acts):
+        # The step's last action: the step's own check (screen, address, tab) moves on and says what's next.
+        _cur[sid] = {"step": idx, "i": len(acts), "say": "", "title": step.get("title")}
+        expect.drop(sid)
+        fire(_after_last(sid, idx, time.time()))
+        return
+    say = await _say_of(sid, sess, acts[to])
+    _cur[sid] = {"step": idx, "i": to, "say": say, "title": step.get("title")}
+    await _expect(sid, sess, guide, idx, acts[to], say)
+    await _speak(sid, f"{_reaction(sid)}{say}", idx, to)
+
+
+async def _after_last(sid: str, idx: int, t0: float) -> None:
+    """The last action is done but the step hasn't moved on: check the page again, else let Claude look."""
+    await asyncio.sleep(AFTER_LAST_S)
+    try:
+        sess = await state.get_session(sid)
+        if not sess or sess.get("step_index") != idx or sess.get("mode") != "guiding":
+            return
+        guide = await state.get_guide(sess)
+        step = state.current_step(sess, guide)
+        url = ((actions.active_tab(sid) or {}).get("url") or "")
+        from . import watcher  # local import: avoid cycle
+        if step.get("url_done") and step["url_done"] in url:
+            watcher.step_proven(sid, idx, guide)
+            return
+        if step.get("check"):
+            from ..llm.tools import CONNECTORS  # local import: avoid cycle
+            from ..vision import ocr
+            conn = CONNECTORS.get(sess["pack_id"])
+            frame = await ocr.latest_frame(sid)
+            if conn and frame and hasattr(conn, "step_check") and \
+                    await conn.step_check(step["check"], frame["items"], sess.get("account_id") or ""):
+                watcher.step_proven(sid, idx, guide)
+                return
+        from . import expect  # local import: avoid cycle
+        await expect.keep_going(sid, t0, f"They did the last part of this step ({step.get('title', '')}), but the "
+                                          "screen doesn't show it's done yet.", wait=0.0)
+    except Exception:
+        log.exception("after the last action failed")
+
+
+async def resume(sid: str, prefix: str = "") -> bool:
+    """Back to the action being waited for (after something else was asked and done): wait for it and say it."""
+    w = await walking(sid)
+    if not w:
+        return False
+    sess, guide, step, idx = w
+    async with _lock(sid):
+        e = await _begin(sid, sess, guide, step, idx)
+        c = current(sid, idx)
+    if not e or not c:
+        return False
+    await _speak(sid, f"{prefix}{c['say']}".strip(), idx, c["i"])
+    return True
+
+
+# ---------------- what they did ----------------
+
+async def on_click(sid: str, label: str, nav: bool, role: str = "", pointed: bool = False) -> bool:
+    """A click. True if this step's actions decided what to say (right, ahead, wrong, or nothing at all)."""
+    w = await walking(sid)
+    if not w:
+        return False
+    sess, guide, step, idx = w
+    acts = of(step)
+    async with _lock(sid):
+        c = current(sid, idx)
+        if not c:
+            await _begin(sid, sess, guide, step, idx)
+            c = current(sid, idx)
+        i = c["i"] if c else 0
+        for j in range(i, len(acts)):
+            want = acts[j].get("click") or acts[j].get("pick") or ""
+            if want and same_label(label, want):
+                await _advance(sid, sess, guide, step, idx, j + 1, f"Clicked '{label}'")
+                return True
+        if any(same_label(label, a.get("click") or a.get("pick") or "") for a in acts[:i]):
+            return True                                 # back over the way: fine, nothing to say
+        if same_label(label, step.get("ok_clicks", "")):
+            return True                                 # harmless on this page
+        from . import apps  # local import: avoid cycle
+        if step.get("app") and apps.current(sid) not in (None, step["app"]):
+            return True                                 # another app altogether: apps.py says where to go
+        if i >= len(acts):
+            return True                                 # all done here: the step's check is moving on
+        if not (pointed or nav or (role or "").lower() in BUTTONS):
+            return True                                 # not a button or a link (a click on the page itself)
+        await _wrong_click(sid, label, idx, i)
+        return True
+
+
+async def _wrong_click(sid: str, label: str, idx: int, i: int) -> None:
+    from . import expect, talk  # local import: avoid cycle
+    now = time.time()
+    last = _wrong.get(sid)
+    if last and (now - last[1] < WRONG_GAP_S or (last[0] == _norm(label) and now - last[1] < SAME_WRONG_S)):
+        return
+    if talk.get(sid).customer:
+        return                                          # they're saying something: that gets answered
+    c = current(sid, idx)
+    if not c or not c.get("say"):
+        return
+    _wrong[sid] = (_norm(label), now)
+    await hub.publish(sid, "feedback", {"ok": False, "ts": now})     # a red cross where they clicked
+    await state.add_event(sid, "click", f"Wrong click: '{label}' (waiting for: {c['say']})")
+    if not voice.claim(sid, voice.P_STEP, "step"):
+        return
+    await voice.cut_in(sid)
+    await expect.show_now(sid)                          # "No" points at the right one too
+    await voice.say(sid, f"No, that's not it. {c['say']}", interrupt=True, still=_still(sid, idx, i))
+
+
+async def on_typed(sid: str, field_: str, value: str) -> bool:
+    """Typing or a choice in a field. True if it was this step's action (or a later one)."""
+    w = await walking(sid)
+    if not w:
+        return False
+    sess, guide, step, idx = w
+    acts = of(step)
+    async with _lock(sid):
+        c = current(sid, idx)
+        i = c["i"] if c else 0
+        for j in range(i, len(acts)):
+            if acts[j].get("type") and _typed_ok(acts[j]["type"], field_, value):
+                await _advance(sid, sess, guide, step, idx, j + 1, f"Typed '{value}' in '{field_}'")
+                return True
+    return False
+
+
+async def on_page(sid: str, url: str) -> bool:
+    """The tab in front or its address changed. True if that did this step's action (or a later one)."""
+    w = await walking(sid)
+    if not w or not url:
+        return False
+    sess, guide, step, idx = w
+    acts = of(step)
+    async with _lock(sid):
+        c = current(sid, idx)
+        if not c:
+            return False
+        i = c["i"]
+        if i >= len(acts):
+            return False
+        from . import apps  # local import: avoid cycle
+        pack = await apps._pack(sess["pack_id"])
+        app = apps.from_url(pack, url)
+        for j in range(len(acts) - 1, i - 1, -1):
+            a = acts[j]
+            if (a.get("app") and a["app"] == app) or \
+                    (a.get("done_url") and any(p in url for p in _alts(a["done_url"]))):
+                if j == len(acts) - 1 and (step.get("url_done") and step["url_done"] in url):
+                    return False                        # the step itself is proven by this address (apps.py)
+                await _advance(sid, sess, guide, step, idx, j + 1,
+                               f"On {apps.name_of(pack, app) if a.get('app') else url[:60]}")
+                return True
+    return False

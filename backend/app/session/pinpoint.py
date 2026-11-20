@@ -162,18 +162,17 @@ async def show(sid: str, target: str, why: str) -> None:
 
 
 async def show_after_speaking(sid: str, target: str, why: str = "asked") -> None:
-    """Point right after the AI has said "Okay, pointing at it now.": wait for its voice to start and stop (the
-    meeting page reports it), at most a few seconds, then draw the border. Never before the words."""
+    """Point as the AI says "Okay, pointing at it now.": the arrow appears when its voice starts (the meeting page
+    reports it), not after the line plus the page's 0.7 s quiet window (Rujal, 8e9b1b94: "after speaking it should
+    show at once"). Never before the words start: at most 1.2 s, or 0.5 s when no meeting page is reporting."""
     from . import talk  # local import: avoid cycle
     t = talk.get(sid)
     t0 = time.time()
-    if not t.known:                                   # no meeting page reporting voices: allow for the line itself
-        await asyncio.sleep(1.6)
+    if not t.known:                                   # no meeting page reporting voices: the line is on its way
+        await asyncio.sleep(0.5)
     else:
-        while time.time() - t0 < 2.0 and not (t.ai and t.ai_start >= t0 - 0.2):
+        while time.time() - t0 < 1.2 and not (t.ai and t.ai_start >= t0 - 0.2):
             await asyncio.sleep(0.05)                 # the line starts (Agora + Murf take a moment)
-        while time.time() - t0 < 4.0 and t.ai:
-            await asyncio.sleep(0.05)                 # ...and ends
     await show(sid, target, why)
     await state.add_event(sid, "highlight", f"Pointed at '{target}' {time.time() - t0:.1f} s after saying so")
 

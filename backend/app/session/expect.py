@@ -65,6 +65,7 @@ class Expect:
     clicked_at: float = 0.0       # a guide step's button was clicked (the step itself finishes on its own check)
     checked_at: float = 0.0       # last pause check
     checks: int = 0
+    there: bool = False           # "Are you there?" already asked for this instruction
     before: dict | None = None    # keyframe: the screen when the instruction was given
 
 
@@ -76,6 +77,13 @@ _visual_left: dict[str, int] = {}   # instructions still to draw because the cus
 def current(sid: str) -> Expect | None:
     e = _cur.get(sid)
     return e if e and not e.done else None
+
+
+def drop(sid: str) -> None:
+    """Nothing to wait for any more (a step's last action is done: the step's own check moves on)."""
+    e = _cur.pop(sid, None)
+    if e and e.shown:
+        fire(_hide(sid))
 
 
 def forget(sid: str) -> None:
@@ -157,6 +165,7 @@ _LINES: dict[str, dict[str, str]] = {
     "show_you": {"en": "Let me show you on your screen: the red circle. ", "hi": "देखिए, स्क्रीन पर लाल गोला दिखा दिया है। "},
     "in_popup": {"en": "In the box that opened, click \"{label}\".", "hi": "जो बॉक्स खुला है, उसमें \"{label}\" पर क्लिक कीजिए।"},
     "here_it_is": {"en": "Looking for it? ", "hi": "ढूँढ रहे हैं? "},
+    "there": {"en": "Are you there?", "hi": "क्या आप वहाँ हैं?"},
 }
 
 
@@ -221,6 +230,9 @@ async def for_step(sid: str) -> Expect | None:
     if not step:
         await clear(sid)
         return None
+    if step.get("actions"):
+        from . import walk  # local import: avoid cycle
+        return await walk.begin(sid, sess, guide, step, sess.get("step_index", 0))   # one action at a time
     target = (step.get("target_text") or "").strip()
     if step.get("url_done"):
         kind, value = "url", step["url_done"]
@@ -248,6 +260,10 @@ async def from_ai(sid: str, kind: str, value: str, target: str = "", say: str = 
     guide = await state.get_guide(sess) if sess else None
     step = state.current_step(sess, guide) if sess else None
     k = normalize(kind)
+    cur = current(sid)
+    if cur and cur.source == "walk" and step and step.get("actions") and \
+            (label_match(value, cur.value) or (target and label_match(target, cur.target or cur.value))):
+        return cur                                  # the guide is already waiting for exactly this action
     source, idx, step_no = "ai", -1, None
     if step and ((k == "click" and step.get("target_text") and label_match(value, step["target_text"])) or
                  (k == "url" and step.get("url_done") and _norm(value) in _norm(step["url_done"]))):
@@ -382,8 +398,8 @@ async def on_event(sid: str, ev: dict) -> bool:
     """An action happened. True if it was what the AI asked for and the AI's own reaction is on its way.
     For a guide step, the guide's checks (watcher / pinpoint / apps) react instead, so this returns False."""
     e = current(sid)
-    if not e or not matches(e, ev):
-        return False
+    if not e or e.source == "walk" or not matches(e, ev):
+        return False                                # (a step's single actions: session/walk.py reacts)
     if e.source == "step" and e.kind == "click":
         # The guide step's button was clicked; the step finishes on its own check (watcher / pinpoint say it). Keep
         # waiting for it, so a popup that opens next ("Re-Publish Agent" again) or a pause is still handled.
@@ -443,6 +459,17 @@ async def react_done(sid: str, e: Expect) -> None:
     pinpoint.last_ack_at[sid] = started
     await voice.cut_in(sid)
     due = clips.ack_due(sid)
+    if not e.then_say:
+        from . import walk  # local import: avoid cycle
+        if await walk.walking(sid):
+            # Something extra the AI asked for ("close that dropdown") is done: back to the step's own action, in one
+            # line ("Nice. Click the sliders icon on the Murf row."), not a new guess from Claude.
+            prefix = ""
+            if due:
+                prefix = f"{clips.ack_en(sid)} "
+                clips.used_ack(sid)
+            if await walk.resume(sid, prefix):
+                return
     if e.then_say:
         line = f"{await clips.phrase(sid, 'ok')} {e.then_say}" if due else e.then_say
         if clips.ready(sid, line):                  # prepared while they were doing it: heard in ~0.1 s
@@ -518,6 +545,10 @@ async def keep_going(sid: str, since: float, what: str, wait: float = KEEP_GOING
         if e and e.say and not e.done and e.set_at >= since - 1:
             await voice.say_fast(sid, e.say, translate=False)   # the instruction it set but nobody heard
             return
+        from . import walk  # local import: avoid cycle
+        if await walk.walking(sid):
+            await walk.resume(sid)                  # a step's single actions: the one being waited for, not a guess
+            return
         from ..llm import brain  # local import: avoid cycle
         note = (f"[Event] {what} Nothing has been said since. Look at the screen now and give the next single "
                 "instruction in one short sentence (call instruct for it). Don't thank or praise them again.")
@@ -530,7 +561,7 @@ async def keep_going(sid: str, since: float, what: str, wait: float = KEEP_GOING
         if not said.strip():
             step = state.current_step(sess, await state.get_guide(sess))
             if step:
-                await voice.say_fast(sid, watcher.spoken(step))
+                await voice.say_fast(sid, watcher.spoken(step, sid))
     except Exception:
         log.exception("carrying on after a reaction failed")
 
@@ -637,19 +668,21 @@ async def tick(sid: str) -> None:
             return
         if not sess.get("screen_shared"):
             return
-        if e.source == "step" and sess.get("step_index") != e.step_index:
+        if e.source in ("step", "walk") and sess.get("step_index") != e.step_index:
             _cur.pop(sid, None)                     # the guide moved on another way
+            return
+        tr = sess.get("transcript") or []
+        last_customer = next((l["ts"] for l in reversed(tr) if l["role"] == "customer"), 0.0)
+        lang = sess.get("language") or "en"
+        if not e.there and await _are_you_there(sid, sess, e, tr, last_customer, lang):
             return
         if actions.busy(sid):
             return                                  # their hand is on the mouse / keyboard: watch quietly
-        tr = sess.get("transcript") or []
-        last_customer = next((l["ts"] for l in reversed(tr) if l["role"] == "customer"), 0.0)
         t0 = max(e.set_at, _ai_done_at(sid, tr), actions.last_action_at(sid), last_customer, e.paused_until,
                  e.checked_at)
         idle = time.time() - t0
         if e.level >= len(LADDER_S) or idle < LADDER_S[e.level]:
             return
-        lang = sess.get("language") or "en"
         if e.level == 0:
             if e.shown:
                 await nudge(sid, 1)                 # silent: the arrow grows and bounces harder
@@ -660,8 +693,7 @@ async def tick(sid: str) -> None:
             kind = e.kind if e.kind in ("typed", "tab_open", "tab_closed") else "click"
             line = await _text(_LINES, f"look_{kind}", lang) if e.shown else \
                 (await _text(_LINES, "show_you", lang) + (e.say or "")).strip()
-            if await _say_if_quiet(sid, sess, line):
-                await show_now(sid)
+            if await _say_if_quiet(sid, sess, line, first=lambda: show_now(sid)):   # the arrow first, then the words
                 e.level = 2
             return
         if e.level == 2:
@@ -694,13 +726,37 @@ async def tick(sid: str) -> None:
         log.exception("help ladder failed")
 
 
-async def _say_if_quiet(sid: str, sess: dict, text: str) -> bool:
-    """A nudge, only when nobody is talking (the observer's etiquette). The text is already in their language."""
+THERE_S = 7.0           # no talk and no clicks this long after the AI's line: "Are you there?" (Rujal, 8e9b1b94)
+
+
+async def _are_you_there(sid: str, sess: dict, e: Expect, tr: list[dict], last_customer: float, lang: str) -> bool:
+    """7 s after the AI finished saying what to do, with no click, typing or tab change and not a word from them
+    (recognised or not): "Are you there?", once per instruction. A moving mouse doesn't count (Rujal's choice)."""
+    from . import talk  # local import: avoid cycle
+    t = talk.get(sid)
+    if t.customer or t.ai:
+        return False
+    heard = max(last_customer, t.customer_end if t.known else 0.0)
+    quiet_since = max(e.set_at, _ai_done_at(sid, tr), actions.last_action_at(sid), heard, e.paused_until)
+    if time.time() - quiet_since < THERE_S:
+        return False
+    if await _say_if_quiet(sid, sess, await _text(_LINES, "there", lang), mind_hand=False):
+        e.there = True
+        return True
+    return False
+
+
+async def _say_if_quiet(sid: str, sess: dict, text: str, mind_hand: bool = True, first=None) -> bool:
+    """A nudge, only when nobody is talking (the observer's etiquette). The text is already in their language.
+    mind_hand: not while their hand is on the mouse (False for "Are you there?": a moving mouse doesn't count).
+    first(): run right before the words (drawing the arrow), so what's said is already on screen."""
     from . import observer, voice  # local import: avoid cycle
-    if not text or not observer._quiet_enough(sid, sess) or actions.busy(sid):
+    if not text or not observer._quiet_enough(sid, sess) or (mind_hand and actions.busy(sid)):
         return False
     if not voice.claim(sid, voice.P_FOLLOW, "ladder"):
         return False
+    if first is not None:
+        await first()
     observer.mem(sid).last_remark = time.time()
     await state.add_event(sid, "remark", f"AI helps a stuck customer: {text}")
     await state.add_transcript(sid, "ai", text)
@@ -754,7 +810,7 @@ async def after_share(sid: str) -> None:
             seen_it = f"That's {apps.name_of(pack, here)}." if here else f"I can see your screen, but not {need} yet."
             line = f"{seen_it} {apps.go_line(sid, pack, step['app'])}"
         else:
-            line = f"Thanks, I can see your screen. {watcher.spoken(step)}"
+            line = f"Thanks, I can see your screen. {watcher.spoken(step, sid)}"
         await voice.say_fast(sid, line, interrupt=stale)
     except Exception:
         log.exception("after share failed")
@@ -870,8 +926,8 @@ async def drive(sid: str) -> None:
         step = state.current_step(sess, await state.get_guide(sess))
         await state.add_event(sid, "drive", "Quiet for a few seconds: the AI takes the lead")
         if step:
-            line = f"{await _text_line('continue', lang)} {await i18n_translate(watcher.spoken(step), lang)}"
             await for_step(sid)
+            line = f"{await _text_line('continue', lang)} {await i18n_translate(watcher.spoken(step, sid), lang)}"
             await voice.say_fast(sid, line, translate=False)
             return
         from ..llm import brain  # local import: avoid cycle
@@ -930,6 +986,8 @@ async def on_pause(sid: str, busy_ms: int) -> None:
                     await state.add_transcript(sid, "ai", line)
                     await voice.say_only(sid, line)
             return
+        if e.source == "walk":
+            return          # a step's single actions: each one is reacted to the moment it's done (session/walk.py)
         e.checked_at, e.checks = now, e.checks + 1
         if await verify_now(sid) is True:
             await complete(sid, "seen when they paused")
@@ -966,6 +1024,12 @@ async def on_dialog(sid: str, title: str, labels: list[str]) -> None:
     hit = next((lab for lab in labels if target and label_match(lab, target)), None)
     if not hit:
         return                                      # what to do in it: the follow-up or the pause check says
+    if e.source == "walk":
+        # One action at a time already said it ("Click Re-Publish Agent again, in the box that opened."): just move
+        # the arrow into the box if it's drawn, no second line.
+        if e.shown:
+            await _show(sid, e, None)
+        return
     try:
         sess = await state.get_session(sid)
         if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):

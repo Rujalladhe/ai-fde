@@ -206,7 +206,8 @@ async def test_says_at_once_which_tab_they_are_on(monkeypatch):
     assert said == ["That's Murf. Go to the Agora Console tab, or open console.agora.io in a new tab."]
     await apps.on_url(sid, "agora-console", "https://murf.ai/api/dashboard?x=1")      # same app: nothing new
     await apps.on_url(sid, "agora-console", "https://console.agora.io/agents")
-    assert said[-1] == "Good. Open PizzaCo Hindi Bot, then the Models tab." and len(said) == 2
+    # The right tab for a step with single actions: apps.py stays quiet, session/walk.py reacts (test_one_step.py).
+    assert len(said) == 1
     assert apps.current(sid) == "agora"
 
 

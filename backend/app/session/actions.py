@@ -76,14 +76,17 @@ def _clean(s, n: int = 80) -> str:
 
 
 def short_url(url: str) -> str:
-    """'https://console.agora.io/v2/agents/123?tab=models' -> 'console.agora.io/v2/agents/123'."""
+    """'https://console.agora.io/v2/agents/123?tab=models' -> 'console.agora.io/v2/agents/123?tab=models'.
+    The query stays (short): it often says which tab of the page is open (seen live, 8e9b1b94: "Click the Models
+    tab first." while ?tab=models was already open)."""
     try:
         u = urlparse(url or "")
     except ValueError:
         return _clean(url, 60)
     host = (u.netloc or "").removeprefix("www.")
     path = u.path.rstrip("/")
-    return _clean(host + (path if len(path) < 40 else path[:40] + "…"), 70)
+    query = f"?{u.query}" if u.query and len(u.query) <= 60 else ""
+    return _clean(host + (path if len(path) < 40 else path[:40] + "…") + query, 110)
 
 
 def tab_name(tab: dict | None) -> str:
@@ -241,7 +244,7 @@ async def on_act(sid: str, msg: dict) -> dict | None:
         role = _clean(msg.get("role"), 20)
         what = f"{role} " if role and role not in ("div", "span") else ""
         await record(sid, "click", f"clicked {what}'{label}'{on}", {"label": label, "nav": bool(msg.get("nav")), "role": role})
-        return {"type": "click", "label": label, "nav": bool(msg.get("nav"))}
+        return {"type": "click", "label": label, "nav": bool(msg.get("nav")), "role": role}
     if kind == "typed":
         field = _clean(msg.get("field"), 60) or "a field"
         secret = bool(msg.get("secret"))

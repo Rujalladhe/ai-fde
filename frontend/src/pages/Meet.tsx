@@ -6,6 +6,7 @@ import { Call, joinCall, leaveCall, startScreen, stopScreen } from "../lib/agora
 import { startFrameCapture } from "../lib/frames";
 import { useSession } from "../lib/useSession";
 import { useCamera } from "../lib/useCamera";
+import { every } from "../lib/ticker";
 import { Highlight, Steps } from "../components/Panels";
 import { Markdown, downloadText } from "../components/Markdown";
 import { FloatingHelper, useFloatingWindow } from "../components/FloatingHelper";
@@ -243,7 +244,7 @@ export default function Meet() {
       for (const v of buf) sum += v * v;
       return Math.sqrt(sum / buf.length);
     };
-    const id = window.setInterval(() => {
+    const stopTicks = every(20, () => {     // (a worker keeps time: not slowed in a background tab)
       const now = Date.now();
       let aiLevelNow = 0;
       try { aiLevelNow = agentAudio.current?.getVolumeLevel() ?? 0; } catch {}
@@ -314,9 +315,9 @@ export default function Meet() {
         if (!hushed) volume(100);
         ducked = 0;
       }
-    }, 20);
+    });
     return () => {
-      window.clearInterval(id); window.removeEventListener("ai-hush", onHush); volume(100); void ctx?.close();
+      stopTicks(); window.removeEventListener("ai-hush", onHush); volume(100); void ctx?.close();
       try { micCopy?.stop(); } catch { /* already gone */ }
       aiLevel.current = 0; setMeSpeaking(false);
     };

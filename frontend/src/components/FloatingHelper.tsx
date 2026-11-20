@@ -18,7 +18,8 @@ export function useFloatingWindow() {
 
   async function open() {
     if (!supported || live.current) return;
-    const pip: Window = await (window as any).documentPictureInPicture.requestWindow({ width: 340, height: 470 });
+    // Small (Rujal, 8e9b1b94: "the box should be a little small, compact"): both faces, a few lines, the buttons.
+    const pip: Window = await (window as any).documentPictureInPicture.requestWindow({ width: 300, height: 330 });
     live.current = pip;
     // copy our styles into the floating window
     for (const sheet of Array.from(document.styleSheets)) {
@@ -79,10 +80,11 @@ export function FloatingHelper(p: Props) {
 
       {p.copy && <CopyCard key={p.copy.text} copy={p.copy} win={win} />}
 
-      {(step || session.mode === "done") && (
+      {!p.copy && (step || session.mode === "done") && (
         <div className="cb-step">
           {session.mode === "done" ? <><Icon name="check" size={16} /> All done</>
-            : <><span className="cb-stepno">Step {Math.min(session.step_index + 1, total)}/{total}</span> {step!.title}</>}
+            : <><span className="cb-stepno">Step {Math.min(session.step_index + 1, total)}/{total}</span>
+                <span className="cb-steptitle">{step!.title}</span></>}
         </div>
       )}
 

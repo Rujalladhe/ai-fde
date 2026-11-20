@@ -58,8 +58,10 @@ class Settings(BaseSettings):
     # the pointer appears when the customer is confused, asks where, clicks wrong, looks around or gets stuck.
     pointer_always: bool = False
     # Short Murf clips ("Yes, that's it!") played by the meeting page itself, ~0.1 s after a right click, while the
-    # next instruction is on its way through Agora (session/clips.py). Needs MURF_API_KEY.
-    instant_clips: bool = True
+    # next instruction is on its way through Agora (session/clips.py). Needs MURF_API_KEY. Off (Rujal, 2026-11-20,
+    # call 8e9b1b94: "another AI voice comes in, it sounds different"): every word goes through the call's own voice,
+    # the reaction and the next action as one line ("Nice. Click Models."), ~0.7 s later but never two voices.
+    instant_clips: bool = False
     # Screen reading: "auto" = Apple Vision on macOS (fast, exact; build with scripts/build_macocr.sh) else RapidOCR;
     # "apple" or "rapid" to force one. ocr_languages: Apple Vision recognition languages, comma-separated.
     ocr_engine: str = "auto"

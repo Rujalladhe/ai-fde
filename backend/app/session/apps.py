@@ -125,6 +125,8 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
     else:
         from ..ws import hub
         await hub.publish(sid, "clear_tab", {"ts": time.time()})  # they're there: the red tab mark goes
+        if step.get("actions"):
+            return            # one action at a time: session/walk.py reacts to arriving here ("Nice. Click ...")
         key = (sess.get("step_index", 0), app_id, "ok")
         if key in m["said"]:
             return
@@ -168,6 +170,8 @@ async def _page(sid: str, app_id: str, url: str) -> None:
         return
     m = _last.setdefault(sid, {"app": app_id, "ts": 0.0, "said": set()})
     need = step.get("url")
+    if step.get("actions"):
+        need = None           # one action at a time: its own action takes them to the right page ("Click Models.")
     if need and need not in url:
         key = (idx, "page", url.split("?")[0], url.split("tab=")[-1][:20] if "tab=" in url else "")
         if key in m["said"] or sid in watcher._busy:

@@ -160,12 +160,17 @@ async def test_instruct_tool_sets_the_watch_conversationally(log):
 
 async def test_guide_steps_are_drawn_with_a_step_counter(log, monkeypatch):
     monkeypatch.setattr(get_settings(), "pointer_always", True)
+    from app.session import apps
     sid = await _call()
+    _tabs(sid)
+    await apps.on_url(sid, "agora-console", "https://console.agora.io/agents")    # on Agora, the Agents list
+    actions.mem(sid).tabs[2]["url"] = "https://console.agora.io/agents"
     await tools.run_tool(sid, "select_guide", {"guide_id": "agora-murf-hindi-fix"})
     e = expect.current(sid)
-    assert e and e.source == "step" and e.kind == "url" and e.value == "tab=models"
+    # One action at a time: Agora is open and Agents too (the address), so the bot is the first thing left to do.
+    assert e and e.source == "walk" and e.kind == "click" and e.value == "PizzaCo Hindi Bot"
     point = pub(log, "point")[-1]
-    assert point["target"].startswith("Models") and point["step"].startswith("Step 1 of")
+    assert point["target"] == "PizzaCo Hindi Bot" and point["step"].startswith("Step 1 of")
 
 
 async def test_conversational_by_default_guide_steps_not_drawn(log):
@@ -188,12 +193,18 @@ async def test_help_ladder(log, monkeypatch):
     assert not pub(log, "nudge") and not pub(log, "point")             # conversational: nothing drawn yet
     await state.update(sid, {"transcript": []})
     e.set_at = t.ai_end = time.time() - 11
+    await expect.tick(sid)                                              # 7 s of no talk and no clicks
+    assert any(x[0] == "speak" and x[1] == "Are you there?" for x in log)
+    assert not pub(log, "point")
+    from app.session import observer
+    observer.mem(sid).last_remark = 0
+    await state.update(sid, {"transcript": []})
+    e.set_at = t.ai_end = time.time() - 11
     await expect.tick(sid)                                              # stuck: now it's shown, and said
     assert any(x[0] == "speak" and x[1].startswith("Let me show you on your screen: the red circle. Click Voice")
                for x in log)
     assert pub(log, "point")[-1]["target"] == "Voice Library"
     e.set_at = t.ai_end = time.time() - 21
-    from app.session import observer
     observer.mem(sid).last_remark = 0
     await state.update(sid, {"transcript": []})                            # (its last line has finished)
     await expect.tick(sid)
@@ -398,7 +409,8 @@ async def test_quiet_customer_the_ai_takes_the_lead(log, monkeypatch):
     talk.get(sid).customer_end = 0
     await expect.drive(sid)
     spoken = [x[1] for x in log if x[0] == "speak"]
-    assert spoken and spoken[-1].startswith("Let's continue. Open PizzaCo Hindi Bot")
+    # One action at a time: the first one not done yet (no tabs known: open Agora Console), not the whole step.
+    assert spoken and spoken[-1] == "Let's continue. Now open Agora Console, console.agora.io."
     assert expect.current(sid) is not None                             # and it's drawn + watched for
     await expect.drive(sid)                                            # not again after its own line right away
     assert len([x for x in log if x[0] == "speak"]) == 1
@@ -524,7 +536,15 @@ async def test_hand_on_the_mouse_keeps_the_ai_quiet(log):
     e.set_at = talk.get(sid).ai_end = time.time() - 30
     e.level = 1
     await expect.tick(sid)
-    assert not [x for x in log if x[0] == "speak"]
+    # Rujal (8e9b1b94): no talk and no clicks for 7 s -> "Are you there?", even with the mouse moving. The help ladder
+    # itself stays quiet while their hand is busy.
+    assert [x[1] for x in log if x[0] == "speak"] == ["Are you there?"]
+    from app.session import observer
+    observer.mem(sid).last_remark = 0
+    await state.update(sid, {"transcript": []})
+    e.set_at = talk.get(sid).ai_end = time.time() - 30
+    await expect.tick(sid)
+    assert [x[1] for x in log if x[0] == "speak"] == ["Are you there?"]     # asked once; nothing more while busy
     await actions.on_act(sid, {"kind": "idle", "busy_ms": 500})
     assert not actions.busy(sid)
 

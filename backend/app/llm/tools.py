@@ -270,7 +270,9 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
         return {"level": 4, "note": "Three tries done. Offer to bring in a person. If they agree, call call_human."}
 
     if name == "instruct":
-        from ..session import expect  # local import: avoid cycle
+        from ..session import expect, voice  # local import: avoid cycle
+        if voice.stream_dropped():
+            return {"ok": False, "note": "This reply wasn't said (something newer was): nothing to watch for."}
         try:
             e = await expect.from_ai(sid, str(args.get("expect", "")), str(args.get("value", "")),
                                      target=str(args.get("target", "") or ""), say=str(args.get("_said", "") or ""),

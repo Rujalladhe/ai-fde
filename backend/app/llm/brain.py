@@ -258,6 +258,12 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         out.append(chunk)
         yield chunk
     reply = "".join(out)
+    from ..session import voice as _voice  # local import: avoid cycle
+    if _voice.stream_dropped():
+        # Spoken by say_stream and dropped part-way (out of date): only what was actually said is on screen.
+        reply = " ".join(_voice.stream_state()["said"])
+        if not reply.strip():
+            return
     await state.add_transcript(sid, "ai", reply)
     from ..session import expect  # local import: avoid cycle
     cur = expect.current(sid)
@@ -439,7 +445,9 @@ async def _confirm_turn(sid: str, sess: dict, user_text: str, messages: list[dic
         if not sess.get("screen_shared"):
             line = "Great, let's fix it together. First, please share your screen: click Present now, at the bottom."
         elif step:
-            line = f"Great, let's fix it together. {spoken(step)}"
+            if step.get("actions"):
+                await state.point_at_step(sid)          # one action at a time: wait for the first one not done yet
+            line = f"Great, let's fix it together. {spoken(step, sid)}"
         else:
             line = "Great, let's fix it together."
         return await i18n.translate(line, sess.get("language")), messages
@@ -467,7 +475,8 @@ async def _intent_turn(sid: str, sess: dict, intent: str, messages: list[dict]) 
         await state.add_event(sid, "intent", "Customer asked to wait: the AI gives them time")
         return await intents.line("wait", lang), messages
     if intent == "confused":
-        what = (step or {}).get("simpler_hint") or (e.say if e else "") or (spoken(step) if step else "")
+        what = (e.say if e and e.source == "walk" else "") or (step or {}).get("simpler_hint") or \
+            (e.say if e else "") or (spoken(step, sid) if step else "")
         if not what:
             return "", messages
         if not i18n.is_english(lang) and (step or {}).get("simpler_hint"):
@@ -488,6 +497,27 @@ async def _intent_turn(sid: str, sess: dict, intent: str, messages: list[dict]) 
 
 
 _SENT_END = re.compile(r"[.!?।](?=\s|$)")
+
+# One action per instruction (Rujal, 8e9b1b94: "Now open the Models tab, then the sliders icon on the Murf row."):
+# a sentence that joins two actions says only the first; the next comes once they've done it.
+_VERBS = r"(?:click|tap|press|open|close|select|choose|pick|go|switch|type|enter|set|change|copy|paste|scroll|find|turn)"
+# ", then ..." / "and then ..." always start a second action; a bare "then" / "and" only before an action word.
+_JOIN = re.compile(r"(?:\s*[,;]\s*(?:and\s+)?then|\s+and\s+then)\s+|(?:\s+then|\s*,?\s+and)\s+(?=" + _VERBS +
+                   r"\b)", re.I)
+_HAS_VERB = re.compile(r"\b" + _VERBS + r"\b", re.I)
+
+
+def _one_action(sentence: str) -> str:
+    """'Open PizzaCo Hindi Bot, then click Models.' -> 'Open PizzaCo Hindi Bot.' (only when both halves are actions:
+    'Okay, click Models.' and 'Voice and Locale' stay as they are)."""
+    m = _JOIN.search(sentence)
+    if not m:
+        return sentence
+    head = sentence[:m.start()].rstrip(" ,;")
+    if not head or not _HAS_VERB.search(head):
+        return sentence
+    tail = sentence[len(sentence.rstrip()):] or " "
+    return head + "." + tail
 
 
 def _cap(spoken: str, text: str, max_sentences: int) -> tuple[str, bool]:
@@ -547,7 +577,7 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
                         if capped:
                             continue
                         for sentence in sentences.feed(event.text):
-                            piece, capped = _cap(spoken, sentence, max_sentences)
+                            piece, capped = _cap(spoken, _one_action(sentence), max_sentences)
                             if piece:
                                 spoken += piece
                                 yield piece
@@ -557,7 +587,7 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
             if not capped:
                 rest = sentences.flush()
                 if rest:
-                    piece, capped = _cap(spoken, rest, max_sentences)
+                    piece, capped = _cap(spoken, _one_action(rest), max_sentences)
                     if piece:
                         spoken += piece
                         yield piece

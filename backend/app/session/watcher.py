@@ -214,8 +214,8 @@ async def _say_next(sid: str, text: str) -> None:
     # plays them at once (~0.1 s); otherwise Agora speaks them (~1 s). The guide moving on outranks everything else
     # that wanted to speak about this moment (voice.claim).
     voice.claim(sid, voice.P_STEP, "step")
-    if _after_click(sid):
-        await voice.say_fast(sid, _OPENER.sub("", text), interrupt=False)    # right after the thank-you
+    if _after_click(sid) and clips.enabled():
+        await voice.say_fast(sid, _OPENER.sub("", text), interrupt=False)    # right after the thank-you clip
     elif await voice.cut_in(sid):
         # They did it while the AI was still explaining it: it stopped mid-sentence, now it reacts and moves on.
         await voice.say_fast(sid, f"{CAUGHT[0]} {_now(_OPENER.sub('', text))}".strip(), interrupt=True)
@@ -240,8 +240,12 @@ async def _switch_to(sid: str, step: dict) -> str:
     return f"Now in {name}: "
 
 
-def spoken(step: dict) -> str:
-    """What the AI says for a step: the short form (a few words), else the full instruction."""
+def spoken(step: dict, sid: str | None = None) -> str:
+    """What the AI says for a step: the short form (a few words), else the full instruction. A step with single
+    actions (session/walk.py): only the action being waited for, never the whole step at once."""
+    if sid and step.get("actions"):
+        from . import walk  # local import: avoid cycle
+        return walk.line_for(sid, step)
     return step.get("short") or step["instruction"]
 
 
@@ -304,6 +308,11 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
         if nxt.get("test_id") and not nxt.get("success_text") and not nxt.get("check"):
             await _say_next(sid, f"{_ok(sid)}{already}{_test_intro(nxt)}")
             await _test_and_finish(sid, nxt_i, guide)
+            return
+        if nxt.get("actions"):
+            # One action at a time (session/walk.py): the next step's first action not done yet, which may be the
+            # tab to open ("Open murf.ai in a new tab."). point_at_step (in advance_if) already waits for it.
+            await _say_next(sid, f"{_ok(sid)}{already}{spoken(nxt, sid)}")
             return
         switch = await _switch_to(sid, nxt)
         if switch.startswith("Now open"):

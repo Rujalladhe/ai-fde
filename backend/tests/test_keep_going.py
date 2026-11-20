@@ -110,8 +110,9 @@ async def test_an_empty_follow_up_never_leaves_the_call_silent(said, monkeypatch
         if len(said) >= 2:
             break
         await asyncio.sleep(0.1)
-    assert said[0] in clips.ACKS["en"]
-    assert said[-1] == "Open PizzaCo Hindi Bot, then the Models tab."     # carried on with the step
+    # One action at a time (session/walk.py): the reaction and the step's own next action, as one line.
+    assert any(said[-1].startswith(a + " ") for a in clips.ACKS["en"])
+    assert said[-1].endswith("Now open Agora Console, console.agora.io.")
 
 
 async def test_opening_asks_to_open_the_app_first(said):

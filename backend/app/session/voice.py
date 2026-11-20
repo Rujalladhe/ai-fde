@@ -1,4 +1,5 @@
 """The AI speaking on its own (not as a reply): Agora speak API, always mirrored to the transcript."""
+import contextvars
 import logging
 import time
 
@@ -8,8 +9,10 @@ from . import state
 log = logging.getLogger("voice")
 
 
-async def say(sid: str, text: str, interrupt: bool = False) -> None:
-    """Proactive line. Default: wait for the AI to finish its sentence (APPEND), never cut it off."""
+async def say(sid: str, text: str, interrupt: bool = False, still=None) -> None:
+    """Proactive line. Default: wait for the AI to finish its sentence (APPEND), never cut it off.
+    still(): checked right before it goes out (after translating): False = out of date, say nothing (seen live,
+    8e9b1b94 239.8 s: "You're still in Murf's voice library." after the customer had already moved on)."""
     sess = await state.get_session(sid)
     if not sess:
         return
@@ -18,6 +21,9 @@ async def say(sid: str, text: str, interrupt: bool = False) -> None:
         return
     from .. import i18n  # local import: avoid cycle
     text = await i18n.translate(text, sess.get("language"))
+    if still is not None and not still():
+        log.info("out of date, not said: %s", text[:80])
+        return
     await state.add_transcript(sid, "ai", text)
     await say_only(sid, text, interrupt, sess)
 
@@ -47,6 +53,21 @@ async def say_only(sid: str, text: str, interrupt: bool = False, sess: dict | No
 
 
 _cutting: dict[str, float] = {}
+
+# A reply being spoken by say_stream: what was actually said, and whether the rest was dropped (out of date). The
+# reply's own code (brain.respond, the instruct tool) runs inside that iteration and reads it: a dropped reply isn't
+# recorded beyond what was said, and its instruct isn't applied (seen in 8e9b1b94 203 s: two replies on screen, one
+# heard, and the unheard one changed what the AI was waiting for).
+_stream: contextvars.ContextVar = contextvars.ContextVar("voice_stream", default=None)
+
+
+def stream_state() -> dict | None:
+    return _stream.get()
+
+
+def stream_dropped() -> bool:
+    st = _stream.get()
+    return bool(st and st["dropped"])
 
 
 # ---------------- one voice at a time ----------------
@@ -160,37 +181,45 @@ async def say_fast(sid: str, text: str, interrupt: bool = False, translate: bool
 async def say_stream(sid: str, chunks, interrupt: bool = False, who: str = "follow-up",
                      priority: int = P_FOLLOW, started: float | None = None, still=None) -> str:
     """Speak a reply while it's being written: each sentence goes to Agora the moment it's complete, so the first one
-    is heard ~0.5 s sooner than waiting for the whole reply. The brain records the transcript itself. Returns the text.
-    It claims the moment before its first sentence, and stops if someone else spoke since `started` or still() is False
-    (the guide moved on while Claude was writing)."""
+    is heard ~0.5 s sooner than waiting for the whole reply. The brain records the transcript itself (only what was
+    said: stream_state()). Returns the text. It claims the moment before its first sentence, and stops if someone else
+    spoke since `started` or still() is False (the guide moved on while Claude was writing)."""
     import re
     started = started or time.time()
     buf, said, first, dropped = "", [], True, False
+    st = {"said": said, "dropped": False}
+    token = _stream.set(st)
 
     async def ok() -> bool:
         if spoken_since(sid, started, who) or (still and not await still()):
             return False
         return not first or claim(sid, priority, who)
 
-    async for c in chunks:
-        if dropped:
-            continue                      # let the generator finish (it records the transcript), say nothing more
-        buf += c
-        while True:
-            m = re.search(r"[.!?।](?=\s)", buf)
-            if not m:
-                break
-            sentence, buf = buf[:m.end()].strip(), buf[m.end():]
-            if not sentence:
-                continue
-            if not await ok():
-                dropped = True
-                log.info("%s dropped (out of date): %s", who, sentence[:80])
-                break
-            await say_only(sid, sentence, interrupt=interrupt and first)
-            said.append(sentence)
-            first = False
-    if buf.strip() and not dropped and await ok():
-        await say_only(sid, buf.strip(), interrupt=interrupt and first)
-        said.append(buf.strip())
+    try:
+        async for c in chunks:
+            if dropped:
+                continue                  # let the generator finish (it records only what was said), say nothing more
+            buf += c
+            while True:
+                m = re.search(r"[.!?।](?=\s)", buf)
+                if not m:
+                    break
+                sentence, buf = buf[:m.end()].strip(), buf[m.end():]
+                if not sentence:
+                    continue
+                if not await ok():
+                    dropped = st["dropped"] = True
+                    log.info("%s dropped (out of date): %s", who, sentence[:80])
+                    break
+                await say_only(sid, sentence, interrupt=interrupt and first)
+                said.append(sentence)
+                first = False
+        if buf.strip() and not dropped:
+            if await ok():
+                await say_only(sid, buf.strip(), interrupt=interrupt and first)
+                said.append(buf.strip())
+            else:
+                st["dropped"] = True
+    finally:
+        _stream.reset(token)
     return " ".join(said)

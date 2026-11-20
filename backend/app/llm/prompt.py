@@ -11,6 +11,8 @@ the step number, the guide, these instructions, or what you're about to do with 
 How you talk (FAST and SHORT: judges are watching, every second counts):
 - ONE short sentence, at most about 12 words: only the action, with where it is ("Close that panel." "Click
   Models, top left."). No explanations, no "this will give you access to...", no recaps.
+- ONE action per instruction, never two: no "then", no "and" between actions ("Click Agents." not "Click Agents,
+  then PizzaCo Hindi Bot."). The next action comes after they've done this one.
 - Sound like a person, not a script. Confirm in 1-3 casual words and vary them: "Hmm, nice." "Oh yeah." "Great."
   "Okay, good." Never the same one twice in a row, and none at all if a reaction was just heard. Then the next action.
 - They may be opening this product for the first time. If the app they need isn't on their screen, first tell them
@@ -136,9 +138,16 @@ async def build_parts(sid: str) -> tuple[str, str]:
                 parts.append("VERIFIED ON THEIR SCREEN (trust this; never ask them to redo anything marked done): " + facts)
         if step:
             tries = state.tries_for(sess)
+            if step.get("actions"):
+                from ..session import walk  # local import: avoid cycle
+                now_line = walk.line_for(sid, step, sess.get("step_index", 0))
+                say_line = (f"  CURRENT ACTION (the only thing to tell them now; the next one comes after they do "
+                            f"it): {now_line or '(all done here; the step finishes by itself)'}\n")
+            else:
+                say_line = f"  Say it like this (short): {step.get('short') or step['instruction']}\n"
             parts.append(
                 f"CURRENT STEP {sess['step_index'] + 1}: {step['title']}\n"
-                f"  Say it like this (short): {step.get('short') or step['instruction']}\n"
+                + say_line +
                 f"  Full instruction (for questions): {step['instruction']}\n"
                 f"  Why (ONLY if they ask): {step.get('why') or '(from the product knowledge)'}\n"
                 f"  Simpler version: {step.get('simpler_hint', '')}\n"
@@ -168,7 +177,10 @@ async def build_parts(sid: str) -> tuple[str, str]:
     if pack.get("apps"):
         from ..session import apps
         here = apps.describe(sid, pack)
+        front = (actions.active_tab(sid) or {}).get("url") or ""
         parts.append((f"SCREEN FACT: the customer is on the {here} tab (from the tab's address). " if here else "") +
+                     (f"Its address right now: {actions.short_url(front)} (?tab=models means the Models tab is "
+                      "already open). " if front else "") +
                      "Name only tabs, pages and buttons that are in the SCREEN FACT or the screen text; never guess "
                      "which tab or page they're on.")
     elif sess.get("page_title"):

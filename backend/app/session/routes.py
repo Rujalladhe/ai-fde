@@ -561,6 +561,8 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
                     if sess and isinstance(msg["snap"].get("url"), str) and _in_front(sid, msg["snap"]["url"]):
                         from . import apps   # which app's tab just came to the front: ~0.2 s after the switch
                         fire(apps.on_url(sid, sess["pack_id"], msg["snap"]["url"]))
+                        from . import walk
+                        fire(walk.on_page(sid, msg["snap"]["url"]))
                         fire(expect.on_event(sid, {"type": "url", "active": True,
                                                    "tab": {"url": msg["snap"]["url"], "title": msg["snap"].get("title", "")}}))
                 elif msg.get("type") == "recorded" and isinstance(msg.get("action"), dict):
@@ -583,6 +585,9 @@ def _in_front(sid: str, url: str) -> bool:
 async def _on_pointed_click(sid: str, target: str) -> None:
     """They clicked the very thing we drew the pointer on."""
     await actions.record(sid, "click", f"clicked '{target}' (the button we pointed at)", {"label": target})
+    from . import walk
+    if await walk.on_click(sid, target, True, pointed=True):
+        return                                   # a step's single actions: right, ahead or wrong, said at once
     if await expect.on_event(sid, {"type": "click", "label": target, "nav": True}):
         return                                   # the AI's own instruction: expect.py reacts
     await pinpoint.on_click(sid, target)
@@ -592,7 +597,10 @@ async def _on_act(sid: str, msg: dict) -> None:
     ev = await actions.on_act(sid, msg)
     if not ev:
         return
+    from . import walk
     if ev["type"] == "click":
+        if await walk.on_click(sid, ev["label"], ev["nav"], ev.get("role", ""), pointed=bool(msg.get("pointed"))):
+            return                               # a step's single actions: right, ahead or wrong, said at once
         if msg.get("pointed") and isinstance(msg.get("target"), str):
             if await expect.on_event(sid, {"type": "click", "label": msg["target"][:200], "nav": True}):
                 return
@@ -618,6 +626,8 @@ async def _on_act(sid: str, msg: dict) -> None:
     if ev["type"] == "dialog_closed":
         from . import keyframes
         await keyframes.capture(sid, "popup closed")
+    if ev["type"] == "typed" and await walk.on_typed(sid, ev.get("field", ""), ev.get("value", "")):
+        return
     await expect.on_event(sid, ev)
 
 
@@ -628,6 +638,8 @@ async def _on_tab(sid: str, sess: dict | None, msg: dict) -> None:
     await expect.on_event(sid, ev)
     tab = ev.get("tab") or {}
     if sess and ev["type"] in ("tab_active", "url") and ev.get("active", True) and tab.get("url"):
+        from . import walk   # the tab or page a step's action asked for: react and say the next one
+        await walk.on_page(sid, tab["url"])
         from . import apps   # tab events carry the address at once: the fastest "you're on Murf" there is
         await apps.on_url(sid, sess["pack_id"], tab["url"])
 
