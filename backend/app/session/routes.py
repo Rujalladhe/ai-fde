@@ -648,6 +648,8 @@ async def _on_tab(sid: str, sess: dict | None, msg: dict) -> None:
         return
     await expect.on_event(sid, ev)
     tab = ev.get("tab") or {}
+    if ev["type"] in ("tab_active", "url") and ev.get("active", True):
+        fire(expect.new_tab(sid, tab))          # a blank new tab while a site is awaited: "Now type murf.ai ..."
     if sess and ev["type"] in ("tab_active", "url") and ev.get("active", True) and tab.get("url"):
         from . import walk   # the tab or page a step's action asked for: react and say the next one
         await walk.on_page(sid, tab["url"])

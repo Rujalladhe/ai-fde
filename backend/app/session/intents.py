@@ -40,6 +40,20 @@ _NO = re.compile(
     r"(?:नहीं|नही|ना|गलत|अलग)" + _DEVA_END + ")", re.I)
 
 
+# "Guide me through the arrows" / "visually, like with arrows" / "can you show me" / "dikha ke batao" / "तीर से
+# बताओ": they want to SEE each step. Any length of sentence (b1ec54af: ten words, so the short-phrase check missed it).
+_VISUAL = re.compile(
+    r"\barrows?\b|\bvisual(ly)?\b|\bshow\s+me\b|\bshow\s+(it|that|where)\b|\bpoint\s+(me|it|out|at|to)\b|"
+    r"\bpin\s*point|\bhighlight|\bmark\s+it\b|\bcircle\s+it\b|"
+    r"\bdikha(o|iye|ke|kar|na|\s*do)?\b|\bdikhao\b|\bpoint\s*(kar|karo|kariye|kijiye|kar\s*do)\b|"
+    r"तीर|एरो|दिखा(ओ|इए|\s*के|\s*दो|कर)?|हाइलाइट|निशान|पॉइंट|पोइंट", re.I)
+
+
+def wants_visual(text: str) -> bool:
+    """They asked to be shown on their screen (arrows, pointing, highlighting), in any words."""
+    return bool(_VISUAL.search(text or ""))
+
+
 def words(text: str) -> int:
     return len((text or "").split())
 

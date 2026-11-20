@@ -46,6 +46,9 @@ _last_said: dict[str, tuple[int, int, float]] = {}   # sid -> (step, action, whe
 SAME_LINE_S = 5.0
 FRESH_FRAME_S = 6.0
 _locks: dict[str, asyncio.Lock] = {}
+# The page when the action being waited for was set: (step, action, address, the boxes on it). A box that shows up
+# later means the panel opened (by an icon click the extension couldn't name); used by seen_on_page().
+_set_page: dict[str, tuple[int, int, str, frozenset]] = {}
 
 
 def _lock(sid: str) -> asyncio.Lock:
@@ -61,6 +64,7 @@ def forget(sid: str) -> None:
     _locks.pop(sid, None)
     _page_url.pop(sid, None)
     _looked.pop(sid, None)
+    _set_page.pop(sid, None)
 
 
 def of(step: dict | None) -> list[dict]:
@@ -372,6 +376,8 @@ def _set(sid: str, c: dict) -> None:
     """Where we are, kept in the session too: a server reload mid-call (seen live, 8cdfcfff 175 s) must not send them
     back to an action they've already done."""
     _cur[sid] = c
+    fields = frozenset(it["field"] for it in page_items(sid) if it.get("field"))
+    _set_page[sid] = (c.get("step", -1), c.get("i", -1), page_sig(sid), fields)
     fire(state.update(sid, {"walk": c}, publish=False))
 
 
@@ -479,9 +485,17 @@ async def _say_of(sid: str, sess: dict, a: dict) -> str:
         if not actions.tabs_known(sid):                 # can't see their tabs: one action, not "go there, or open"
             app = next((x for x in pack.get("apps") or [] if x["id"] == a["app"]), {})
             name, url = app.get("name", a["app"]), app.get("url", "")
-            return f"Now open {name}, {url}." if url else f"Go to the {name} tab."
+            return (f"Now open {name}, {url}, in a new tab: the plus sign at the top of your browser." if url
+                    else f"Go to the {name} tab, at the top of your browser.")
         return apps.go_line(sid, pack, a["app"])
-    return a.get("say", "")
+    say = a.get("say", "")
+    if a.get("click") or a.get("pick"):
+        # Where it is, from their page ("Click PizzaCo Hindi Bot, in the middle of the page."), unless the line
+        # already says (Rujal: "it expects the person to know: left side, right side, it should say it in detail").
+        # Guide lines are English and translated as they're said, so this works in every language.
+        from ..vision import dom  # local import: avoid cycle
+        say = dom.add_place(say, dom.place(sid, _label(a)))
+    return say
 
 
 async def _expect(sid: str, sess: dict, guide: dict, idx: int, a: dict, say: str):
@@ -783,13 +797,63 @@ async def on_snapshot(sid: str) -> None:
     """A new view of their page. While the awaited button is missing (another project), the page itself says when it's
     fixed: choosing a project in a dropdown isn't reported as a click (the extension skips dropdown options)."""
     c = _cur.get(sid)
-    if not c or not c.get("missing") or sid in _checking:
+    if not c or sid in _checking:
         return
     _checking.add(sid)
     try:
-        await _missing_check(sid, c["step"], c["i"], 0.0)
+        if c.get("missing"):
+            await _missing_check(sid, c["step"], c["i"], 0.0)
+        else:
+            await seen_on_page(sid)
     finally:
         _checking.discard(sid)
+
+
+async def seen_on_page(sid: str) -> bool:
+    """Done on their page although no click or typing was reported, so they never have to say "done" (Rujal: "the AI
+    should figure out it has been done and move forward, immediately"): the box already says what to type (a choice
+    in a dropdown isn't reported), the panel to close is gone (its X is an icon with no text), or the box the next
+    action types into has just appeared (the icon that opens the panel). Only on the page where it was asked."""
+    c = _cur.get(sid)
+    at = _set_page.get(sid)
+    if not c or c.get("missing") or c.get("back") or not at or at[:2] != (c.get("step"), c.get("i")) \
+            or page_sig(sid) != at[2]:
+        return False                                    # (cheap checks first: this runs on every view of the page)
+    w = await walking(sid)
+    if not w:
+        return False
+    sess, guide, step, idx = w
+    acts = of(step)
+    from . import apps, expect  # local import: avoid cycle
+    async with _lock(sid):
+        c = current(sid, idx)
+        if not c or c.get("missing") or c.get("back") or c["i"] >= len(acts) or _set_page.get(sid) != at:
+            return False
+        i = c["i"]
+        a = acts[i]
+        if a.get("app") or (step.get("app") and apps.current(sid) not in (None, step["app"])):
+            return False                                # tabs and apps: on_page / apps.py
+        items = page_items(sid)
+        if not items:
+            return False
+        done = False
+        if a.get("while_seen"):
+            # The panel is closed only when its words are nowhere on the page: scrolled down inside it, its title is
+            # out of view but the panel is still open. Only from the page's own text (the extension), not OCR.
+            from ..vision import dom  # local import: avoid cycle
+            snap = dom._snap.get(sid)
+            if snap and snap.get("items") is items:
+                done = not seen(items + (snap.get("offscreen") or []), a["while_seen"])
+        elif a.get("type"):
+            done = await _done_now(sid, a)
+        elif (a.get("click") or a.get("pick")) and i + 1 < len(acts) and acts[i + 1].get("type"):
+            f = acts[i + 1]["type"].partition("=")[0].strip()
+            done = bool(f) and f != "*" and field_value(items, f) is not None and \
+                not any(expect.label_match(x, f) for x in at[3])
+        if not done:
+            return False
+        await _advance(sid, sess, guide, step, idx, i + 1, "Seen on their page")
+        return True
 
 
 async def pinpoint_soon(sid: str, label: str) -> None:

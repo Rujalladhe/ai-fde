@@ -112,14 +112,15 @@ async def test_an_empty_follow_up_never_leaves_the_call_silent(said, monkeypatch
         await asyncio.sleep(0.1)
     # One action at a time (session/walk.py): the reaction and the step's own next action, as one line.
     assert any(said[-1].startswith(a + " ") for a in clips.ACKS["en"])
-    assert said[-1].endswith("Now open Agora Console, console.agora.io.")
+    assert said[-1].endswith("Now open Agora Console, console.agora.io, in a new tab: the plus sign at the top of your "
+                              "browser.")
 
 
 async def test_opening_asks_to_open_the_app_first(said):
     sid = await _call()
     _tabs(sid)                                          # only the meeting tab: no Agora Console yet
     await expect.after_share(sid)
-    assert said[-1] == "I can see your screen, but not Agora Console yet. Open console.agora.io in a new tab."
+    assert said[-1] == "I can see your screen, but not Agora Console yet. Let's open console.agora.io in a new tab: click the plus sign at the top of your browser, right after your last tab."
 
 
 async def test_next_app_not_open_asks_to_open_it_in_another_tab():
@@ -129,5 +130,7 @@ async def test_next_app_not_open_asks_to_open_it_in_another_tab():
     pack = await apps._pack("agora-console")
     guide = await state.get_guide(await state.get_session(sid))
     apps._last[sid] = {"app": "agora", "ts": time.time(), "said": set()}
-    assert await watcher._switch_to(sid, guide["steps"][2]) == "Now open Murf in another tab, murf.ai."
-    assert apps.go_line(sid, pack, "agora") == "Go to the Agora Console tab."
+    assert await watcher._switch_to(sid, guide["steps"][2]) == ("Now open murf.ai in a new tab: click the plus sign at the top of your browser, right after "
+                                                                "your last tab.")
+    assert apps.go_line(sid, pack, "agora") == \
+        "Go to the Agora Console tab: the second tab from the left, at the top of your browser."

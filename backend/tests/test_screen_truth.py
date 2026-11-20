@@ -79,7 +79,7 @@ async def test_after_sharing_the_meeting_tab_it_says_to_go_to_agora(said):
     sid = await _call()
     _tabs(sid, front="meet")
     await expect.after_share(sid)
-    assert said[-1] == "I can see your screen, but not Agora Console yet. Go to the Agora Console tab."
+    assert said[-1].startswith("I can see your screen, but not Agora Console yet. Go to the Agora Console tab: the ")
 
 
 async def test_after_share_replaces_a_stale_please_share_line(said):
@@ -141,6 +141,8 @@ async def test_where_is_it_on_the_meeting_page_is_not_pointed_at():
 def test_go_line():
     pack = {"apps": [{"id": "agora", "name": "Agora Console", "url": "console.agora.io"}]}
     sid = "go-line"
-    assert apps.go_line(sid, pack, "agora") == "Go to the Agora Console tab, or open console.agora.io in a new tab."
+    assert apps.go_line(sid, pack, "agora") == \
+        "Go to the Agora Console tab at the top of your browser, or open console.agora.io in a new tab."
     actions.on_tabs(sid, [{"id": 1, "title": "Google", "url": "https://google.com", "active": True, "windowId": 1}])
-    assert apps.go_line(sid, pack, "agora") == "Open console.agora.io in a new tab."
+    assert apps.go_line(sid, pack, "agora") == \
+        "Let's open console.agora.io in a new tab: click the plus sign at the top of your browser, right after your last tab."

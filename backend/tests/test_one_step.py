@@ -189,7 +189,8 @@ async def test_the_last_action_lets_the_step_say_whats_next_once(log):
 async def test_the_next_app_is_one_action_then_its_page(log):
     sid = await _call(2, MODELS)                   # step 3 happens in Murf; Agora is in front
     e = expect.current(sid)
-    assert e.kind == "tab_open" and walk.current(sid)["say"] == "Go to the Murf tab."
+    assert e.kind == "tab_open" and walk.current(sid)["say"].startswith("Go to the Murf tab: the ")
+    assert walk.current(sid)["say"].endswith("tab from the left, at the top of your browser.")
     log.clear()
     actions.on_tabs(sid, [{"id": 3, "title": "Murf", "url": "https://murf.ai/api/dashboard", "active": True,
                            "windowId": 1, "index": 2}])

@@ -9,6 +9,7 @@ mapping from page coordinates to screen-image pixels (for circles on the screens
 fallback (other apps, no extension) and as the check.
 """
 import logging
+import re
 import statistics
 import time
 
@@ -48,7 +49,7 @@ async def on_snapshot(sid: str, snap: dict) -> None:
         log.exception("bad snapshot")
         return
     _snap[sid] = {"ts": time.time(), "url": str(snap.get("url", ""))[:300], "title": str(snap.get("title", ""))[:200],
-                  "items": visible, "offscreen": off}
+                  "items": visible, "offscreen": off, "vw": _num(snap.get("vw")), "vh": _num(snap.get("vh"))}
     if not confirmed(sid):
         return
     prev = await ocr.latest_frame(sid)
@@ -138,6 +139,55 @@ def where(sid: str, target: str) -> str | None:
             if _key(it["text"]) == k or (len(k) >= 4 and k in _key(it["text"])):
                 return it.get("offscreen")
     return None
+
+
+def _num(v) -> float:
+    try:
+        return max(0.0, float(v))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+# Words that already say where something is: then nothing is added.
+PLACE_WORDS = re.compile(r"\b(left|right|top|bottom|middle|cent(er|re)|corner|menu|sidebar|header|footer|below|above|"
+                         r"under|underneath|next to|beside|panel|popup|pop-up|dialog|box that opened|row|column|"
+                         r"list|tab bar|address bar|toolbar|further down|scroll)\b", re.I)
+
+
+def place(sid: str, label: str) -> str:
+    """Where `label` is on their page, in words a first-time user can follow ("in the menu on the left", "at the top
+    right", "in the middle of the page"), from the page's own layout. '' when it isn't on the visible page.
+    Rujal (2026-11-20): "it expects the person to know; open, close, go left, go right: it should say it in detail"."""
+    snap = _snap.get(sid)
+    if not snap or time.time() - snap["ts"] > SNAP_MAX_AGE_S or not snap.get("vw") or not snap.get("vh"):
+        return ""
+    it = ocr.find_any(snap["items"], label, strict=True) if label else None
+    if not it:
+        return ""
+    x, y, w, h = it["box"]
+    cx, cy = (x + w / 2) / snap["vw"], (y + h / 2) / snap["vh"]
+    side = "left" if cx < 0.33 else "right" if cx > 0.67 else ""
+    if cy < 0.12:
+        return f"at the top {side}".strip()
+    if cy > 0.88:
+        return f"at the bottom {side}".strip()
+    if cx < 0.2:
+        return "in the menu on the left"
+    if cx > 0.75:
+        return "on the right side"
+    if cx < 0.33:
+        return "on the left side"
+    return "in the middle of the page"
+
+
+def add_place(line: str, where: str) -> str:
+    """'Click PizzaCo Hindi Bot.' + 'in the middle of the page' -> 'Click PizzaCo Hindi Bot, in the middle of the
+    page.' Unchanged when the line already says where, or nothing is known."""
+    line = (line or "").rstrip()
+    if not line or not where or PLACE_WORDS.search(line):
+        return line
+    end = line[-1] if line[-1] in ".!" else ""
+    return f"{line[:-1] if end else line}, {where}{end or '.'}"
 
 
 def states(sid: str) -> dict:

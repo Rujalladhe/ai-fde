@@ -166,7 +166,8 @@ async def test_steps_advance_on_the_screen_and_end_with_the_real_test(monkeypatc
     assert s["test_results"][-1]["passed"] and s["mode"] == "done"
     assert "Checking it now." in said  # (no second reaction right after one)
     assert any(t.startswith("It works!") for t in said)
-    assert all(len(t.split()) <= 14 for t in said), said                  # every line short
+    # Short, but saying where and how (Rujal 2026-11-20: "open, close, left side, right side: say it in detail").
+    assert all(len(t.split()) <= 20 for t in said), said
 
 
 async def test_knows_the_problem_from_the_first_word():
@@ -203,7 +204,7 @@ async def test_says_at_once_which_tab_they_are_on(monkeypatch):
     assert apps.from_text(pack, "TTS\nMurf only supports BYOK\nTTS params JSON\nRefine the preview voice") == "agora"
     assert apps.from_text(pack, "Code  File  Edit  Selection  View") is None          # some other app: say nothing
     await apps.on_url(sid, "agora-console", "https://murf.ai/api/dashboard")          # step 1 is in Agora
-    assert said == ["That's Murf. Go to the Agora Console tab, or open console.agora.io in a new tab."]
+    assert said == ["That's Murf. Go to the Agora Console tab at the top of your browser, or open console.agora.io in a new tab."]
     await apps.on_url(sid, "agora-console", "https://murf.ai/api/dashboard?x=1")      # same app: nothing new
     await apps.on_url(sid, "agora-console", "https://console.agora.io/agents")
     # The right tab for a step with single actions: apps.py stays quiet, session/walk.py reacts (test_one_step.py).

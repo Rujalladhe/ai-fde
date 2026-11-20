@@ -50,8 +50,9 @@ SCHEMAS = [
                    "'Voice ID=en-IN-aarav'): that text shows on their screen with a Copy button, so they paste it"},
          "target": {"type": "string", "description": "Exact visible text of what to circle on the page, if it differs "
                     "from value (e.g. the Save button for a text expectation). Leave empty for tab instructions."},
-         "then_say": {"type": "string", "description": "Optional: the next short instruction to say the moment they've "
-                      "done it, if you already know it (in the language you're speaking)."}},
+         "then_say": {"type": "string", "description": "The next short instruction, with where it is, to say the "
+                      "instant they've done this one (in the language you're speaking), so there's no wait: fill it "
+                      "whenever you know what comes next. Leave it empty only if you must see the result first."}},
         ["expect", "value"]),
     _fn("recall_screen", "Look back at what was on the customer's screen earlier in this call (screen memory): when "
         "and where something was seen, or what the screen showed before they clicked. Returns the best-matching moments.",

@@ -410,7 +410,8 @@ async def test_quiet_customer_the_ai_takes_the_lead(log, monkeypatch):
     await expect.drive(sid)
     spoken = [x[1] for x in log if x[0] == "speak"]
     # One action at a time: the first one not done yet (no tabs known: open Agora Console), not the whole step.
-    assert spoken and spoken[-1] == "Let's continue. Now open Agora Console, console.agora.io."
+    assert spoken and spoken[-1] == ("Let's continue. Now open Agora Console, console.agora.io, in a new tab: the plus "
+                                     "sign at the top of your browser.")
     assert expect.current(sid) is not None                             # and it's drawn + watched for
     await expect.drive(sid)                                            # not again after its own line right away
     assert len([x for x in log if x[0] == "speak"]) == 1

@@ -257,7 +257,9 @@ async def _switch_to(sid: str, step: dict) -> str:
     name = apps.name_of(pack, step["app"])
     if not apps.is_open(sid, pack, step["app"]):
         url = next((a.get("url", "") for a in pack.get("apps") or [] if a["id"] == step["app"]), "")
-        return f"Now open {name} in another tab, {url}." if url else f"Now open {name} in another tab."
+        # (in detail: how to open a tab; once it's open, expect.new_tab says what to type there)
+        return (f"Now open {url} in a new tab: click the plus sign at the top of your browser, right after your last "
+                "tab." if url else f"Now open {name} in a new tab, with the plus sign at the top of your browser.")
     return f"Now in {name}: "
 
 

@@ -91,6 +91,7 @@ class Expect:
     checks: int = 0
     there: bool = False           # "Are you there?" already asked for this instruction
     before: dict | None = None    # keyframe: the screen when the instruction was given
+    new_tab_said: bool = False    # "Now type murf.ai at the top ..." already said for this instruction
 
 
 _cur: dict[str, Expect] = {}
@@ -114,12 +115,14 @@ def forget(sid: str) -> None:
     _cur.pop(sid, None)
     _wrong_at.pop(sid, None)
     _visual_left.pop(sid, None)
+    _always.discard(sid)
+    _always_read.discard(sid)
 
 
 def visual(sid: str) -> bool:
-    """Draw instructions on their screen right now? (always, or because they needed it a moment ago)"""
+    """Draw instructions on their screen right now? (always, they asked to be shown, or they needed it a moment ago)"""
     e = current(sid)
-    return get_settings().pointer_always or _visual_left.get(sid, 0) > 0 or bool(e and e.shown)
+    return get_settings().pointer_always or sid in _always or _visual_left.get(sid, 0) > 0 or bool(e and e.shown)
 
 
 def normalize(kind: str) -> str:
@@ -236,7 +239,7 @@ async def set_expect(sid: str, kind: str, value: str, *, target: str = "", say: 
     await hub.publish(sid, "expect", {"kind": kind, "value": value, "text": describe(e), "source": source,
                                       "ts": e.set_at})
     left = _visual_left.get(sid, 0)
-    if show and (get_settings().pointer_always or left > 0):
+    if show and (get_settings().pointer_always or left > 0 or await drawing_all(sid)):
         if left > 0:
             _visual_left[sid] = left - 1
         await _show(sid, e, old)
@@ -320,6 +323,36 @@ async def _hide(sid: str) -> None:
     pointer behind: seen live, an old arrow stayed on a button behind a popup)."""
     await hub.publish(sid, "unpoint", {"ts": time.time()})
     await hub.publish(sid, "clear_tab", {"ts": time.time()})
+
+
+# ---------------- "guide me through the arrows": every instruction drawn from now on ----------------
+# Rujal (b1ec54af 362 s and 520 s): "visually guide me, like with arrows" / "can you just guide me through the arrows"
+# got "Arrows are on the way." and nothing was drawn: the request wasn't recognised (too long for the quick check)
+# and Claude had nothing that turns arrows on. Now asking once draws the current instruction at once and every one
+# after it, for the rest of the call.
+_always: set[str] = set()
+_always_read: set[str] = set()
+
+
+async def show_always(sid: str) -> bool:
+    """They asked to be shown: from now on every instruction is drawn (arrow + red circle), the current one right now.
+    True if something was drawn now."""
+    first = sid not in _always
+    _always.add(sid)
+    if first:
+        await state.update(sid, {"visual": True}, publish=False)        # (kept across a server reload)
+        await state.add_event(sid, "intent", "Customer asked to be shown: every instruction is drawn from now on")
+    return await show_now(sid)
+
+
+async def drawing_all(sid: str) -> bool:
+    if sid in _always:
+        return True
+    if sid not in _always_read:
+        _always_read.add(sid)
+        if ((await state.get_session(sid)) or {}).get("visual"):
+            _always.add(sid)
+    return sid in _always
 
 
 async def show_now(sid: str, more: int = 1) -> bool:
@@ -416,6 +449,36 @@ def matches(e: Expect, ev: dict) -> bool:
         return t == "typed" and label_match(ev.get("field", ""), fld.strip()) and \
             (not want.strip() or _norm(want) in _norm(ev.get("value", "")))
     return False
+
+
+_NEW_TAB = re.compile(r"^((chrome|edge)://newtab|chrome-search://local-ntp|about:(newtab|blank))?/?$", re.I)
+
+
+async def new_tab(sid: str, tab: dict | None) -> None:
+    """They opened a new tab while the AI waits for a site ("Let's open murf.ai in a new tab: click the plus sign at
+    the top of your browser."): the next small step at once, what to type there. One action at a time, in detail."""
+    e = current(sid)
+    if not e or e.kind != "tab_open" or e.new_tab_said:
+        return
+    site = next((a for a in _alts(e.value) if "." in a and " " not in a), "")
+    if not site or not _NEW_TAB.match(((tab or {}).get("url") or "").strip()):
+        return
+    sess = await state.get_session(sid)
+    if not sess or sess.get("mode") not in LIVE or not sess.get("agent_id") or state.listening(sess):
+        return
+    from . import voice  # local import: avoid cycle
+    if not voice.claim(sid, voice.P_REACT, "new-tab"):
+        # The instruction itself was a moment ago (quick hands): once that moment has passed, if they're still on
+        # the blank tab, say it then.
+        await asyncio.sleep(voice.CLAIM_S)
+        still = actions.active_tab(sid) or {}
+        if current(sid) is not e or e.new_tab_said or not _NEW_TAB.match((still.get("url") or "").strip()) \
+                or not voice.claim(sid, voice.P_REACT, "new-tab"):
+            return
+    e.new_tab_said = True
+    await state.add_event(sid, "expect", f"A new tab is open: told them what to type there ({site})")
+    await voice.say(sid, f"Good. Now type {site} in the bar at the top of the new tab, and press Enter.",
+                    interrupt=True)
 
 
 async def on_event(sid: str, ev: dict) -> bool:
@@ -1005,6 +1068,11 @@ async def on_pause(sid: str, busy_ms: int) -> None:
             return
         did = actions.since(sid, max(e.set_at, e.checked_at))
         lang = sess.get("language") or "en"
+        if not did and e.source != "walk" and await _screen_changed(sid, e):
+            # Nothing was reported (an icon with no text, a choice in a dropdown), but their screen changed: check it
+            # anyway, so they never have to say "done" (seen live: "Yes. I've clicked it.", "I've clicked that row.",
+            # with no click in the timeline). A step's own actions check their page on every view (walk.seen_on_page).
+            did = ["(no click or typing was reported, but their screen changed)"]
         if not did:
             if busy_ms >= SEARCHING_MS and not e.shown and e.level < 2:
                 # Mouse moving around for a while, nothing clicked: they're looking for it. Show it.
@@ -1041,6 +1109,19 @@ async def on_pause(sid: str, busy_ms: int) -> None:
                                who="pause-check")
     except Exception:
         log.exception("pause check failed")
+
+
+_CLOCK = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")     # the menu bar's clock ("Fri20Nov5:29PM": OCR glues it)
+
+
+async def _screen_changed(sid: str, e: Expect) -> bool:
+    """Has their screen really changed since the instruction? (not just the clock in the menu bar)"""
+    from ..vision import ocr
+    frame = await ocr.latest_frame(sid)
+    if not frame or frame.get("ours") or not e.before:
+        return False
+    d = keyframes.diff(e.before.get("text", ""), frame.get("text", ""))
+    return len([x for x in d["added"] + d["removed"] if not _CLOCK.search(x)]) >= 2
 
 
 async def on_dialog(sid: str, title: str, labels: list[str]) -> None:

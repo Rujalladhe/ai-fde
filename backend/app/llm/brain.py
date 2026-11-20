@@ -18,7 +18,7 @@ from PIL import Image
 from ..config import get_settings
 from ..db import get_db
 from ..session import intents, pinpoint, state
-from ..vision import ocr
+from ..vision import dom, ocr
 from . import prompt, tools
 from .. import i18n
 from ..session import language
@@ -309,6 +309,7 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
     if not event and not user_text.strip():
         return                         # no words recognised: nothing to answer (talk/observer handle "didn't catch that")
     plain_turn = True             # an ordinary question or answer (not a language check, not maybe-the-TV)
+    visual_note = ""              # they asked to be shown: what the model is told about the arrows
     if not event:
         from ..session import talk, voice  # local import: avoid cycle
         heard_voice = talk.spoke_recently(sid)
@@ -324,7 +325,18 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             talk.get(sid).background_at = time.time()
             messages = _append_note(messages, BACKGROUND_NOTE)
             plain_turn = False
-        elif _trails_off(user_text, sess.get("language")):
+        elif intents.wants_visual(user_text):
+            # "Can you just guide me through the arrows" (b1ec54af 520 s: "Arrows are on the way." and nothing was
+            # drawn): the arrow goes on the current instruction now (before any pause for the rest of the sentence),
+            # and on every instruction after it.
+            from ..session import expect as _expect  # local import: avoid cycle
+            shown = await _expect.show_always(sid)
+            visual_note = ("[They asked to be SHOWN on their screen. From now on every instruction is drawn there "
+                           "automatically (arrow + red circle)" + (", and the current one is drawn right now" if shown
+                                                                   else "") +
+                           ". Don't promise arrows or say they're coming: give the next action with exactly where it is "
+                           "on the screen, and call instruct for it.]")
+        if heard_voice and _trails_off(user_text, sess.get("language")):
             held_at = time.time()
             if await _goes_on(sid):
                 # They paused mid-sentence and are talking again: nothing now. Their words are in the transcript and
@@ -352,9 +364,11 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
                 yield line
                 await state.add_transcript(sid, "ai", line)
                 return
+        if visual_note and not asked_lang:
+            messages = _append_note(messages, visual_note)
         # The few short things first-time users say all the time ("ruko", "samajh nahi aaya", "ho gaya"): answered
-        # at once, without the model, so the AI stays in charge of the call.
-        intent = intents.classify(user_text) if sess["mode"] == "guiding" and not asked_lang else None
+        # at once, without the model, so the AI stays in charge of the call (also after the fix, when they ask more).
+        intent = intents.classify(user_text) if sess["mode"] in ("guiding", "done") and not asked_lang else None
         if intent in ("wait", "confused", "done"):
             line, messages = await _intent_turn(sid, sess, intent, messages)
             if line == HANDLED:
@@ -690,6 +704,33 @@ def _one_action(sentence: str) -> str:
     return head + "." + tail
 
 
+# Where on their page, added to an instruction that doesn't say (Rujal: "it expects the person to know; open, close,
+# left side, right side: the AI should say it in detail"): 'Click "AI agent".' -> 'Click "AI agent", on the left side.'
+_VERB_FIRST = re.compile(r"^\s*(?:(?:okay|ok|great|good|nice|now|next|then|so|alright|right|sure|perfect|hmm+|oh yeah)"
+                         r"[,.!]?\s+)*(?:click|tap|press|select|choose|pick|open)\s+(?:on\s+)?(?P<rest>.+?)\s*[.!]?\s*$",
+                         re.I)
+_QUOTED = re.compile(r"[\"“‘]([^\"”’]{2,60})[\"”’]")
+_VAGUE_TARGET = {"it", "that", "this", "there", "here", "them", "one", "both", "the button", "that button", "this one"}
+
+
+def _placed(sid: str, sentence: str, english: bool) -> str:
+    if not english or dom.PLACE_WORDS.search(sentence):
+        return sentence
+    m = _VERB_FIRST.match(sentence)
+    if not m:
+        return sentence
+    q = _QUOTED.search(sentence)
+    target = q.group(1).strip() if q else re.sub(r"^(the|a|an)\s+|\s+(button|tab|link|option|field|box|icon|menu)$",
+                                                 "", m.group("rest").strip(), flags=re.I)
+    if len(target) < 3 or target.lower() in _VAGUE_TARGET:
+        return sentence
+    where = dom.place(sid, target)
+    if not where:
+        return sentence
+    tail = sentence[len(sentence.rstrip()):]
+    return dom.add_place(sentence.rstrip(), where) + tail
+
+
 def _cap(spoken: str, text: str, max_sentences: int) -> tuple[str, bool]:
     """The part of `text` that still fits within max_sentences (counting what was already spoken). A sentence ends at
     . ! ? or । followed by a space (or the end of the piece), so "2.1" and "en-IN" are safe. Returns (text to speak,
@@ -729,6 +770,7 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
     # they're spoken, so a model that narrates its plan ("Current step 1: ...") is never heard.
     think = {} if get_settings().claude_thinking else {"thinking": {"type": "disabled"}}
     drop_ack = time.time() - _acked.pop(sid, 0.0) < 5     # a filler was just said: no second acknowledgement
+    english = i18n.is_english(sess.get("language"))
     while rounds < MAX_ROUNDS:
         sentences = _Sentences(drop_ack=drop_ack and rounds == 0 and not spoken)
         try:
@@ -749,7 +791,7 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
                         if capped:
                             continue
                         for sentence in sentences.feed(event.text):
-                            piece, capped = _cap(spoken, _one_action(sentence), max_sentences)
+                            piece, capped = _cap(spoken, _placed(sid, _one_action(sentence), english), max_sentences)
                             if piece:
                                 spoken += piece
                                 yield piece
@@ -759,7 +801,7 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
             if not capped:
                 rest = sentences.flush()
                 if rest:
-                    piece, capped = _cap(spoken, _one_action(rest), max_sentences)
+                    piece, capped = _cap(spoken, _placed(sid, _one_action(rest), english), max_sentences)
                     if piece:
                         spoken += piece
                         yield piece

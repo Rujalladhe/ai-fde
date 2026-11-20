@@ -16,7 +16,8 @@ from . import state, voice
 # ---------- 1. "Where is X?" detection (runs before the model: instant, free) ----------
 
 _TRIGGER = re.compile(
-    r"(?:where\s+(?:is|are|was)|where's|where\s+do\s+i\s+(?:find|click|enter|put|type|go|see)|"
+    r"(?:where\s+(?:is|are|was)|where's|where\s+(?:it|that|this)\s+(?:is|was)|where\s+it's|"
+    r"where\s+do\s+i\s+(?:find|click|enter|put|type|go|see)|"
     r"where\s+can\s+i\s+(?:find|see|click)|(?:can't|cannot|couldn't|can\s+not|unable\s+to|not\s+able\s+to)\s+(?:find|see|locate)|"
     r"(?:can|could)\s+you\s+(?:show|point|highlight|pin\s*point|locate)(?:\s+(?:me|out|to|at))?|"
     r"show\s+me|point\s+(?:out|to|at)|pin\s*point|highlight|locate)\b",

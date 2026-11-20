@@ -62,13 +62,35 @@ def go_line(sid: str, pack: dict, app_id: str) -> str:
     from . import actions  # local import: avoid cycle
     app = next((a for a in pack.get("apps") or [] if a["id"] == app_id), {"id": app_id})
     name, url = app.get("name", app_id), app.get("url", "")
+    # In detail, for someone who has never done it (Rujal: "open, close, go left, go right: say it in detail"):
+    # which tab, where; and how to open a new one (once it's open, expect.new_tab says what to type there).
     if not url:
-        return f"Go to the {name} tab."
+        return f"Go to the {name} tab, at the top of your browser."
     if not actions.tabs_known(sid):
-        return f"Go to the {name} tab, or open {url} in a new tab."
-    if actions.find_tab(sid, url):
-        return f"Go to the {name} tab."
-    return f"Open {url} in a new tab."
+        return f"Go to the {name} tab at the top of your browser, or open {url} in a new tab."
+    tab = actions.find_tab(sid, url)
+    if tab:
+        return f"Go to the {name} tab: {tab_place(sid, tab)}."
+    return f"Let's open {url} in a new tab: click the plus sign at the top of your browser, right after your last tab."
+
+
+_ORDINAL = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth")
+
+
+def tab_place(sid: str, tab: dict) -> str:
+    """Where that tab is: "the third tab from the left, at the top of your browser" (and "in your other Chrome window"
+    when it's not in the window in front)."""
+    from . import actions  # local import: avoid cycle
+    same = sorted((t for t in actions.mem(sid).tabs.values() if t.get("window") == tab.get("window")),
+                  key=lambda t: t.get("index", 0))
+    n = next((k for k, t in enumerate(same) if t.get("id") == tab.get("id")), None)
+    where = "at the top of your browser"
+    if n is not None and n < len(_ORDINAL) and len(same) > 1:
+        where = f"the {_ORDINAL[n]} tab from the left, {where}"
+    front = actions.active_tab(sid)
+    if front and front.get("window") != tab.get("window"):
+        where += ", in your other Chrome window"
+    return where
 
 
 def is_open(sid: str, pack: dict, app_id: str) -> bool:
