@@ -741,6 +741,18 @@ async def oncall_decline(sid: str):
     return {"ok": True}
 
 
+@router.get("/api/oncall/qr.png")
+async def oncall_qr(pack_id: str = "invoiceflow"):
+    """The On-call link as a QR code: the specialist scans it with their phone to take calls over."""
+    import io
+    import qrcode
+    from fastapi.responses import Response
+    img = qrcode.make((await oncall_link(pack_id))["url"], box_size=8, border=2)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
 @router.get("/api/oncall/link")
 async def oncall_link(pack_id: str = "invoiceflow"):
     """The link to open on the specialist's phone (local only: it contains the team key)."""

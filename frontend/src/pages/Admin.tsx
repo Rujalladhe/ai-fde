@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, Expert, Pack, Step } from "../lib/api";
+import { api, Expert, Pack, Step, withKey } from "../lib/api";
 
 const emptyStep = (): Step => ({ title: "", instruction: "", simpler_hint: "", where: "", target_text: "", success_text: "", test_id: "", why: "" });
 
@@ -165,6 +165,8 @@ export default function Admin() {
           {msg && <p className="ok">{msg}</p>}
         </section>
 
+        <PhoneQr packId={packId || packs[0]?._id || "invoiceflow"} />
+
         <section className="card">
           <div className="row between"><h2>Packs</h2><button onClick={() => { setPackId(null); setStep(1); setBasics({ name: "", description: "", logo_url: "", product_url: "", screen_only: true }); setMsg(""); }}>+ New pack</button></div>
           {packs.map((p) => (
@@ -177,5 +179,34 @@ export default function Admin() {
         </section>
       </div>
     </div>
+  );
+}
+
+/** The specialist's phone: scan this to open the On-call page, where calls ring and they can take over. */
+function PhoneQr({ packId }: { packId: string }) {
+  const [link, setLink] = useState<{ url: string; public: boolean; devices: number } | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const load = () => api(`/api/oncall/link?pack_id=${encodeURIComponent(packId)}`).then(setLink).catch(() => setLink(null));
+    load();
+    const id = window.setInterval(load, 5000);
+    return () => window.clearInterval(id);
+  }, [packId, tick]);
+  return (
+    <section className="card">
+      <div className="row between"><h2>Take over on your phone</h2><button onClick={() => setTick((t) => t + 1)}>Refresh</button></div>
+      <p className="small muted">Scan with your phone's camera. Calls ring there, and you can join and take over from the AI.</p>
+      {link && (
+        <div className="row" style={{ alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+          <img src={withKey(`/api/oncall/qr.png?pack_id=${encodeURIComponent(packId)}&t=${encodeURIComponent(link.url)}`)}
+               alt="QR code for the On-call page" width={200} height={200} style={{ background: "#fff", borderRadius: 8 }} />
+          <div className="small">
+            <div><b>{link.devices > 0 ? `${link.devices} phone${link.devices > 1 ? "s" : ""} connected` : "No phone connected yet"}</b></div>
+            {!link.public && <div className="muted">No public link: the phone must be on this Wi-Fi network (run scripts/tunnel_frontend.sh).</div>}
+            <button onClick={() => navigator.clipboard?.writeText(link.url)}>Copy link</button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
