@@ -21,6 +21,9 @@ import logging
 import re
 import time
 
+from pydantic import BaseModel, Field
+
+from ..db import get_db
 from ..ws import fire, hub
 from . import actions, state, voice
 
@@ -28,11 +31,17 @@ log = logging.getLogger("walk")
 
 WRONG_GAP_S = 4.0            # at most one "No, that's not it." this often
 SAME_WRONG_S = 8.0           # ...and not twice for the same button
+SETTLE_CLICK_S = 1.2         # after a wrong click: wait this long at most to see where it took them
+OFF_ROUTE_WAIT_S = 1.5       # left the way without a click (Back button, typed address): say so if they stay
+MAX_LOOKS = 3                # Claude looks at the screenshot at most this often per detour
+LOOK_GAP_S = 4.0
 AFTER_LAST_S = 2.5           # the last action was done but the step didn't move on: look again (then Claude looks)
 BUTTONS = {"button", "a", "tab", "link", "menuitem", "treeitem", "switch", "checkbox", "radio", "summary"}
 
-_cur: dict[str, dict] = {}   # sid -> {"step": index, "i": action index, "say": the sentence for it}
+_cur: dict[str, dict] = {}   # sid -> {"step": index, "i": action index, "say": the sentence for it, "back"?: detour}
 _wrong: dict[str, tuple[str, float]] = {}
+_page_url: dict[str, str] = {}   # sid -> the address the walk last saw in front (on_page runs on every snapshot)
+_looked: dict[str, float] = {}
 _last_said: dict[str, tuple[int, int, float]] = {}   # sid -> (step, action, when): never the same line twice at once
 SAME_LINE_S = 5.0
 FRESH_FRAME_S = 6.0
@@ -50,6 +59,8 @@ def forget(sid: str) -> None:
     _wrong.pop(sid, None)
     _last_said.pop(sid, None)
     _locks.pop(sid, None)
+    _page_url.pop(sid, None)
+    _looked.pop(sid, None)
 
 
 def of(step: dict | None) -> list[dict]:
@@ -150,6 +161,168 @@ def field_value(items: list[dict], label: str) -> str | None:
 def seen(items: list[dict], text: str) -> bool:
     from ..vision import ocr
     return bool(items) and ocr.find_any(items, text, strict=True) is not None
+
+
+# ---------------- off the way: where are they, and the way back ----------------
+# Rujal (3df285eb): waiting for the sliders on the Models tab, they clicked "My Agents" by mistake and landed on the
+# agents list. The AI said "No, that's not it. Click the sliders icon on the ASR row" (not on that page), and to "where
+# is it?" "Okay, pointing at it now" (nothing to point at). "It should identify the screenshot first, then say: you're
+# on the wrong page, go to this page, then Models, and point at that first."
+
+def _label(a: dict) -> str:
+    return a.get("click") or a.get("pick") or ""
+
+
+def _say_click(a: dict) -> str:
+    alts = _alts(_label(a))
+    return a.get("say") or (f"Click {alts[0]}." if alts else "")
+
+
+def route(guide: dict, idx: int, i: int) -> list[dict]:
+    """The clicks that lead to action i of step idx, in order: the page-changing clicks (done_url) of earlier steps in
+    the same app, this step's clicks before it, and the action itself (Agents -> PizzaCo Hindi Bot -> Models ->
+    the sliders). A label that comes twice keeps its latest place."""
+    steps = guide.get("steps") or []
+    if not 0 <= idx < len(steps):
+        return []
+    step = steps[idx]
+    out = []
+    for s in steps[:idx]:
+        if step.get("app") and s.get("app") != step["app"]:
+            continue
+        out += [a for a in of(s) if a.get("click") and a.get("done_url")]
+    out += [a for a in of(step)[:i + 1] if _label(a)]
+    keep, seen_labels = [], set()
+    for a in reversed(out):
+        k = _norm(_label(a))
+        if k not in seen_labels:
+            seen_labels.add(k)
+            keep.append(a)
+    return list(reversed(keep))
+
+
+def url_now(sid: str) -> str:
+    from ..vision import dom
+    tab = actions.active_tab(sid)
+    if tab and tab.get("url"):
+        return tab["url"]
+    snap = dom._snap.get(sid)
+    return snap["url"] if snap and time.time() - snap["ts"] < 20 else ""
+
+
+def page_sig(sid: str) -> str:
+    """Which page is in front, to tell whether a click took them somewhere: its address, else its title on screen."""
+    url = url_now(sid).split("#")[0]
+    if url:
+        return url
+    from ..vision import ocr
+    return ocr._compact(ocr.page_title(page_items(sid)))
+
+
+def page_name(sid: str, items: list[dict] | None = None) -> str:
+    """What the page they're on calls itself: its tab title ("Agents | Agora Console" -> "Agents"), else its heading."""
+    from ..vision import dom, ocr
+    url = url_now(sid).split("#")[0]
+    snap = dom._snap.get(sid)
+    title = ""
+    if snap and (not url or snap["url"].split("#")[0] == url):
+        title = snap.get("title") or ""
+    title = title or (actions.active_tab(sid) or {}).get("title") or ""
+    name = re.split(r"\s+[|–—]\s+|\s+-\s+", title)[0].strip() if title else ""
+    if not name or len(name) > 40 or name.lower() in ("agora console", "murf", "murf ai"):
+        name = ocr.page_title(items if items is not None else page_items(sid)).strip()
+    return name[:40]
+
+
+def _here(items: list[dict], a: dict) -> bool | None:
+    """Is this action's button (or field) on the page? None: can't tell (nothing seen)."""
+    if not items:
+        return None
+    if a.get("type"):
+        f = a["type"].partition("=")[0].strip()
+        return field_value(items, f) is not None if f and f != "*" else None
+    lab = _label(a)
+    return any(seen(items, x) for x in _alts(lab)) if lab else None
+
+
+async def where_now(sid: str, sess: dict, guide: dict, idx: int, i: int, moved: bool = False) -> dict:
+    """Where they are on the way to action i, from their page as it is now: the address first, then what's on the
+    screen. moved: we know the page changed (a click took them somewhere, the address changed): then the screen alone
+    may say they're off the way. Returns {"kind": "ok"} (the action can be done here, or we can't tell), "app" (another
+    app or our own page: apps.py says where to go), "back" (+ the route item to click first, its line, the page name)
+    or "unknown" (off the way, and nothing on the screen leads back: Claude looks)."""
+    steps = guide.get("steps") or []
+    acts = of(steps[idx]) if 0 <= idx < len(steps) else []
+    if i >= len(acts) or acts[i].get("app"):
+        return {"kind": "ok"}
+    a, step = acts[i], steps[idx]
+    from . import apps  # local import: avoid cycle
+    url = url_now(sid)
+    if step.get("app"):
+        if apps.current(sid) not in (None, step["app"]):
+            return {"kind": "app"}
+        if url and apps.from_url(await apps._pack(sess["pack_id"]), url) != step["app"]:
+            return {"kind": "app"}                      # our meeting page, another site: not a page of this app
+    items = page_items(sid)
+    here = _here(items, a)
+    if here:
+        return {"kind": "ok"}
+    r = route(guide, idx, i)
+    me = len(r) - 1 if r and r[-1] is a else len(r)
+    pos = None
+    if url:
+        for k in range(len(r) - 1, -1, -1):
+            if r[k].get("done_url") and any(p in url for p in _alts(r[k]["done_url"])):
+                pos = k + 1
+                break
+    if pos is not None and pos >= me:
+        return {"kind": "ok"}                           # the address is the action's page (it's just not in view)
+    if pos is None:
+        if not moved or here is None:
+            return {"kind": "ok"}                       # no proof they left: as before
+        on = [k for k in range(me) if any(seen(items, x) for x in _alts(_label(r[k])))]
+        if not on:
+            return {"kind": "unknown", "route": r, "url": url}
+        pos = on[-1]
+    item = r[pos]
+    return {"kind": "back", "item": item, "label": _label(item), "say": _say_click(item),
+            "page": page_name(sid, items), "url": url}
+
+
+def took_you(where: dict) -> str:
+    page = (where.get("page") or "").strip()
+    if not page:
+        return "That took you to another page."
+    return f"That took you to {page}." if page.lower().endswith("page") else f"That took you to the {page} page."
+
+
+def not_here(where: dict) -> str:
+    """For "where is it?" when it's on another page."""
+    page = (where.get("page") or "").strip()
+    first = where["say"].rstrip(".") + " first."
+    if not page:
+        return f"That's not on this page. {first}"
+    return f"That's not on this page. You're on {page}. {first}" if page.lower().endswith("page") \
+        else f"That's not on this page. You're on the {page} page. {first}"
+
+
+async def after_click(sid: str, at: float, before: str, nav: bool, max_s: float | None = None) -> None:
+    """Wait to see where a click took them: the page's next snapshot (for a link: once the address changed), or
+    without the extension the next screen frame. At most max_s (SETTLE_CLICK_S)."""
+    from ..vision import dom, ocr
+    max_s = SETTLE_CLICK_S if max_s is None else max_s
+    ext = bool(dom._snap.get(sid)) or actions.tabs_known(sid)
+    t0 = time.time()
+    while time.time() - t0 < max_s:
+        if ext:
+            snap = dom._snap.get(sid)
+            if snap and snap["ts"] > at + 0.1 and (not nav or not before or page_sig(sid) != before):
+                return
+        else:
+            f = ocr._latest.get(sid)
+            if f and f.get("ts", 0) > at + 0.3:
+                return
+        await asyncio.sleep(0.05)
 
 
 # ---------------- where are we ----------------
@@ -451,12 +624,53 @@ async def resume(sid: str, prefix: str = "") -> bool:
     if not w:
         return False
     sess, guide, step, idx = w
+    if time.time() - actions.last_action_at(sid) < 1.5:
+        await _settled(sid, time.time() - 0.05)         # a click just now: see the page it led to first
     async with _lock(sid):
         e = await _begin(sid, sess, guide, step, idx)
         c = current(sid, idx)
+        if e and c and not c.get("back"):
+            # Never an action that isn't on their page (Rujal, 3df285eb): if the address shows they're off the way,
+            # the way back instead.
+            where = await where_now(sid, sess, guide, idx, c["i"])
+            if where["kind"] == "back":
+                await _go_back(sid, sess, guide, idx, where, f"{prefix}{not_here_short(where)}".strip())
+                return True
     if not e or not c:
         return False
     return await _speak(sid, f"{prefix}{c['say']}".strip(), idx, c["i"])
+
+
+async def where_for_question(sid: str, label: str) -> dict | None:
+    """ "Where is it?" about the action being waited for: if the address shows it's on another page, the way back
+    (set as what's awaited now) and the line to say. None: it's here, we can't tell, or the question is about
+    something else."""
+    w = await walking(sid)
+    if not w:
+        return None
+    sess, guide, step, idx = w
+    acts = of(step)
+    async with _lock(sid):
+        c = current(sid, idx)
+        if not c or c.get("back") or c["i"] >= len(acts):
+            return None
+        a = acts[c["i"]]
+        want = _label(a) or a.get("type", "").partition("=")[0]
+        if label and not ({_norm(x) for x in _alts(label)} & {_norm(x) for x in _alts(want)}):
+            return None
+        where = await where_now(sid, sess, guide, idx, c["i"])
+        if where["kind"] != "back":
+            return None
+        await _go_back(sid, sess, guide, idx, where, "", speak=False)
+        where["line"] = not_here(where)
+        return where
+
+
+def not_here_short(where: dict) -> str:
+    page = (where.get("page") or "").strip()
+    lead = f"You're on {page}." if page.lower().endswith("page") else \
+        (f"You're on the {page} page." if page else "You're on another page.")
+    return f"{lead} {where['say']}"
 
 
 # ---------------- what they did ----------------
@@ -468,19 +682,35 @@ async def on_click(sid: str, label: str, nav: bool, role: str = "", pointed: boo
         return False
     sess, guide, step, idx = w
     acts = of(step)
+    at, before = time.time(), page_sig(sid)
+    from . import expect  # local import: avoid cycle
+    e = expect.current(sid)
+    if e and e.source == "ai" and e.kind == "click" and expect.label_match(label, e.value):
+        return False                                    # Claude's own instruction: expect.py reacts, then resume()
     async with _lock(sid):
         c = current(sid, idx)
         if not c:
             await _begin(sid, sess, guide, step, idx)
             c = current(sid, idx)
         i = c["i"] if c else 0
+        back = (c or {}).get("back")
+        if back and same_label(label, back["label"]):
+            await hub.publish(sid, "feedback", {"ok": True, "ts": at})     # a green tick: that's the way back
+            fire(back_on_track(sid, idx, at, before, nav))   # the way back: look where it took them, say what's next
+            return True
         for j in range(i, len(acts)):
             want = acts[j].get("click") or acts[j].get("pick") or ""
             if want and same_label(label, want):
-                await _advance(sid, sess, guide, step, idx, j + 1, f"Clicked '{label}'", at=time.time())
+                if c and c.pop("back", None):
+                    _set(sid, c)                        # straight to it from the detour
+                await _advance(sid, sess, guide, step, idx, j + 1, f"Clicked '{label}'", at=at)
                 return True
-        if any(same_label(label, a.get("click") or a.get("pick") or "") for a in acts[:i]):
-            return True                                 # back over the way: fine, nothing to say
+        if i < len(acts) and any(same_label(label, _label(a)) for a in route(guide, idx, i)
+                                 if a is not acts[i] and _label(a)):
+            # On the way to this action (also from an earlier step: PizzaCo Hindi Bot while on step 2): never "No".
+            if back or nav:
+                fire(back_on_track(sid, idx, at, before, nav))
+            return True
         if same_label(label, step.get("ok_clicks", "")):
             return True                                 # harmless on this page
         from . import apps  # local import: avoid cycle
@@ -495,8 +725,10 @@ async def on_click(sid: str, label: str, nav: bool, role: str = "", pointed: boo
             # "No" (seen live, 8cdfcfff: a click in the Voice box got "No, that's not it.").
             fire(_check_soon(sid, idx))
             return True
-        await _wrong_click(sid, label, idx, i)
-        return True
+        if not _wrong_ok(sid, label):
+            return True
+    await _wrong_click(sid, label, idx, i, at, before, nav)    # looks at where it took them first (not in the lock)
+    return True
 
 
 def _in_a_form(sid: str, label: str, acts: list[dict]) -> bool:
@@ -528,25 +760,214 @@ async def _check_soon(sid: str, idx: int) -> None:
         log.exception("checking the step after a click failed")
 
 
-async def _wrong_click(sid: str, label: str, idx: int, i: int) -> None:
-    from . import expect, talk  # local import: avoid cycle
+def _wrong_ok(sid: str, label: str) -> bool:
+    """May a wrong click be answered now? (Not too often, not the same button twice, not while they talk.)"""
+    from . import talk  # local import: avoid cycle
     now = time.time()
     last = _wrong.get(sid)
     if last and (now - last[1] < WRONG_GAP_S or (last[0] == _norm(label) and now - last[1] < SAME_WRONG_S)):
-        return
+        return False
     if talk.get(sid).customer:
-        return                                          # they're saying something: that gets answered
+        return False                                    # they're saying something: that gets answered
+    _wrong[sid] = (_norm(label), now)
+    return True
+
+
+async def _wrong_click(sid: str, label: str, idx: int, i: int, at: float | None = None, before: str = "",
+                       nav: bool = False) -> None:
+    """A wrong button. The red cross at once; then a look at where it took them, and only then the words: the same
+    page -> "No, that's not it. <the action>"; another page -> where they are and the way back, the arrow on it first
+    (Rujal, 3df285eb); a page off the guide's way -> Claude looks at the screenshot."""
+    at = at or time.time()
     c = current(sid, idx)
     if not c or not c.get("say"):
         return
-    _wrong[sid] = (_norm(label), now)
-    await hub.publish(sid, "feedback", {"ok": False, "ts": now})     # a red cross where they clicked
+    await hub.publish(sid, "feedback", {"ok": False, "ts": at})      # a red cross where they clicked
     await state.add_event(sid, "click", f"Wrong click: '{label}' (waiting for: {c['say']})")
+    await after_click(sid, at, before, nav)
+    w = await walking(sid)
+    if not w or w[3] != idx:
+        return
+    sess, guide, step, _ = w
+    async with _lock(sid):
+        c = current(sid, idx)
+        if not c or c["i"] != i or c.get("back"):
+            return                                      # moved on meanwhile (or already on the way back)
+        moved = bool(before) and page_sig(sid) != before
+        where = await where_now(sid, sess, guide, idx, i, moved=moved)
+        if where["kind"] == "app":
+            return                                      # another app or tab: apps.py says where to go
+        if where["kind"] == "back":
+            await _go_back(sid, sess, guide, idx, where, f"{took_you(where)} {where['say']}")
+            return
+        if where["kind"] == "unknown":
+            fire(_look(sid, idx, i, label))
+            return
+        if not voice.claim(sid, voice.P_STEP, "step"):
+            return
+        from . import expect  # local import: avoid cycle
+        await voice.cut_in(sid)
+        await expect.show_now(sid)                      # "No" points at the right one too
+        await voice.say(sid, f"No, that's not it. {c['say']}", interrupt=True, still=_still(sid, idx, i))
+
+
+def _still_back(sid: str, idx: int, label: str):
+    def ok() -> bool:
+        c = _cur.get(sid)
+        return bool(c and c["step"] == idx and (c.get("back") or {}).get("label") == label)
+    return ok
+
+
+async def _go_back(sid: str, sess: dict, guide: dict, idx: int, where: dict, line: str, speak: bool = True) -> None:
+    """Off the way: wait for the click that leads back (the arrow on it first), and say where they are and that click.
+    The action itself stays the one being waited for; each click on the way back is looked at again."""
+    from . import expect  # local import: avoid cycle
+    c = current(sid, idx)
+    if not c:
+        return
+    looks = (c.get("back") or {}).get("looks", 0)
+    c["back"] = {"label": where["label"], "url": where.get("url", ""), "looks": looks + (1 if where.get("looked") else 0)}
+    _set(sid, c)
+    item = where.get("item") or {"click": where["label"]}
+    await _expect(sid, sess, guide, idx, item, where["say"])
+    await state.add_event(sid, "walk", f"↩ Off the way ({where.get('page') or 'another page'}): back via "
+                                       f"'{_alts(where['label'])[0] if _alts(where['label']) else where['label']}'")
+    if not speak:
+        return
+    last = _last_said.get(sid)
+    key = (idx, f"back:{_norm(where['label'])}")
+    if last and last[:2] == key and time.time() - last[2] < SAME_LINE_S:
+        return
     if not voice.claim(sid, voice.P_STEP, "step"):
         return
+    _last_said[sid] = (*key, time.time())
     await voice.cut_in(sid)
-    await expect.show_now(sid)                          # "No" points at the right one too
-    await voice.say(sid, f"No, that's not it. {c['say']}", interrupt=True, still=_still(sid, idx, i))
+    await expect.show_now(sid)                          # the arrow on the way back first, then the words
+    await voice.say(sid, line, interrupt=True, still=_still_back(sid, idx, where["label"]))
+
+
+async def back_on_track(sid: str, idx: int, at: float | None = None, before: str = "", nav: bool = True,
+                        moved: bool = False) -> None:
+    """A click on the way back (or the address changed while off the way): look at the page again. Still off the
+    way -> the next click back; back where the action is -> "Nice. <the action>"."""
+    try:
+        if at is not None:
+            await after_click(sid, at, before, nav)
+        w = await walking(sid)
+        if not w or w[3] != idx:
+            return
+        sess, guide, step, _ = w
+        async with _lock(sid):
+            c = current(sid, idx)
+            if not c or c["i"] >= len(of(step)):
+                return
+            i, back = c["i"], c.get("back")
+            moved = moved or bool(back) or (bool(before) and page_sig(sid) != before)
+            where = await where_now(sid, sess, guide, idx, i, moved=moved)
+            if where["kind"] == "app":
+                return
+            if where["kind"] == "ok":
+                if back:
+                    c.pop("back", None)
+                    _set(sid, c)
+                    await _expect(sid, sess, guide, idx, of(step)[i], c["say"])
+                    await state.add_event(sid, "walk", "✓ Back on the way")
+                    await _speak(sid, f"{_reaction(sid)}{c['say']}", idx, i)
+                return
+            if where["kind"] == "back":
+                if back and back["label"] == where["label"]:
+                    return                              # still the same click back: already said
+                line = f"{_reaction(sid)}{where['say']}" if back else f"{took_you(where)} {where['say']}"
+                await _go_back(sid, sess, guide, idx, where, line)
+                return
+        fire(_look(sid, idx, i, ""))                    # off the way and nothing on screen leads back: Claude looks
+    except Exception:
+        log.exception("back on track failed")
+
+
+async def _off_way_soon(sid: str, idx: int, url: str) -> None:
+    """The address changed with no click of ours to explain it (Back button, a typed address, a link we didn't see):
+    if they stay on a page off the way, say where they are and the way back."""
+    await asyncio.sleep(OFF_ROUTE_WAIT_S)
+    from . import talk  # local import: avoid cycle
+    if url_now(sid).split("#")[0] != url.split("#")[0] or talk.get(sid).customer:
+        return
+    c = current(sid, idx)
+    if not c or (c.get("back") and c["back"].get("url", "").split("#")[0] == url.split("#")[0]):
+        return
+    await back_on_track(sid, idx, moved=True)
+
+
+class WayBack(BaseModel):
+    page: str = Field(description="The page they're on, 1-4 words, as the page calls itself (e.g. 'Account settings')")
+    on_the_way: bool = Field(description="True if what they were asked to do can be done on this screen")
+    target: str = Field("", description="The EXACT visible text of the ONE thing to click to get back on the way; "
+                                        "empty if on_the_way")
+    say: str = Field("", description="One short spoken instruction for that click, e.g. 'Click Agents in the left "
+                                     "menu.'; empty if on_the_way")
+
+
+LOOK_SYSTEM = """You help a non-technical customer on a live call in {product}. They were on their way to do one
+thing, and a click took them to another page. Look at their screen (the screenshot and the page text) and find the
+ONE click that gets them back on the way (usually a menu item, a tab, a 'back' link, or an item from the way there).
+Use only what's really on this screen. Plain words."""
+
+
+async def _look(sid: str, idx: int, i: int, label: str) -> None:
+    """Off the guide's way and nothing on screen leads back by itself: Claude looks at the screenshot and says which
+    page this is and the one click back (Rujal: "always see the screenshot, then figure it out"; a little more spent
+    on vision is fine). At most MAX_LOOKS per detour."""
+    from ..agents import llm
+    from ..vision import ocr
+    try:
+        c = current(sid, idx)
+        if not c or not llm.enabled() or (c.get("back") or {}).get("looks", 0) >= MAX_LOOKS \
+                or time.time() - _looked.get(sid, 0) < LOOK_GAP_S:
+            return
+        _looked[sid] = time.time()
+        sess = await state.get_session(sid)
+        guide = await state.get_guide(sess)
+        acts = of(state.current_step(sess, guide))
+        if i >= len(acts):
+            return
+        r = route(guide, idx, i)
+        items = page_items(sid)
+        frame = await ocr.latest_frame(sid)
+        content: list = []
+        if frame and not frame.get("ours") and frame.get("jpeg"):
+            content.append(await llm.image_block_async(frame["jpeg"]))
+        pack = await get_db().packs.find_one({"_id": sess["pack_id"]}, {"name": 1}) or {}
+        content.append({"type": "text", "text": (
+            f"They were asked to: {c['say']}\n"
+            f"The way there in the guide: {' -> '.join(_alts(_label(a))[0] for a in r if _label(a)) or '(none)'}\n"
+            + (f"They clicked '{label}' by mistake.\n" if label else "They left that page.\n")
+            + f"Page address: {url_now(sid) or '(unknown)'}\n"
+            f"Page text: {' | '.join(it['text'] for it in items[:150])[:2500] or '(see the screenshot)'}")})
+        await state.add_event(sid, "walk", "👀 Off the guide's way: Claude looks at the screen")
+        res = await llm.ask(WayBack, LOOK_SYSTEM.format(product=pack.get("name", "the product")), content,
+                            effort="low", max_tokens=800)
+    except Exception as e:      # never stuck on a look: the help ladder still has the action
+        log.warning("looking at the off-way screen failed: %s", e)
+        return
+    w = await walking(sid)
+    if not w or w[3] != idx:
+        return
+    sess, guide, step, _ = w
+    async with _lock(sid):
+        c = current(sid, idx)
+        if not c or c["i"] != i:
+            return
+        if res.on_the_way or not res.target.strip():
+            if c.pop("back", None):
+                _set(sid, c)
+            await _expect(sid, sess, guide, idx, of(step)[i], c["say"])
+            await _speak(sid, (f"No, that's not it. {c['say']}" if label else c["say"]), idx, i)
+            return
+        where = {"kind": "back", "label": res.target.strip(), "say": res.say.strip() or f"Click {res.target.strip()}.",
+                 "page": res.page.strip(), "url": url_now(sid), "looked": True}
+        back = c.get("back")
+        line = f"{_reaction(sid)}{where['say']}" if back else f"{took_you(where)} {where['say']}"
+        await _go_back(sid, sess, guide, idx, where, line)
 
 
 async def on_typed(sid: str, field_: str, value: str) -> bool:
@@ -573,6 +994,9 @@ async def on_page(sid: str, url: str) -> bool:
         return False
     sess, guide, step, idx = w
     acts = of(step)
+    prev = _page_url.get(sid)
+    _page_url[sid] = url.split("#")[0]
+    changed = bool(prev) and prev != url.split("#")[0]
     async with _lock(sid):
         c = current(sid, idx)
         if not c:
@@ -589,7 +1013,16 @@ async def on_page(sid: str, url: str) -> bool:
                     (a.get("done_url") and any(p in url for p in _alts(a["done_url"]))):
                 if j == len(acts) - 1 and (step.get("url_done") and step["url_done"] in url):
                     return False                        # the step itself is proven by this address (apps.py)
+                if c.pop("back", None):
+                    _set(sid, c)
                 await _advance(sid, sess, guide, step, idx, j + 1,
                                f"On {apps.name_of(pack, app) if a.get('app') else url[:60]}")
                 return True
+        if changed and app and app == step.get("app"):
+            # Another page of this app, and no action of this step explains it: on the way back (a detour), or
+            # off the way without a click we saw (Back button, typed address). Look again, like after a click.
+            if c.get("back"):
+                fire(back_on_track(sid, idx, moved=True))
+            else:
+                fire(_off_way_soon(sid, idx, url))
     return False

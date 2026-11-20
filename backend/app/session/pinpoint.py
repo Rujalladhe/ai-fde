@@ -333,19 +333,40 @@ async def on_customer_click(sid: str, label: str, nav: bool) -> None:
         return
     from .watcher import spoken  # local import: avoid cycle
     from ..ws import hub
-    from . import clips, expect  # local import: avoid cycle
-    if not voice.claim(sid, voice.P_REACT, "wrong"):
-        return
+    from . import clips, expect, walk  # local import: avoid cycle
     _fb_said[sid] = (_compact(label), now)
     _fb_at[sid] = now
+    before = walk.page_sig(sid)
     await hub.publish(sid, "feedback", {"ok": False, "ts": now})     # a red cross where they clicked
     await state.add_event(sid, "click", f"Wrong click: '{label}'")
+    # Look at where it took them before saying anything (Rujal, 3df285eb): another page without this step's button
+    # -> Claude looks at the screen and says where they are and the one click back, not the step again.
+    await walk.after_click(sid, now, before, nav)
+    items = walk.page_items(sid)
+    alts = _alts(step.get("target_text", ""))
+    if items and alts and before and walk.page_sig(sid) != before and not any(walk.seen(items, a) for a in alts):
+        fire(_way_back(sid, label, spoken(step)))
+        return
+    if not voice.claim(sid, voice.P_REACT, "wrong"):
+        return
     await voice.cut_in(sid)
     await expect.show_now(sid)                                       # unsure where it is: now it's drawn
     if await clips.play(sid, "wrong"):
         await voice.say_fast(sid, spoken(step), interrupt=True)      # right after "Oops, not that one." (prepared)
     else:
         await voice.say(sid, f"Not that one. {spoken(step)}", interrupt=True)
+
+
+async def _way_back(sid: str, label: str, step_line: str) -> None:
+    """A wrong click took them to another page (a step without single actions): Claude looks at their screen."""
+    from ..llm import brain  # local import: avoid cycle
+    started = time.time()
+    note = (f"[Event] The customer clicked '{label}' by mistake while you were waiting for them to do this: "
+            f"{step_line} That click took them to another page, and what you asked for isn't on it. Look at their "
+            "screen now. In one short line: say which page they're on (a few words), then the ONE click that gets "
+            "them back on the way, and call instruct for that click. Don't repeat the old instruction.")
+    await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
+                           who="wrong", priority=voice.P_REACT, started=started)
 
 
 # ---------- 5. The mouse rests on the button we pointed at, but no click ----------
