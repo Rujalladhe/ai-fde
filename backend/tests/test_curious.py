@@ -280,3 +280,31 @@ async def test_the_apprentice_asks_one_question_at_a_time(monkeypatch):
 
 async def _noop():
     return None
+
+
+async def test_a_sound_that_never_stops_is_not_the_expert(monkeypatch):
+    """Call 8e80fbeb: 'talking' non-stop from the page (room noise above a fixed threshold): the greeting was stopped
+    0.5 s in by a 'voice' that had begun before it, and the AI never asked anything."""
+    said = _said(monkeypatch)
+    sid = await _teach()
+    await state.update(sid, {"agent_id": "agent-x", "channel": "ch"})
+    await _set_doubts(sid, lambda ds: ds[0].update(status="open"))
+    _quiet(sid)
+    talk.report(sid, "customer", True)
+    talk.get(sid).customer_start = time.time() - 40               # never paused in 40 s
+    recorder._last_action[sid] = (time.time() - 30, 1)
+    voice._claims.pop(sid, None)
+    assert await curious.tick(sid, await state.get_session(sid))  # asks anyway
+    assert said and "Change the table layout" in said[-1]
+
+    interrupted = []
+
+    async def fake_interrupt(agent_id, channel):
+        interrupted.append(1)
+    monkeypatch.setattr(voice.agora, "interrupt", fake_interrupt)
+    talk.report(sid, "ai", True)                                  # the AI starts speaking over that old sound
+    await state.add_transcript(sid, "ai", "Hi Rujal, I'm ready to learn. Before you share your screen, tell me...")
+    assert not await voice.barge_in(sid, 2300) and not interrupted
+    talk.report(sid, "customer", False, ms=900)
+    talk.report(sid, "customer", True)                            # now they really start talking over it
+    assert await voice.barge_in(sid, 500) and interrupted

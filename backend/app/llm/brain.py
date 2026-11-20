@@ -165,8 +165,13 @@ async def _expert_still_talking(sid: str) -> bool:
     hold = get_settings().teach_reply_hold_s
     if hold <= 0:
         return False
+    t0 = time.time()
     await asyncio.sleep(hold)
-    return talk.get(sid).customer
+    t = talk.get(sid)
+    # Only talking that began after this turn counts: Agora has just heard 2 s of silence, so a "talking" that never
+    # stopped since before is a sound in the room, not the expert (seen live, 8e80fbeb: the page's mic level never
+    # dropped, every reply was held back, and the AI never said a word).
+    return t.customer and t.customer_start >= t0 - 0.3
 
 
 def fire_digest(sid: str) -> None:

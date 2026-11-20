@@ -253,7 +253,28 @@ async def test_apprentice_stays_quiet_when_the_expert_only_paused():
     from app.session import talk
     sid = (await state.create_session("invoiceflow", "Rujal", None, None, kind="teach",
                                       teach={"status": "recording", "title": "x", "doubts": []}))["_id"]
-    talk.get(sid).customer = True
+
+
+    async def again():
+        await asyncio.sleep(0.2)
+        talk.report(sid, "customer", True)          # talking again during the hold
+    t = asyncio.create_task(again())
     out = [c async for c in brain.respond(sid, [{"role": "user", "content": "So the phone numbers that we'll have"}])]
+    await t
     sess = await state.get_session(sid)
     assert out == [] and [l["role"] for l in sess["transcript"]] == ["expert"]   # kept for the next reply
+
+
+async def test_apprentice_answers_when_talking_never_stopped():
+    """Call 8e80fbeb: the page's mic level never dropped below its threshold, so the expert was 'talking' non-stop and
+    every reply was held back: the AI never said a word. A 'talking' that began before the turn ended isn't them."""
+    import time as _time
+    from app.llm import brain
+    from app.session import talk
+    sid = (await state.create_session("invoiceflow", "Rujal", None, None, kind="teach",
+                                      teach={"status": "recording", "title": "x", "doubts": []}))["_id"]
+    talk.report(sid, "customer", True)
+    talk.get(sid).customer_start = _time.time() - 40           # since long before Agora heard 2 s of silence
+    out = [c async for c in brain.respond(sid, [{"role": "user", "content": "Hello, can you hear me?"}])]
+    assert "".join(out).strip()                                  # it answers (no API key in tests: "Got it.")
+    assert talk.stuck(sid)

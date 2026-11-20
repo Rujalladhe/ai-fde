@@ -254,8 +254,8 @@ async def tick(sid: str, sess: dict) -> bool:
         return False
     tr = sess.get("transcript") or []
     now = time.time()
-    if not talk.quiet(sid, tr, gap=QUIET_S) or talk.ai_busy(sid, tr):
-        return False
+    if (not talk.quiet(sid, tr, gap=QUIET_S) and not talk.stuck(sid)) or talk.ai_busy(sid, tr):
+        return False                        # (a "talking" that never pauses is a sound in the room, not the expert)
     if tr and now - tr[-1]["ts"] < QUIET_S:
         return False                        # someone just said something (also when the page doesn't report talking)
     if not in_round and now - recorder.last_action_at(sid) < CLICK_QUIET_S:

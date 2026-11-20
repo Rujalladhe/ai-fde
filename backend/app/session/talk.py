@@ -20,6 +20,7 @@ class Talk:
     ai_end: float = 0.0
     customer_end: float = 0.0
     customer_ms: int = 0          # how long the customer's last sound lasted
+    customer_start: float = 0.0   # when the customer's current sound began
     ai_start: float = 0.0
     barge_at: float = 0.0         # the customer started talking over the AI (the page turned the AI down)
     heard_at: float = 0.0         # last time a customer line was recognised
@@ -53,6 +54,8 @@ def report(sid: str, who: str, talking: bool, ms: int = 0, quiet_ms: int | None 
                 stopped = now - (quiet_ms / 1000 if quiet_ms is not None else PAGE_HANGOVER_S)
                 resume.ai_stopped(sid, stopped - ms / 1000, stopped)
     elif who == "customer":
+        if talking and not t.customer:
+            t.customer_start = now
         t.customer = talking
         if talking and barge:
             t.barge_at = now
@@ -108,3 +111,13 @@ def quiet(sid: str, transcript: list[dict], gap: float = AFTER_SPEECH_S) -> bool
     if t.known and now - max(t.ai_end, t.customer_end) < gap:
         return False
     return now >= estimate_ai_end(transcript) + (0 if t.known else gap)
+
+
+STUCK_S = 30.0               # "talking" non-stop this long is a sound in the room (a fan, a mic level), not a person
+
+
+def stuck(sid: str) -> bool:
+    """The page has said "talking" for STUCK_S without a single pause: not speech (seen live, teach call 8e80fbeb: the
+    expert's mic never dropped below the page's threshold, so the AI waited for them to finish, forever)."""
+    t = get(sid)
+    return t.customer and t.customer_start > 0 and time.time() - t.customer_start > STUCK_S

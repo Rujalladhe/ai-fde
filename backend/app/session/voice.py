@@ -141,6 +141,12 @@ async def barge_in(sid: str, ms: int = 0) -> bool:
     from . import talk  # local import: avoid cycle
     if not talk.ai_busy(sid, sess.get("transcript")):
         return False
+    t = talk.get(sid)
+    if sess.get("kind") == "teach" and t.ai_start and t.customer_start < t.ai_start - 0.2:
+        # The "voice" was there before the AI started: a sound in the room, not the expert talking over it (seen
+        # live, 8e80fbeb: the greeting was stopped 0.5 s in by 2.3 s of "voice" that had begun before it).
+        log.info("barge-in ignored: the sound began %.1f s before the AI spoke", t.ai_start - t.customer_start)
+        return False
     t0 = time.time()
     try:
         await agora.interrupt(sess["agent_id"], sess["channel"])

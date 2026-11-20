@@ -266,13 +266,24 @@ function useTalkReporter(sid: string, call: { current: Call | null }, aiTrack: {
     const me: Sp = { talking: false, loudSince: 0, lastLoud: 0, start: 0 };
     const ai: Sp = { talking: false, loudSince: 0, lastLoud: 0, start: 0 };
     const BARGE_MS = 400;
+    const STUCK_MS = 30000;   // "talking" this long without one pause is the room (a fan, mic gain), not the expert
     let ducked = false, bargeAsked = false;
     let echo = 0;          // how loud the AI sounds in the expert's mic while they're quiet (learned)
+    // The room's own level (fan, hum, the mic's auto-gain), learned all the time: down fast, up slowly. Only a voice
+    // well above it is the expert (seen live, 8e80fbeb: the mic never dropped below a fixed 0.05, so the expert was
+    // "talking" non-stop, the greeting was cut off and no reply was ever said).
+    let floor = -1;
     const send = (who: string, talking: boolean, ms = 0, extra: Record<string, unknown> = {}) =>
       fetch(`/api/sessions/${sid}/talk`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ who, talking, ms: Math.round(ms), ...extra }) }).catch(() => {});
     const volume = (v: number) => { try { aiTrack.current?.setVolume(v); } catch {} };
     const step = (who: string, sp: Sp, loud: boolean, minMs: number, now: number) => {
+      if (loud && sp.talking && sp.loudSince && now - sp.loudSince > STUCK_MS) {
+        // Never a pause in 30 s: not a person. Stop "talking", and count this level as the room from now on.
+        sp.talking = false; sp.loudSince = 0; void send(who, false, now - sp.start);
+        if (who === "customer") { floor = Math.max(floor, lastMine); bargeAsked = false; }
+        return;
+      }
       if (loud) {
         if (!sp.loudSince) sp.loudSince = now;
         sp.lastLoud = now;
@@ -288,18 +299,25 @@ function useTalkReporter(sid: string, call: { current: Call | null }, aiTrack: {
         }
       }
     };
+    let lastMine = 0;
     const t = window.setInterval(() => {
       const now = Date.now();
       let mine = 0, its = 0;
       try { mine = call.current?.mic?.getVolumeLevel() ?? 0; } catch {}
       try { its = aiTrack.current?.getVolumeLevel() ?? 0; } catch {}
+      lastMine = mine;
+      floor = floor < 0 ? mine : mine < floor ? floor * 0.8 + mine * 0.2
+        : me.talking || ai.talking ? floor : floor * 0.995 + mine * 0.005;     // (up only while nobody talks)
       step("ai", ai, its > 0.03, 150, now);
       if (ai.talking && !me.talking && !ducked) echo = echo ? echo * 0.95 + mine * 0.05 : mine;
-      // While the AI talks, its voice can leak into the mic: only a voice well above that leak is the expert.
-      const need = ai.talking ? Math.max(0.08, echo * 2.5) : 0.05;
+      // While the AI talks, its voice can leak into the mic: only a voice well above that leak is the expert. And
+      // always well above the room's own level.
+      const need = Math.max(ai.talking ? Math.max(0.08, echo * 2.5) : 0.05, floor * 2.5 + 0.02);
       step("customer", me, mine > need, 200, now);
-      if (me.talking && ai.talking && !ducked) { ducked = true; volume(10); }
-      if (me.talking && ai.talking && !bargeAsked && me.lastLoud - me.start >= BARGE_MS) {
+      // Over the AI = they started talking after it began (a sound already there isn't someone talking over it).
+      const over = me.talking && ai.talking && me.start >= ai.start;
+      if (over && !ducked) { ducked = true; volume(10); }
+      if (over && !bargeAsked && me.lastLoud - me.start >= BARGE_MS) {
         bargeAsked = true;
         void send("customer", true, me.lastLoud - me.start, { barge: true, interrupt: true });
       }
