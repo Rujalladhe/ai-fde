@@ -657,18 +657,24 @@ async def keep_going(sid: str, since: float, what: str, wait: float = KEEP_GOING
         log.exception("carrying on after a reaction failed")
 
 
-async def _settled(sid: str, max_s: float = 1.2) -> None:
+async def _settled(sid: str, max_s: float = 1.5) -> None:
     """Wait until the screen has updated after an action (a new page snapshot or frame), at most max_s. Seen live:
-    Claude looked right after a click, saw the old screen, and said "the Models tab hasn't opened yet"."""
+    Claude looked right after a click, saw the old screen, and said "the Models tab hasn't opened yet". When the
+    click changed the address, only a view of the NEW page counts (125f6af2: a view of the page they had just left
+    arrived first, and Claude said "the click didn't open yet, click it once more")."""
     from ..vision import ocr
     before = (await ocr.latest_frame(sid) or {}).get("ts", 0)
     t0 = time.time()
     while time.time() - t0 < max_s:
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.05)
         f = await ocr.latest_frame(sid)
-        if f and f.get("ts", 0) > before:
-            await asyncio.sleep(0.15)           # let it finish drawing
-            return
+        if not f or f.get("ts", 0) <= before:
+            continue
+        front = ((actions.active_tab(sid) or {}).get("url") or "").split("#")[0]
+        if f.get("source") == "page" and front and (f.get("url") or "").split("#")[0] != front:
+            continue                            # the page they've just left: the new one is on its way
+        await asyncio.sleep(0.1)                # let it finish drawing
+        return
 
 
 async def plan_next(sid: str, said: str) -> None:
@@ -1034,7 +1040,7 @@ async def drive(sid: str) -> None:
         note = ("[Event] The customer has been quiet for a few seconds after your last line. Take the lead: give the "
                 "next single instruction and call instruct, or ask ONE short yes/no question if you need their answer.")
         await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
-                               who="drive")
+                               who="drive", still=_same_page_since(sid))
     except Exception:
         log.exception("taking the lead failed")
 
@@ -1113,9 +1119,22 @@ async def on_pause(sid: str, busy_ms: int) -> None:
         from ..llm import brain  # local import: avoid cycle
         await state.add_event(sid, "pause", f"⏸ The customer paused after: {'; '.join(did[-3:])}. Checking.")
         await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
-                               who="pause-check")
+                               who="pause-check", still=_same_page_since(sid))
     except Exception:
         log.exception("pause check failed")
+
+
+def _same_page_since(sid: str):
+    """For a reply Claude starts writing about the screen as it is now (a pause check, taking the lead): still worth
+    saying only if they haven't clicked, typed or gone to another page meanwhile (seen live, 125f6af2 111 s: "The
+    PizzaCo Hindi Bot is now showing in the list." was said after they had clicked it and its page had opened)."""
+    t0 = time.time()
+    url0 = ((actions.active_tab(sid) or {}).get("url") or "").split("#")[0]
+
+    async def ok() -> bool:
+        url = ((actions.active_tab(sid) or {}).get("url") or "").split("#")[0]
+        return actions.last_action_at(sid) <= t0 and url == url0
+    return ok
 
 
 _CLOCK = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")     # the menu bar's clock ("Fri20Nov5:29PM": OCR glues it)

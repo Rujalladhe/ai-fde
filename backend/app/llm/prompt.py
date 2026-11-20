@@ -251,9 +251,17 @@ async def build_parts(sid: str) -> tuple[str, str]:
                      (f"Its address right now: {actions.short_url(front)} (?tab=models means the Models tab is "
                       "already open). " if front else "") +
                      "Name only tabs, pages and buttons that are in the SCREEN FACT or the screen text; never guess "
-                     "which tab or page they're on.")
+                     "which tab or page they're on. The address is the truth about which page they're on: right after "
+                     "a click the screen text can lag a second, so if the address changed they ARE on the new page; "
+                     "never say a click didn't work because the text still shows the old page.")
     elif sess.get("page_title"):
         parts.append(f"The customer's screen is on: {sess['page_title']}")
+    popup = actions.open_dialog(sid)
+    if popup:
+        # 125f6af2 135 s: the ASR popup was open, and the AI said "That's not on this page".
+        parts.append(f"POPUP OPEN on their page right now: {popup['title'] or 'a popup'}"
+                     + (f" (with {', '.join(popup['labels'][:10])})" if popup.get("labels") else "") +
+                     ". What they're asked to do next is probably in it.")
     from ..vision import dom
     st = dom.states(sid)
     if st.get("disabled"):

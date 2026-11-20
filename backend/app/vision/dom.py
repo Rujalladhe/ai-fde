@@ -50,11 +50,11 @@ async def on_snapshot(sid: str, snap: dict) -> None:
         return
     _snap[sid] = {"ts": time.time(), "url": str(snap.get("url", ""))[:300], "title": str(snap.get("title", ""))[:200],
                   "items": visible, "offscreen": off, "vw": _num(snap.get("vw")), "vh": _num(snap.get("vh"))}
-    if not confirmed(sid):
+    if not confirmed(sid) and not in_front(sid):
         return
     prev = await ocr.latest_frame(sid)
     if not prev:
-        return
+        return                                          # (nothing shared yet: never guide blind)
     frame = _as_frame(sid, prev, [])
     frame["changed"] = frame["text"] != prev.get("text")
     ocr.put_latest(sid, frame)
@@ -66,6 +66,21 @@ async def on_snapshot(sid: str, snap: dict) -> None:
 def confirmed(sid: str) -> bool:
     link, snap = _link.get(sid), _snap.get(sid)
     return bool(link and snap and link["until"] > time.time() and time.time() - snap["ts"] < SNAP_MAX_AGE_S)
+
+
+def in_front(sid: str) -> bool:
+    """Is the latest snapshot the page of the tab in front of them right now (the extension knows their active tab)?
+    Then it is what they're looking at, at once, before the shared screen's OCR has caught up. Rujal (125f6af2): "when
+    I click Agents it should consider the Agents page immediately". Seen there: they clicked Outbound Campaigns, the
+    address changed 0.3 s later, but the shared screen's text needed 2.3 s (the OCR words of the browser's own bars
+    kept the page from being matched), so 3 s later the AI said "the page still shows the Agents list, click it once
+    more", then 15 s later "great, you're on the Outbound Campaigns page"."""
+    snap = _snap.get(sid)
+    if not snap or time.time() - snap["ts"] > SNAP_MAX_AGE_S:
+        return False
+    from ..session import actions  # local import: avoid cycle
+    tab = actions.active_tab(sid)
+    return bool(tab and tab.get("url")) and tab["url"].split("#")[0] == snap["url"].split("#")[0]
 
 
 def _key(t: str) -> str:
@@ -100,7 +115,9 @@ def check_match(sid: str, frame: dict) -> bool:
 
 
 def _map(sid: str, box: list[int]) -> list[int]:
-    l = _link[sid]
+    l = _link.get(sid)
+    if not l:
+        return list(box)                                # not matched to the screen image yet: page pixels
     x, y, w, h = box
     return [int(l["ox"] + l["sx"] * x), int(l["oy"] + l["sy"] * y), max(1, int(l["sx"] * w)), max(1, int(l["sy"] * h))]
 
@@ -129,7 +146,7 @@ def merge(sid: str, frame: dict, prev: dict | None) -> dict:
 def where(sid: str, target: str) -> str | None:
     """'below' / 'above' when the page has this text outside the visible area (exact scroll hints)."""
     snap = _snap.get(sid)
-    if not snap or not confirmed(sid):
+    if not snap or not (confirmed(sid) or in_front(sid)):
         return None
     for alt in (target or "").split("|"):
         k = _key(alt)
@@ -193,7 +210,7 @@ def add_place(line: str, where: str) -> str:
 def states(sid: str) -> dict:
     """Greyed-out controls and empty required fields on the visible page (for the AI's prompt and the observer)."""
     snap = _snap.get(sid)
-    if not snap or not confirmed(sid):
+    if not snap or not (confirmed(sid) or in_front(sid)):
         return {}
     disabled = sorted({i["text"] for i in snap["items"] if i.get("disabled") and i.get("kind") in
                        ("button", "a", "input", "select", "textarea") and len(i["text"]) <= 40})

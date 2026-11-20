@@ -361,6 +361,8 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             if any(l["role"] == "ai" and l["ts"] > held_at
                    for l in (await state.get_session(sid) or {}).get("transcript") or []):
                 return      # meanwhile the AI reacted ("Okay, I will click the" + the click: "Nice. Now ..."): one voice
+        from ..session import walk as _walk  # local import: avoid cycle
+        await _walk.settled(sid)                     # a click still being reacted to: answer about the new page
         before = messages
         messages, asked_lang = await _language_turn(sid, sess, user_text, messages)
         if asked_lang or messages is not before:

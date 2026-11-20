@@ -102,8 +102,13 @@ def reset(account_id: str = ACCOUNT) -> None:
 
 
 def new_call(account_id: str = ACCOUNT) -> None:
-    """A new help call: forget what earlier calls' screens showed, so 'already done' means seen in THIS call."""
+    """A new help call: forget what earlier calls' screens showed, so 'already done' means seen in THIS call. And have
+    Murf's voice catalog ready before it's needed: the first check of a voice in a call fetched it, and the guide took
+    1.6 s instead of ~0.4 s to react to the click that opened the TTS panel (125f6af2, 275 s)."""
     reset(account_id)
+    from ..ws import fire  # local import: avoid cycle
+    fire(murf.voices("FALCON"))
+    fire(murf.voices("GEN2"))
 
 
 def asr_is_hindi(code: str | None) -> bool:

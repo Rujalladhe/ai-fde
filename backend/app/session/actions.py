@@ -38,6 +38,7 @@ class _Mem:
         self.last_at = 0.0                    # last real action (not a page load)
         self.busy_since = 0.0                 # their hand is on the mouse / keyboard since (0 = not now)
         self.idle_at = 0.0                    # when it last left
+        self.dialog: dict | None = None       # the popup open right now: {"title", "labels", "ts"}
         self.page_said: set[str] = set()      # page messages already kept ("Agent published successfully!")
         self.page_texts: set[str] = set()     # the texts on the last screen (a message counts only when it's new)
 
@@ -196,6 +197,7 @@ async def on_tab(sid: str, msg: dict) -> dict | None:
                     t["active"] = False
             m.tabs[tid] = {**tab, "active": True}
             m.active = tid
+            m.dialog = None
         await record(sid, "tab", f"switched to the tab '{tab_name(tab)}'", {"tab": tab})
         return {"type": "tab_active", "tab": tab}
     if kind == "url":
@@ -204,6 +206,8 @@ async def on_tab(sid: str, msg: dict) -> dict | None:
         if isinstance(tid, int):
             m.tabs[tid] = {**(known or {}), **tab}
         if short_url(old) != short_url(tab.get("url", "")):
+            if tid == m.active:
+                m.dialog = None                  # another page: no popup of the old one is open any more
             # A page change in a tab: the customer's click usually caused it, but the load itself isn't an action.
             await record(sid, "page", f"{tab_name(tab)} opened {short_url(tab.get('url', ''))}", {"tab": tab}, real=False)
         return {"type": "url", "tab": tab, "active": tid == m.active}
@@ -229,6 +233,11 @@ def find_tab(sid: str, match: str) -> dict | None:
 
 def tabs_known(sid: str) -> bool:
     return bool(mem(sid).tabs)
+
+
+def open_dialog(sid: str) -> dict | None:
+    """The popup open on their page right now (title and the labels in it), from the extension."""
+    return mem(sid).dialog
 
 
 # ---------------- page actions (from the content script) ----------------
@@ -284,7 +293,9 @@ async def on_act(sid: str, msg: dict) -> dict | None:
             await record(sid, "dialog", f"a popup opened{f': {title}' if title else ''}"
                                         + (f" (with {', '.join(repr(x) for x in labels[:6])})" if labels else ""),
                          {"title": title, "labels": labels}, real=False)
+            mem(sid).dialog = {"title": title, "labels": labels, "ts": time.time()}
             return {"type": "dialog_open", "title": title, "labels": labels}
+        mem(sid).dialog = None
         await record(sid, "dialog", f"the popup closed{f' ({title})' if title else ''}", {"title": title})
         return {"type": "dialog_closed", "title": title}
     if kind == "hover_target":

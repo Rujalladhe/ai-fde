@@ -58,6 +58,16 @@ def _lock(sid: str) -> asyncio.Lock:
     return _locks[sid]
 
 
+async def settled(sid: str, max_s: float = 1.5) -> None:
+    """A click is still being reacted to (the guide looks at the new page first, ~0.3-1 s): wait for it, so an answer
+    to what they said meanwhile fits the page they're on now (125f6af2 276 s: "Where is it? Can you show me?" 0.9 s
+    after the click that opened the TTS panel got "Click the sliders icon on the Murf row" again)."""
+    lock = _locks.get(sid)
+    t0 = time.time()
+    while lock is not None and lock.locked() and time.time() - t0 < max_s:
+        await asyncio.sleep(0.05)
+
+
 def forget(sid: str) -> None:
     _cur.pop(sid, None)
     _wrong.pop(sid, None)
@@ -259,15 +269,22 @@ def page_name(sid: str, items: list[dict] | None = None) -> str:
     return name[:40]
 
 
-def _here(items: list[dict], a: dict) -> bool | None:
-    """Is this action's button (or field) on the page? None: can't tell (nothing seen)."""
+def _in_popup(popup: dict | None, label: str) -> bool:
+    from .expect import label_match  # local import: avoid cycle
+    return bool(popup and label) and any(label_match(x, label) for x in popup.get("labels") or [])
+
+
+def _here(items: list[dict], a: dict, popup: dict | None = None) -> bool | None:
+    """Is this action's button (or field) on the page? None: can't tell (nothing seen). A popup that's open counts
+    (125f6af2 135 s: the ASR popup was open with 'Language' in it, a dropdown that isn't a form box, and to "where is
+    it?" the AI said "That's not on this page. Click the sliders icon on the ASR row first.")."""
     if not items:
         return None
     if a.get("type"):
         f = a["type"].partition("=")[0].strip()
-        return field_value(items, f) is not None if f and f != "*" else None
+        return (field_value(items, f) is not None or _in_popup(popup, f)) if f and f != "*" else None
     lab = _label(a)
-    return any(seen(items, x) for x in _alts(lab)) if lab else None
+    return any(seen(items, x) or _in_popup(popup, x) for x in _alts(lab)) if lab else None
 
 
 async def where_now(sid: str, sess: dict, guide: dict, idx: int, i: int, moved: bool = False) -> dict:
@@ -289,7 +306,7 @@ async def where_now(sid: str, sess: dict, guide: dict, idx: int, i: int, moved: 
         if url and apps.from_url(await apps._pack(sess["pack_id"]), url) != step["app"]:
             return {"kind": "app"}                      # our meeting page, another site: not a page of this app
     items = page_items(sid)
-    here = _here(items, a)
+    here = _here(items, a, actions.open_dialog(sid))
     if here:
         return {"kind": "ok"}
     r = route(guide, idx, i)
@@ -398,7 +415,7 @@ def _set(sid: str, c: dict) -> None:
     back to an action they've already done."""
     _cur[sid] = c
     fields = frozenset(it["field"] for it in page_items(sid) if it.get("field"))
-    _set_page[sid] = (c.get("step", -1), c.get("i", -1), page_sig(sid), fields)
+    _set_page[sid] = (c.get("step", -1), c.get("i", -1), page_sig(sid), fields, time.time())
     fire(state.update(sid, {"walk": c}, publish=False))
 
 
@@ -574,6 +591,41 @@ def _still(sid: str, idx: int, i: int):
     return ok
 
 
+_OPENER = re.compile(r"^\s*((hmm+|oh|okay|ok|great|good|nice|yes|yeah|right|sure|alright|perfect|done)[,.!]?\s+)*",
+                     re.I)
+# Where it is, after the instruction itself: "at the top", "in the menu on the left", "on the right side", ", the X".
+_WHERE_TAIL = re.compile(r",|\s+at\s+the\s+|\s+in\s+the\s+(?:menu|middle)\b|\s+on\s+the\s+(?:left|right)\s+side\b", re.I)
+JUST_SAID_S = 3.0
+
+
+def _core(line: str) -> str:
+    """The instruction itself: no reaction in front, no "where" after it. "Hmm, nice. Click the Models tab at the
+    top." and "Good. Click the Models tab at the top of the editor." -> "click the models tab"; "Click the sliders
+    icon on the ASR row" stays different from "... on the Murf row"."""
+    for sentence in re.split(r"(?<=[.!?])\s+", line or ""):
+        body = _OPENER.sub("", sentence + " ").strip()
+        if len(re.findall(r"[a-z0-9]+", body.lower())) > 2:      # (not just a reaction: "Hmm, nice.")
+            return " ".join(re.findall(r"[a-z0-9]+", _WHERE_TAIL.split(body, 1)[0].lower()))
+    return ""
+
+
+async def _ai_just_said(sid: str, line: str) -> bool:
+    """Another part of the AI gave this very instruction a moment ago (125f6af2 111 s: Claude's "Good. Click the
+    Models tab at the top of the editor." and, 0.7 s later, the guide's "Hmm, nice. Click the Models tab at the
+    top."): once is enough."""
+    want = _core(line)
+    if len(want.split()) < 2:
+        return False
+    sess = await state.get_session(sid)
+    now = time.time()
+    for l in reversed((sess or {}).get("transcript") or []):
+        if now - l["ts"] > JUST_SAID_S:
+            break
+        if l["role"] == "ai" and _core(l["text"]) == want:
+            return True
+    return False
+
+
 def _reaction(sid: str) -> str:
     from . import clips  # local import: avoid cycle
     if not clips.ack_due(sid):
@@ -591,6 +643,9 @@ async def _speak(sid: str, line: str, idx: int, i: int) -> bool:
     last = _last_said.get(sid)
     if last and last[:2] == (idx, i) and time.time() - last[2] < SAME_LINE_S:
         return False                                # said a moment ago (two signals for one move): once is enough
+    if await _ai_just_said(sid, line):
+        _last_said[sid] = (idx, i, time.time())
+        return False
     if not voice.claim(sid, voice.P_STEP, "step"):
         return False
     _last_said[sid] = (idx, i, time.time())
@@ -878,8 +933,10 @@ async def seen_on_page(sid: str) -> bool:
             done = await _done_now(sid, a)
         elif (a.get("click") or a.get("pick")) and i + 1 < len(acts) and acts[i + 1].get("type"):
             f = acts[i + 1]["type"].partition("=")[0].strip()
-            done = bool(f) and f != "*" and field_value(items, f) is not None and \
-                not any(expect.label_match(x, f) for x in at[3])
+            popup = actions.open_dialog(sid)
+            done = bool(f) and f != "*" and (
+                (field_value(items, f) is not None and not any(expect.label_match(x, f) for x in at[3])) or
+                (bool(popup) and popup["ts"] > at[4] and _in_popup(popup, f)))   # a popup with its box opened
         if not done:
             return False
         await _advance(sid, sess, guide, step, idx, i + 1, "Seen on their page")
@@ -920,7 +977,7 @@ async def _missing_check(sid: str, idx: int, i: int, at: float) -> None:
                 _last_said.pop(sid, None)               # (a new line for the same action: not a repeat)
                 await _speak(sid, miss, idx, i)
                 return
-            if not _here(page_items(sid), a):
+            if not _here(page_items(sid), a, actions.open_dialog(sid)):
                 return                                  # can't tell yet
             say = await _say_of(sid, sess, a)
             _set(sid, {"step": idx, "i": i, "say": say, "title": step.get("title")})
@@ -1004,6 +1061,9 @@ async def _wrong_click(sid: str, label: str, idx: int, i: int, at: float | None 
         if where["kind"] == "unknown":
             fire(_look(sid, idx, i, label))
             return
+        if await step_done_now(sid, sess, step) or (step.get("success_text") and seen(page_items(sid),
+                                                                                       step["success_text"])):
+            return                                      # it's done on their page: the step's own check says so
         if not voice.claim(sid, voice.P_STEP, "step"):
             return
         from . import expect  # local import: avoid cycle
