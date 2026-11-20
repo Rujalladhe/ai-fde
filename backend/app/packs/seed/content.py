@@ -518,7 +518,11 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
             "intro": "I know this one: your bot has English ears and an American voice. We'll fix both.",
             "knowledge": "When a Hindi voice bot sounds American and doesn't understand Hindi, two settings are almost "
                          "always wrong: its ears (the ASR language) are English, and its Murf voice only speaks "
-                         "American English. Fix both in Agora's Agent Studio and Murf's voice library, publish, check.",
+                         "American English. Fix both in Agora's Agent Studio and Murf's voice library, publish, check. "
+                         "PizzaCo Hindi Bot is in the project 'Default Project'. Agents belong to a project: if the "
+                         "Agents list is empty ('No agents found') or doesn't show the bot, they're in another project; "
+                         "the project name is at the top, next to 'Project' (click it, choose Default Project). Never "
+                         "guess another place for the bot.",
             "keywords": "hindi hinglish indian language voice bot agent accent american sounds wrong robotic doesn't "
                         "understand misunderstands wrong answers murf voice locale asr deepgram language pizzaco",
             "steps": [
@@ -527,7 +531,14 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                 {"title": "Open the bot's Models tab", "app": "agora",
                  "actions": [{"app": "agora"},
                              {"click": "Agents|My Agents", "say": "Click Agents in the left menu.", "done_url": "/agents"},
-                             {"click": "PizzaCo Hindi Bot", "say": "Click PizzaCo Hindi Bot.", "done_url": "/agents/"},
+                             {"click": "PizzaCo Hindi Bot", "say": "Click PizzaCo Hindi Bot.", "done_url": "/agents/",
+                              # Not in the list: almost always another project is selected (seen live, 3f247acc).
+                              "if_missing": {"on_url": "console.agora.io/agents", "pick": "Default Project",
+                                             "point": "Project",
+                                             "say": "I don't see PizzaCo Hindi Bot here, so you're probably in "
+                                                    "another project. Click the project name at the top, next to "
+                                                    "Project.",
+                                             "pick_say": "Choose Default Project."}},
                              {"click": "Models", "say": "Click the Models tab at the top.", "done_url": "tab=models"}],
                  "short": "Open PizzaCo Hindi Bot, then the Models tab.",
                  "url_done": "tab=models",

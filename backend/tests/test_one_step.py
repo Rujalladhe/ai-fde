@@ -467,3 +467,54 @@ async def test_close_the_panel_only_when_one_is_open():
     guide = await state.get_guide(sess)
     await walk.begin(sid, sess, guide, guide["steps"][4], 4)
     assert walk.current(sid)["say"] == "Close this panel with the X at the top right."
+
+
+# ---------------- call 3f247acc: another project was selected, so the bot wasn't in the Agents list ----------------
+
+def _page(items):
+    return {"url": LIST, "title": "Agents | Agora Console", "items": items}
+
+
+HEADER = [{"t": "Project", "b": [350, 30, 60, 20]}]
+
+
+async def test_another_project_selected_is_said_and_fixed_step_by_step(log):
+    from app.vision import dom
+    sid = await _call(0, "https://console.agora.io/")
+    await dom.on_snapshot(sid, {"url": "https://console.agora.io/", "title": "Home | Agora Console",
+                                "items": HEADER + [{"t": "Agents", "b": [50, 390, 80, 20]}]})
+    assert expect.current(sid).value == "Agents|My Agents"
+    log.clear()
+
+    async def list_opens():                        # the Agents list of the other project: empty
+        await asyncio.sleep(0.2)
+        await _on(sid, LIST)
+        await dom.on_snapshot(sid, _page(HEADER + [{"t": "Agora Demo Project", "b": [430, 30, 160, 20]},
+                                                   {"t": "No agents found", "b": [800, 700, 200, 20]}]))
+    asyncio.get_running_loop().create_task(list_opens())
+    await click(sid, "Agents")
+    for _ in range(40):
+        if spoken(log):
+            break
+        await asyncio.sleep(0.05)
+    assert spoken(log) == ["I don't see PizzaCo Hindi Bot here, so you're probably in another project. Click the "
+                           "project name at the top, next to Project."]
+    # The project list opens (a dropdown: not reported as a click): the page shows Default Project as a choice.
+    await routes_mod._snapshot(sid, _page(HEADER + [{"t": "Agora Demo Project", "b": [430, 30, 160, 20]},
+                                                     {"t": "Default Project", "b": [430, 120, 160, 20]}]))
+    assert spoken(log)[-1] == "Choose Default Project."
+    # They chose it: the list now has the bot.
+    await routes_mod._snapshot(sid, _page(HEADER + [{"t": "Default Project", "b": [430, 30, 160, 20]},
+                                                     {"t": "PizzaCo Hindi Bot", "b": [380, 700, 200, 20]}]))
+    assert spoken(log)[-1].endswith("Click PizzaCo Hindi Bot.") and len(spoken(log)) == 3
+    assert expect.current(sid).value == "PizzaCo Hindi Bot"
+
+
+async def test_in_the_right_project_it_never_blames_the_project():
+    from app.vision import dom
+    sid = await _call(0, LIST)
+    await dom.on_snapshot(sid, _page(HEADER + [{"t": "Default Project", "b": [430, 30, 160, 20]},
+                                               {"t": "No agents found", "b": [800, 700, 200, 20]}]))
+    sess = await state.get_session(sid)
+    guide = await state.get_guide(sess)
+    assert walk.missing_line(sid, guide["steps"][0]["actions"][2]) is None

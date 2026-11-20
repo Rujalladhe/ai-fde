@@ -289,6 +289,39 @@ async def where_now(sid: str, sess: dict, guide: dict, idx: int, i: int, moved: 
             "page": page_name(sid, items), "url": url}
 
 
+HEADER_Y = 70                # page CSS px: above this is the console's top bar (where the project selector is)
+
+
+def missing_line(sid: str, a: dict) -> str | None:
+    """The action's button should be on this page (the address says so) but isn't, and the guide knows the usual
+    reason ("if_missing"). Seen live (3f247acc): the Agents list was empty because another Agora project was selected,
+    and the AI guessed the bot was "probably in Agent Studio". Now: "I don't see PizzaCo Hindi Bot here, so you're
+    probably in another project. Click the project name at the top, next to Project." and, once the list of projects is
+    open, "Choose Default Project." None: it's there, we can't see the page, or something else is wrong."""
+    m = a.get("if_missing")
+    if not m:
+        return None
+    items = page_items(sid)
+    if not items or _here(items, a) is not False:
+        return None
+    url = url_now(sid)
+    if m.get("on_url") and not any(p in url for p in _alts(m["on_url"])):
+        return None
+    pick = m.get("pick", "")
+    hits = [it for it in items if pick and same_label(it["text"], pick) and len(_norm(it["text"])) <= len(_norm(pick)) + 2]
+    if any(it["box"][1] > HEADER_Y for it in hits):
+        return m.get("pick_say") or f"Choose {pick}."   # the list of projects is open: the right one is in it
+    if hits:
+        return None                                     # already in that project: something else is wrong
+    return m["say"]
+
+
+def missing_point(sid: str, a: dict, line: str) -> str:
+    """What to point at with the missing line: the right project in the open list, else the project selector."""
+    m = a.get("if_missing") or {}
+    return m.get("pick", "") if line == (m.get("pick_say") or "") else m.get("point", "")
+
+
 def took_you(where: dict) -> str:
     page = (where.get("page") or "").strip()
     if not page:
@@ -361,8 +394,9 @@ def line_for(sid: str, step: dict, step_index: int | None = None) -> str:
 async def walking(sid: str, sess: dict | None = None) -> tuple[dict, dict, dict, int] | None:
     """(session, guide, step, step index) if the session is guiding through a step that has actions."""
     sess = sess or await state.get_session(sid)
-    if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):
-        return None
+    guiding = sess and (sess.get("mode") == "guiding" or (sess.get("mode") == "handoff" and not sess.get("human_joined")))
+    if not guiding or not sess.get("agent_id") or state.listening(sess):
+        return None                                     # (waiting for a specialist who hasn't come: keep guiding)
     guide = await state.get_guide(sess)
     step = state.current_step(sess, guide)
     if not of(step):
@@ -491,8 +525,9 @@ async def _begin(sid: str, sess: dict, guide: dict, step: dict, idx: int):
         expect.drop(sid)
         return None
     say = await _say_of(sid, sess, acts[i])
-    _set(sid, {"step": idx, "i": i, "say": say, "title": step.get("title")})
-    return await _expect(sid, sess, guide, idx, acts[i], say)
+    miss = missing_line(sid, acts[i])
+    _set(sid, {"step": idx, "i": i, "say": miss or say, "title": step.get("title"), **({"missing": True} if miss else {})})
+    return await _expect(sid, sess, guide, idx, acts[i], miss or say)
 
 
 def _still(sid: str, idx: int, i: int):
@@ -583,9 +618,13 @@ async def _advance(sid: str, sess: dict, guide: dict, step: dict, idx: int, to: 
         fire(_after_last(sid, idx, time.time()))
         return
     say = await _say_of(sid, sess, acts[to])
-    _set(sid, {"step": idx, "i": to, "say": say, "title": step.get("title")})
-    await _expect(sid, sess, guide, idx, acts[to], say)
-    await _speak(sid, f"{_reaction(sid)}{say}", idx, to)
+    miss = missing_line(sid, acts[to])                  # (their page shows it can't be done here: say why first)
+    _set(sid, {"step": idx, "i": to, "say": miss or say, "title": step.get("title"), **({"missing": True} if miss else {})})
+    await _expect(sid, sess, guide, idx, acts[to], miss or say)
+    if miss:
+        await state.add_event(sid, "walk", f"'{_label(acts[to])}' isn't on their page: {miss}")
+        fire(pinpoint_soon(sid, missing_point(sid, acts[to], miss)))
+    await _speak(sid, f"{_reaction(sid) if not miss else ''}{miss or say}", idx, to)
 
 
 async def _after_last(sid: str, idx: int, t0: float) -> None:
@@ -658,6 +697,9 @@ async def where_for_question(sid: str, label: str) -> dict | None:
         want = _label(a) or a.get("type", "").partition("=")[0]
         if label and not ({_norm(x) for x in _alts(label)} & {_norm(x) for x in _alts(want)}):
             return None
+        miss = missing_line(sid, a)
+        if miss:                                        # not in this list at all (another project): say why
+            return {"kind": "missing", "line": miss, "label": missing_point(sid, a, miss) or want}
         where = await where_now(sid, sess, guide, idx, c["i"])
         if where["kind"] != "back":
             return None
@@ -693,6 +735,9 @@ async def on_click(sid: str, label: str, nav: bool, role: str = "", pointed: boo
             await _begin(sid, sess, guide, step, idx)
             c = current(sid, idx)
         i = c["i"] if c else 0
+        if c and c.get("missing") and i < len(acts) and not same_label(label, _label(acts[i])):
+            fire(_missing_check(sid, idx, i, at))       # switching project: never "No", just what to do next
+            return True
         back = (c or {}).get("back")
         if back and same_label(label, back["label"]):
             await hub.publish(sid, "feedback", {"ok": True, "ts": at})     # a green tick: that's the way back
@@ -729,6 +774,68 @@ async def on_click(sid: str, label: str, nav: bool, role: str = "", pointed: boo
             return True
     await _wrong_click(sid, label, idx, i, at, before, nav)    # looks at where it took them first (not in the lock)
     return True
+
+
+_checking: set[str] = set()
+
+
+async def on_snapshot(sid: str) -> None:
+    """A new view of their page. While the awaited button is missing (another project), the page itself says when it's
+    fixed: choosing a project in a dropdown isn't reported as a click (the extension skips dropdown options)."""
+    c = _cur.get(sid)
+    if not c or not c.get("missing") or sid in _checking:
+        return
+    _checking.add(sid)
+    try:
+        await _missing_check(sid, c["step"], c["i"], 0.0)
+    finally:
+        _checking.discard(sid)
+
+
+async def pinpoint_soon(sid: str, label: str) -> None:
+    if not label:
+        return
+    from . import pinpoint  # local import: avoid cycle
+    try:
+        await pinpoint.show_after_speaking(sid, label, "missing")
+    except Exception:
+        log.exception("pointing at the way to fix a missing button failed")
+
+
+async def _missing_check(sid: str, idx: int, i: int, at: float) -> None:
+    """After a click while the action's button was missing: once the page has updated, the button is there now
+    ("Nice. Click PizzaCo Hindi Bot."), or the next move to get it there ("Choose Default Project.")."""
+    try:
+        await _settled(sid, at)
+        w = await walking(sid)
+        if not w or w[3] != idx:
+            return
+        sess, guide, step, _ = w
+        acts = of(step)
+        async with _lock(sid):
+            c = current(sid, idx)
+            if not c or c["i"] != i or not c.get("missing"):
+                return
+            a = acts[i]
+            miss = missing_line(sid, a)
+            if miss and miss == c["say"]:
+                return                                  # nothing changed yet
+            if miss:
+                _set(sid, {**c, "say": miss})
+                fire(pinpoint_soon(sid, missing_point(sid, a, miss)))
+                _last_said.pop(sid, None)               # (a new line for the same action: not a repeat)
+                await _speak(sid, miss, idx, i)
+                return
+            if not _here(page_items(sid), a):
+                return                                  # can't tell yet
+            say = await _say_of(sid, sess, a)
+            _set(sid, {"step": idx, "i": i, "say": say, "title": step.get("title")})
+            await _expect(sid, sess, guide, idx, a, say)
+            _last_said.pop(sid, None)
+            await state.add_event(sid, "walk", f"'{_label(a)}' is on their page now")
+            await _speak(sid, f"{_reaction(sid)}{say}", idx, i)
+    except Exception:
+        log.exception("checking the page after a click failed")
 
 
 def _in_a_form(sid: str, label: str, acts: list[dict]) -> bool:

@@ -562,7 +562,7 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
                 elif t == "dom" and isinstance(msg.get("snap"), dict):
                     if str(msg["snap"].get("url") or "").startswith("about:"):
                         continue                                # the floating call box: never "their screen"
-                    fire(dom.on_snapshot(sid, msg["snap"]))
+                    fire(_snapshot(sid, msg["snap"]))
                     if sess and isinstance(msg["snap"].get("url"), str) and _in_front(sid, msg["snap"]["url"]):
                         from . import apps   # which app's tab just came to the front: ~0.2 s after the switch
                         fire(apps.on_url(sid, sess["pack_id"], msg["snap"]["url"]))
@@ -576,6 +576,12 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
         pass
     finally:
         await hub.disconnect(sid, websocket)
+
+
+async def _snapshot(sid: str, snap: dict) -> None:
+    await dom.on_snapshot(sid, snap)
+    from . import walk
+    await walk.on_snapshot(sid)                 # a step waiting on something the page itself has to show
 
 
 def _in_front(sid: str, url: str) -> bool:
