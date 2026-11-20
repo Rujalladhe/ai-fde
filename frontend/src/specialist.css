@@ -109,9 +109,11 @@
 .sp-small { font-size: 12px; color: var(--sp-dim); }
 .sp-small-btn { font-size: 12px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--sp-line); background: none; color: var(--sp-text); }
 .sp-scroll-x { overflow-x: auto; }
-.sp-say { display: flex; gap: 8px; margin: 10px 0; }
+.sp-say { position: sticky; bottom: 0; display: flex; gap: 8px; margin: 10px 0 0; padding: 8px 0; background: var(--sp-surface); }
 .sp-say input { flex: 1; min-width: 0; background: var(--sp-raise); border-color: var(--sp-line); color: var(--sp-text); }
-.sp-say button { border: 1px solid var(--sp-line); background: var(--sp-raise); color: var(--sp-text); padding: 8px 14px; border-radius: 8px; }
+.sp-say input { font-size: 16px; }   /* 16px: iOS doesn't zoom the page when the box is tapped */
+.sp-say button { border: 0; background: #1a73e8; color: #fff; padding: 8px 16px; border-radius: 8px; font-weight: 500; }
+.sp-say button:disabled { opacity: .5; }
 .sp-report { margin-top: 12px; font-size: 13px; }
 
 /* the call */

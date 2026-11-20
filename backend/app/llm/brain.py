@@ -318,6 +318,12 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
     if not event and state.listening(sess):
         # A voice sample is playing in the call: stay silent (an empty reply makes Agora say nothing).
         return
+    if sess.get("voice_only") and sess.get("human_joined"):
+        # A person took the call and brought the AI back only to say what they type (/say): it answers nothing
+        # itself (two voices answering the customer); their words still go in the transcript for the specialist.
+        if not event and user_text.strip() and not _said_again(sess, user_text):
+            await state.add_transcript(sid, "customer", user_text)
+        return
     if not event and not user_text.strip():
         return                         # no words recognised: nothing to answer (talk/observer handle "didn't catch that")
     plain_turn = True             # an ordinary question or answer (not a language check, not maybe-the-TV)

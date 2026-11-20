@@ -42,6 +42,7 @@ export default function Agent() {
   const [note, setNote] = useState("");               // what the last tap did, when it didn't work
   const actsAtTap = useRef(0);
   const [say, setSay] = useState("");
+  const [saying, setSaying] = useState(false);
   const [turns, setTurns] = useState<TurnsReport | null>(null);
   const [turnsBusy, setTurnsBusy] = useState(false);
 
@@ -184,7 +185,19 @@ export default function Agent() {
                 <Icon name={ic} size={18} />{label}</button>))}
           </nav>
           <div className="sp-tabbody">
-            {tab === "chat" && <Transcript lines={session.transcript} />}
+            {tab === "chat" && <>
+              <Transcript lines={session.transcript} />
+              {/* Typed here = said by the AI in the call, in their language (it comes back into the call if it left). */}
+              <form className="sp-say" onSubmit={async (e) => { e.preventDefault(); const text = say.trim(); if (!text || saying) return;
+                setSaying(true); setSay("");
+                try { await api(`/api/sessions/${sid}/say`, { method: "POST", json: { text } }); }
+                catch (er) { setSay(text); setError((er as Error).message); }
+                finally { setSaying(false); } }}>
+                <input value={say} onChange={(e) => setSay(e.target.value)} placeholder={`Type, and the AI says it to ${name}`}
+                       aria-label="Make the AI say" enterKeyHint="send" />
+                <button type="submit" disabled={!say.trim() || saying}>{saying ? "…" : "Say"}</button>
+              </form>
+            </>}
             {tab === "steps" && (<>
               {expecting && <p className="sp-waitfor"><b>Waiting for {name} to</b> {expecting.text}</p>}
               <Steps session={session} guide={guide} />
@@ -233,11 +246,6 @@ export default function Agent() {
                     <tbody>{turns.turns.slice(-15).reverse().map((t, i) => (
                       <tr key={i}><td>{new Date(t.at * 1000).toLocaleTimeString()}</td><td>{t.type}{t.end !== "ok" ? ` (${t.end})` : ""}</td>
                         {SEGMENTS.map(([k]) => <td key={k}>{t[k] ?? ""}</td>)}</tr>))}</tbody></table></div>}
-                <form className="sp-say" onSubmit={async (e) => { e.preventDefault(); if (!say.trim()) return;
-                  await api(`/api/sessions/${sid}/say`, { method: "POST", json: { text: say } }).catch((er) => setError(er.message)); setSay(""); }}>
-                  <input value={say} onChange={(e) => setSay(e.target.value)} placeholder="Make the AI say something…" aria-label="Make the AI say" />
-                  <button type="submit">Say</button>
-                </form>
                 {runs.filter((r) => r.graph === "investigate").slice(0, 1).map((r) => <AgentGraph key={r._id} run={r} />)}
                 {session.report && <div className="sp-report"><Markdown text={session.report} /></div>}
               </details>

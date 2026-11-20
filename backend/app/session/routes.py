@@ -274,7 +274,7 @@ async def agent_stop(sid: str):
 async def agent_resume(sid: str):
     """Human hands the customer back to the AI."""
     await _sess(sid)
-    await state.update(sid, {"mode": "guiding", "human_joined": False})
+    await state.update(sid, {"mode": "guiding", "human_joined": False, "voice_only": False})
     return await agent_start(sid)
 
 
@@ -489,9 +489,32 @@ async def chat(sid: str, body: SayIn):
 
 @router.post("/api/sessions/{sid}/say")
 async def say(sid: str, body: SayIn):
-    await _sess(sid)
-    await voice.say(sid, body.text)
-    return {"ok": True}
+    """The specialist types a line (the Chat box on their phone) and the AI says it in the call, in the customer's
+    language. The AI leaves the call 7 s after a person joins, so then it comes back to say it (Rujal: "when I prompt
+    for the AI to speak, it is not speaking"), and stays as the specialist's voice: it says what they type and
+    answers nothing by itself (brain.respond) until they hand the call back."""
+    sess = await _sess(sid)
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "Nothing to say")
+    if sess.get("agent_id"):
+        await state.add_event(sid, "human", f"The specialist made the AI say: {text[:120]}")
+        await voice.say(sid, text, interrupt=True)
+        return {"ok": True, "spoken": True}
+    if not get_settings().public_base_url or not await _tunnel_ok():
+        msg = "Voice is offline: Agora can't reach this server (the public tunnel is down), so the AI can't speak."
+        await state.add_event(sid, "error", msg)
+        raise HTTPException(503, msg)
+    if sess.get("human_joined"):
+        await state.update(sid, {"voice_only": True})
+    line = await i18n.translate(text, sess.get("language"))
+    await state.add_event(sid, "human", f"The specialist made the AI say: {text[:120]} (the AI re-joins the call to say it)")
+    try:
+        await language.start(sid, line)               # its first words in the call are the typed line
+    except agora.AgoraError as e:
+        await state.add_event(sid, "error", str(e)[:300])
+        raise HTTPException(502, str(e)[:500])
+    return {"ok": True, "spoken": True, "rejoined": True}
 
 
 @router.post("/api/sessions/{sid}/point")
