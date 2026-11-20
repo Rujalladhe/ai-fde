@@ -157,6 +157,8 @@ async def point_at_core(sid: str, target_text: str, why: str = "stuck", live: bo
 
 async def _success_visible(sess: dict, step: dict, frame: dict | None) -> bool | None:
     """Does the screen show this step worked? None = the guide gives no way to tell (the AI judges)."""
+    if frame and frame.get("ours"):
+        return False                                # our own meeting page is on screen, not the product
     if step.get("check"):
         conn, _ = await _connector(sess)
         if not conn or not hasattr(conn, "step_check"):

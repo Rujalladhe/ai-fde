@@ -553,7 +553,7 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
                     fire(pinpoint.on_customer_click(sid, msg["label"][:200], bool(msg.get("nav"))))
                 elif t == "dom" and isinstance(msg.get("snap"), dict):
                     fire(dom.on_snapshot(sid, msg["snap"]))
-                    if sess and isinstance(msg["snap"].get("url"), str):
+                    if sess and isinstance(msg["snap"].get("url"), str) and _in_front(sid, msg["snap"]["url"]):
                         from . import apps   # which app's tab just came to the front: ~0.2 s after the switch
                         fire(apps.on_url(sid, sess["pack_id"], msg["snap"]["url"]))
                         fire(expect.on_event(sid, {"type": "url", "active": True,
@@ -564,6 +564,15 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
         pass
     finally:
         await hub.disconnect(sid, websocket)
+
+
+def _in_front(sid: str, url: str) -> bool:
+    """Is this page snapshot from the tab they're looking at? Every window's active tab can send one (a second Chrome
+    window with Agora open behind the meeting): only the focused window's tab counts. (Tab events cover a race.)"""
+    tab = actions.active_tab(sid)
+    if not actions.tabs_known(sid) or not tab:
+        return True
+    return (tab.get("url") or "").split("#")[0] == url.split("#")[0]
 
 
 async def _on_pointed_click(sid: str, target: str) -> None:

@@ -67,7 +67,52 @@ async def _nag_loop(sid: str) -> None:
         await asyncio.sleep(2)
 
 
+_OUR_URL = re.compile(r"/(meet|agent|expert|teach|oncall)/")
+_OUR_MARKS = ("presentingtotheassistant", "stoppresenting")     # the meeting page's banner while they share
+
+
+def ours_in_front(sid: str, frame: dict) -> bool:
+    """Is the shared screen showing our own meeting page (not the product)? Seen live (82d4f657): they shared their
+    screen with the meeting tab in front, and the AI read its own Steps panel ("Find a Hindi voice on Murf FALCON")
+    as proof that step 1 was done: "Oh, done already. Click the sliders on the ASR row"."""
+    from ..vision import ocr as _ocr  # (module already imported; alias keeps it obvious)
+    text = _ocr._compact(frame.get("text", ""))
+    if not any(m in text for m in _OUR_MARKS):
+        return False
+    from . import actions  # local import: avoid cycle
+    tab = actions.active_tab(sid)
+    if actions.tabs_known(sid) and tab and not _OUR_URL.search(tab.get("url") or ""):
+        return False                                # the product tab is in front (the meeting is just visible too)
+    return True
+
+
+async def without_our_lines(sid: str, frame: dict) -> dict:
+    """The frame without the lines our own meeting page shows (the Steps panel, the AI's captions): when the meeting is
+    on screen next to the product, those words must not count as the product's ("Murf FALCON" in a step title)."""
+    sess = await state.get_session(sid)
+    if not sess:
+        return frame
+    guide = await state.get_guide(sess) or {}
+    own = [ocr._compact(s.get(k, "")) for s in guide.get("steps") or [] for k in ("title", "instruction")]
+    own += [ocr._compact(line["text"]) for line in (sess.get("transcript") or [])[-6:] if line["role"] == "ai"]
+    own = [o for o in own if len(o) >= 12]
+
+    def is_ours(text: str) -> bool:
+        c = ocr._compact(text)
+        return len(c) >= 12 and any((c in o and len(c) >= 0.6 * len(o)) or o in c for o in own)
+    items = [it for it in frame["items"] if not is_ours(it["text"])]
+    if len(items) == len(frame["items"]):
+        return frame
+    return {**frame, "items": items, "text": ocr.ocr_text(items)}
+
+
 async def on_frame(sid: str, frame: dict) -> None:
+    if ours_in_front(sid, frame):
+        frame["ours"] = True                        # (the stored frame: Claude is told what it's looking at)
+        from . import apps  # local import: avoid cycle
+        apps.left_app(sid)
+        return                                      # nothing on our own page proves or shows anything
+    frame = await without_our_lines(sid, frame)
     if frame.get("changed"):
         sess = await state.get_session(sid)
         if sess:

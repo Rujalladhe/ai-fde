@@ -524,6 +524,8 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                  "already": "Ears are already Hindi.", "url": "tab=models", "url_hint": "Click the Models tab.",
                  "ok_clicks": "Open ASR settings|Deepgram - nova-3|Models|Close",
                  "next_after": [["Open ASR settings|Deepgram - nova-3", "Now set Language to Hindi (India)."]],
+                 # The sliders icon has no text, only its label: what people call it -> that label (for pointing).
+                 "also_called": [["slider|sliders|settings icon|filter icon", "Open ASR settings"]],
                  "instruction": "Click the sliders icon at the right end of the ASR row, the Deepgram one, and change "
                                 "Language from English (US) to Hindi (India).",
                  "simpler_hint": "The little sliders icon on the Deepgram row, then the Language dropdown in the panel.",
@@ -552,6 +554,7 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                  "already": "The voice is already Hindi.", "url": "tab=models", "url_hint": "Click the Models tab.",
                  "ok_clicks": "Open TTS settings|Murf - FALCON|Models|Close",
                  "next_after": [["Open TTS settings|Murf - FALCON", "Now set Voice to en-IN-samar and Locale to hi-IN."]],
+                 "also_called": [["slider|sliders|settings icon|filter icon", "Open TTS settings"]],
                  "instruction": "Samar and Pooja speak Hindi and Hinglish. Open the sliders icon on the Murf row and set "
                                 "Voice to en-IN-samar and Locale to hi-IN.",
                  "simpler_hint": "Voice is the box under Model; Locale is two boxes below it. Type en-IN-samar and hi-IN.",

@@ -60,26 +60,76 @@ def _compact(s: str) -> str:
     return re.sub(r"[^a-z0-9@.]", "", (s or "").lower())
 
 
+_VAGUE = re.compile(r"^(?:the\s+)?(?:button|thing|option|place|one|link|tab|it|this|that|there)$", re.I)
+
+
+def alias(step: dict | None, text: str) -> str:
+    """What a word for an icon means on this step's page ("also_called": [["slider|sliders|settings icon", "Open ASR
+    settings"]]): the sliders icon has no visible text, only its label, so "the slider" must find that label."""
+    t = _compact(text)
+    for pair in (step or {}).get("also_called") or []:
+        if len(pair) == 2 and any(_compact(w) and _compact(w) in t for w in pair[0].split("|")):
+            return pair[1]
+    return ""
+
+
 async def resolve_label(sid: str, phrase: str) -> tuple[str, bool]:
-    """Map what the customer said to a button's visible text. Returns (label, is_it_on_screen_now)."""
+    """Map what the customer said to a button's visible text. Returns (label, is_it_on_screen_now).
+    Only what was asked about (Rujal, 82d4f657: asked for the slider, got 'Models'): "where is it?" is what the AI is
+    waiting for them to do right now, never another label from its last sentence or another part of the step; a thing
+    they name ("the slider") is that thing."""
+    from . import expect  # local import: avoid cycle
     sess = await state.get_session(sid)
     frame = await ocr.latest_frame(sid)
-    items = [i for i in frame["items"] if len(i["text"]) <= 40] if frame else []
-    if not phrase:   # "where is it?" -> what we were just talking about
-        label = sess.get("focus_target") or (state.current_step(sess, await state.get_guide(sess)) or {}).get("target_text", "")
-        return label, bool(label) and (not items or any(ocr.find_text(items, a) for a in _alts(label)))
+    ours = bool(frame and frame.get("ours"))      # the meeting page is in front: nothing can be pointed at there
+    items = [i for i in frame["items"] if len(i["text"]) <= 40] if frame and not ours else []
+    step = state.current_step(sess, await state.get_guide(sess))
+    e = expect.current(sid)
+    waiting = (e.target or e.value) if e and not e.done and e.kind in ("click", "typed") else ""
+    if waiting and e.say and not phrase:
+        named = alias(step, e.say)                  # "Click the sliders icon ..." -> the sliders icon itself
+        if named and named not in _alts(waiting):
+            waiting = f"{named}|{waiting}"
+
+    def visible(label: str) -> bool:
+        return bool(label) and (not items or any(ocr.find_text(items, a) for a in _alts(label)))
+    if not phrase or _VAGUE.match(phrase):   # "where is it?" -> what we're waiting for them to do
+        label = waiting or sess.get("focus_target") or (step or {}).get("target_text", "")
+        return label, not ours and (visible(label) or (bool(waiting) and label == waiting))
+    named = alias(step, phrase)
+    if named:                                       # "the slider" -> the sliders icon (no visible text of its own)
+        return named, not ours
     item = ocr.find_text(items, phrase) if items else None
     if item:
         return item["text"], True
-    step = state.current_step(sess, await state.get_guide(sess))
+    if waiting and (e.say and _compact(phrase) in _compact(e.say) or
+                    any(_compact(phrase) in _compact(a) or _compact(a) in _compact(phrase) for a in _alts(waiting))):
+        return waiting, not ours                    # the thing the AI just told them to click, in their words
     for alt in _alts((step or {}).get("target_text", "")):
         if _compact(phrase) in _compact(alt) or _compact(alt) in _compact(phrase):
-            return step["target_text"], not items
+            return alt, not items                   # that one thing, not every target of the step
     return phrase, False
 
 
-def focus_from_reply(reply: str, frame_items: list[dict], step_target: str = "") -> str | None:
-    """The first on-screen label the AI mentioned in its reply: that's what 'it' means next turn."""
+_ACTION = re.compile(r"\b(click|open|select|choose|pick|press|tap|type|go to|switch to|set|change)\b", re.I)
+
+
+def focus_from_reply(reply: str, frame_items: list[dict], step_target: str = "", step: dict | None = None) -> str | None:
+    """What 'it' means next turn: the thing in the AI's last instruction ("Good, you're on the Models tab. Click the
+    sliders icon on the Deepgram row." -> the sliders icon, not 'Models'), else the first label it mentioned."""
+    sentences = [x for x in re.split(r"(?<=[.!?])\s+", reply or "") if x.strip()]
+    acts = [x for x in sentences if _ACTION.search(x)]
+    for chunk in ([acts[-1]] if acts else []) + [reply or ""]:
+        named = alias(step, chunk)
+        if named:
+            return named
+        hit = _first_label(chunk, frame_items, step_target)
+        if hit:
+            return hit
+    return None
+
+
+def _first_label(reply: str, frame_items: list[dict], step_target: str = "") -> str | None:
     text = _compact(reply)
     if not text:
         return None

@@ -111,6 +111,11 @@ async def _with_screen(sid: str, msgs: list[dict], screen_shared: bool) -> list[
     last = msgs[-1]
     if not frame:
         return msgs[:-1] + [{"role": "user", "content": f"{last['content']}\n\n[No screen shared]"}]
+    if frame.get("ours"):
+        # Seen live (82d4f657): the meeting page's own Steps panel read as the product's screen.
+        return msgs[:-1] + [{"role": "user", "content": f"{last['content']}\n\n[Their screen shows THIS meeting page "
+                             "(you, the steps list, captions), not the product. Nothing on it is the product: tell them "
+                             "to go to the product's tab first.]"}]
     exact = frame.get("source") == "page"
     label = "[Screen text, exact from the page]" if exact else "[Screen OCR text]"
     content = [{"type": "text", "text": f"{last['content']}\n\n{label}\n{frame['text'][:OCR_CHARS]}"}]
@@ -261,7 +266,8 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
     frame = await ocr.latest_frame(sid)
     sess = await state.get_session(sid)
     step = state.current_step(sess, await state.get_guide(sess))
-    focus = pinpoint.focus_from_reply(reply, frame["items"] if frame else [], (step or {}).get("target_text", ""))
+    focus = pinpoint.focus_from_reply(reply, frame["items"] if frame and not frame.get("ours") else [],
+                                      (step or {}).get("target_text", ""), step)
     if focus:
         await state.update(sid, {"focus_target": focus}, publish=False)
 

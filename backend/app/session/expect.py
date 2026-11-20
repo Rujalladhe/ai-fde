@@ -254,6 +254,10 @@ async def from_ai(sid: str, kind: str, value: str, target: str = "", say: str = 
         source, idx = "step", sess.get("step_index", 0)
         step_no = (idx + 1, len(guide.get("steps") or []))
         target = target or step.get("target_text", "")
+        from . import pinpoint  # local import: avoid cycle
+        named = pinpoint.alias(step, say)            # "Click the sliders icon ..." -> the icon, not the row's text
+        if named and named not in _alts(target):
+            target = f"{named}|{target}"
     return await set_expect(sid, k, value, target=target or (value if k in ("click", "typed") else ""), say=say,
                             then_say=then_say if source == "ai" else "", source=source, step_index=idx,
                             step_no=step_no)
@@ -734,19 +738,24 @@ async def after_share(sid: str) -> None:
             return
         await for_step(sid)
         tr = sess.get("transcript") or []
-        if tr and tr[-1]["role"] == "ai" and time.time() - tr[-1]["ts"] < 3:
+        stale = bool(tr) and tr[-1]["role"] == "ai" and bool(_SHARE.search(tr[-1]["text"]))
+        if tr and tr[-1]["role"] == "ai" and time.time() - tr[-1]["ts"] < 3 and not stale:
             return                                   # something was just said about the screen already
         from . import apps, voice, watcher  # local import: avoid cycle
         if sid in watcher._busy or not voice.claim(sid, voice.P_REACT, "share"):
             return
+        if stale:
+            await voice.cut_in(sid)                  # still asking them to share (seen live, 82d4f657): stop that
         here = apps.current(sid)
         if step.get("app") and here != step["app"]:
             # Not on the step's app (or on no app we know, like the meeting tab): assume they haven't opened it yet.
             pack = await apps._pack(sess["pack_id"])
-            line = (f"That's {apps.name_of(pack, here)}. " if here else "") + apps.go_line(sid, pack, step["app"])
+            need = apps.name_of(pack, step["app"])
+            seen_it = f"That's {apps.name_of(pack, here)}." if here else f"I can see your screen, but not {need} yet."
+            line = f"{seen_it} {apps.go_line(sid, pack, step['app'])}"
         else:
-            line = watcher.spoken(step)
-        await voice.say_fast(sid, f"Thanks, I can see your screen. {line}")
+            line = f"Thanks, I can see your screen. {watcher.spoken(step)}"
+        await voice.say_fast(sid, line, interrupt=stale)
     except Exception:
         log.exception("after share failed")
 

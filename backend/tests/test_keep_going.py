@@ -118,8 +118,7 @@ async def test_opening_asks_to_open_the_app_first(said):
     sid = await _call()
     _tabs(sid)                                          # only the meeting tab: no Agora Console yet
     await expect.after_share(sid)
-    assert said[-1] == "Thanks, I can see your screen. I don't see Agora Console open yet. " \
-                       "Open console.agora.io in a new tab."
+    assert said[-1] == "I can see your screen, but not Agora Console yet. Open console.agora.io in a new tab."
 
 
 async def test_next_app_not_open_asks_to_open_it_in_another_tab():

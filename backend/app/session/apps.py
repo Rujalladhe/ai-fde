@@ -68,7 +68,7 @@ def go_line(sid: str, pack: dict, app_id: str) -> str:
         return f"Go to the {name} tab, or open {url} in a new tab."
     if actions.find_tab(sid, url):
         return f"Go to the {name} tab."
-    return f"I don't see {name} open yet. Open {url} in a new tab."
+    return f"Open {url} in a new tab."
 
 
 def is_open(sid: str, pack: dict, app_id: str) -> bool:
@@ -80,6 +80,13 @@ def is_open(sid: str, pack: dict, app_id: str) -> bool:
 
 def current(sid: str) -> str | None:
     return (_last.get(sid) or {}).get("app")
+
+
+def left_app(sid: str) -> None:
+    """Nothing of the product is in front (the meeting page, a search): coming back to it is news again."""
+    m = _last.get(sid)
+    if m:
+        m["app"] = None
 
 
 def forget(sid: str) -> None:
@@ -137,6 +144,8 @@ async def on_url(sid: str, pack_id: str, url: str) -> None:
     pack = await _pack(pack_id)
     app_id = from_url(pack, url)
     log.info("tab %s: %s -> %s", sid, (url or "")[:60], app_id)
+    if not app_id:
+        left_app(sid)
     await seen(sid, app_id, "tab")
     if app_id:
         await _page(sid, app_id, url)
