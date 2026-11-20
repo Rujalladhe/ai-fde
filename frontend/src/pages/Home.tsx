@@ -182,7 +182,7 @@ function DemoCard({ packs }: { packs: Pack[] }) {
         <div>
           <h3>What it covers{chosen.guide.minutes ? ` · about ${chosen.guide.minutes} min` : ""}</h3>
           <ol className="demo-steps">
-            {chosen.guide.steps.map((st, i) => <li key={i}>{st.title}</li>)}
+            {(chosen.guide.steps || []).map((st, i) => <li key={i}>{st.title}</li>)}
           </ol>
         </div>
       </div>

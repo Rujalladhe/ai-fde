@@ -76,7 +76,9 @@ async def list_packs():
     db = get_db()
     packs = await db.packs.find().to_list(100)
     for p in packs:
-        p["guides"] = await db.guides.find({"pack_id": p["_id"], "generated": {"$ne": True}}, {"title": 1, "type": 1}).to_list(100)
+        # (+ step titles and length: the home page's Product demo card lists what a demo covers)
+        p["guides"] = await db.guides.find({"pack_id": p["_id"], "generated": {"$ne": True}},
+                                           {"title": 1, "type": 1, "minutes": 1, "steps.title": 1}).to_list(100)
     return packs
 
 
