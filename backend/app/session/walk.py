@@ -43,6 +43,7 @@ _wrong: dict[str, tuple[str, float]] = {}
 _page_url: dict[str, str] = {}   # sid -> the address the walk last saw in front (on_page runs on every snapshot)
 _looked: dict[str, float] = {}
 _last_said: dict[str, tuple[int, int, float]] = {}   # sid -> (step, action, when): never the same line twice at once
+_explained: dict[str, set[int]] = {}   # sid -> steps whose "explain" was said (a demo: what it is, said once)
 SAME_LINE_S = 5.0
 FRESH_FRAME_S = 6.0
 _locks: dict[str, asyncio.Lock] = {}
@@ -65,6 +66,26 @@ def forget(sid: str) -> None:
     _page_url.pop(sid, None)
     _looked.pop(sid, None)
     _set_page.pop(sid, None)
+    _explained.pop(sid, None)
+
+
+def explain_once(sid: str, idx: int, step: dict | None) -> str:
+    """A step's explanation (product demos: "Phone number is the caller ID people see..."), the first time the step is
+    said in this call; "" after that, so a repeat (after a question, a wrong click) is just the action."""
+    exp = ((step or {}).get("explain") or "").strip()
+    if not exp:
+        return ""
+    done = _explained.setdefault(sid, set())
+    if idx in done:
+        return ""
+    done.add(idx)
+    return exp
+
+
+def own_proof(step: dict) -> bool:
+    """Can anything but its own actions show this step is done (an address, a check, words on screen, a test)?"""
+    return bool(step.get("url_done") or step.get("check") or step.get("success_text") or step.get("test_id")
+                or step.get("done_when_gone"))
 
 
 def of(step: dict | None) -> list[dict]:
@@ -431,6 +452,8 @@ async def _done_now(sid: str, a: dict, was_in: str | None = None) -> bool:
         if f.strip() and f.strip() != "*" and want.strip():
             got = field_value(items, f.strip())
             return bool(got) and _norm(want) in _norm(got)          # the box already says it
+        if f.strip() and f.strip() != "*":
+            return bool(field_value(items, f.strip()))              # any value will do ("type a name"): it has one
         return False
     if a.get("while_seen"):
         return not seen(items, a["while_seen"])     # "Close this panel": done when no panel is open (or we can't tell)
@@ -591,7 +614,7 @@ async def step_done_now(sid: str, sess: dict, step: dict) -> bool:
                 await conn.step_check(step["check"], items, sess.get("account_id") or ""):
             return True
     acts = of(step)
-    if not acts or step.get("check") or step.get("url_done") or step.get("test_id"):
+    if not acts or own_proof(step):
         return False                                    # it has its own proof, and that isn't there yet
     for a in acts:
         if not await _done_now(sid, a):
@@ -629,6 +652,11 @@ async def _advance(sid: str, sess: dict, guide: dict, step: dict, idx: int, to: 
         # The step's last action: the step's own check (screen, address, tab) moves on and says what's next.
         _set(sid, {"step": idx, "i": len(acts), "say": "", "title": step.get("title")})
         expect.drop(sid)
+        if not own_proof(step):
+            # Nothing else could prove it (a demo's "Click Show Example"): doing the last action is the proof.
+            from . import watcher  # local import: avoid cycle
+            watcher.step_proven(sid, idx, guide)
+            return
         fire(_after_last(sid, idx, time.time()))
         return
     say = await _say_of(sid, sess, acts[to])
@@ -638,7 +666,8 @@ async def _advance(sid: str, sess: dict, guide: dict, step: dict, idx: int, to: 
     if miss:
         await state.add_event(sid, "walk", f"'{_label(acts[to])}' isn't on their page: {miss}")
         fire(pinpoint_soon(sid, missing_point(sid, acts[to], miss)))
-    await _speak(sid, f"{_reaction(sid) if not miss else ''}{miss or say}", idx, to)
+    exp = "" if miss else explain_once(sid, idx, step)     # (arrived at this step's app: its explanation first)
+    await _speak(sid, f"{_reaction(sid) if not miss else ''}{exp + ' ' if exp else ''}{miss or say}", idx, to)
 
 
 async def _after_last(sid: str, idx: int, t0: float) -> None:
@@ -691,7 +720,8 @@ async def resume(sid: str, prefix: str = "") -> bool:
                 return True
     if not e or not c:
         return False
-    return await _speak(sid, f"{prefix}{c['say']}".strip(), idx, c["i"])
+    exp = "" if c.get("missing") else explain_once(sid, idx, step)
+    return await _speak(sid, f"{prefix}{exp + ' ' if exp else ''}{c['say']}".strip(), idx, c["i"])
 
 
 async def where_for_question(sid: str, label: str) -> dict | None:

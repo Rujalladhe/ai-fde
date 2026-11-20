@@ -237,7 +237,7 @@ async def _page_logic(sid: str, sess: dict, guide: dict | None, frame: dict, tit
                 return
 
     # Skip ahead: a later step's proof is already on screen (and nothing skipped needs a test).
-    if step and guide and guide.get("type") != "tour":
+    if step and guide and guide.get("type") not in ("tour", "demo"):   # (a demo explains every step: no skipping)
         for j in range(len(steps) - 1, i, -1):
             st = steps[j]
             if st.get("success_text") and ocr.find_any(items, st["success_text"], strict=True) \

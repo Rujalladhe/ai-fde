@@ -18,3 +18,17 @@ async def seed(reset_invoiceflow: bool = True) -> dict:
     if reset_invoiceflow:
         await invoiceflow.reset()
     return {"packs": [b["pack"]["_id"] for b in ALL]}
+
+
+async def ensure_guides() -> list[str]:
+    """At startup, without a full re-seed (which would also wipe guides learned in teach mode): add seed guides that
+    aren't in the database yet, and keep the product demos (type "demo", written here, not edited in the admin) up to
+    date with this file. Returns the ids written."""
+    db = get_db()
+    written = []
+    for bundle in ALL:
+        for g in bundle["guides"]:
+            if g.get("type") == "demo" or not await db.guides.find_one({"_id": g["_id"]}, {"_id": 1}):
+                await db.guides.replace_one({"_id": g["_id"]}, dict(g), upsert=True)
+                written.append(g["_id"])
+    return written

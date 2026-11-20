@@ -137,7 +137,7 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
     pack = await _pack(sess["pack_id"])
     here, need = name_of(pack, app_id), name_of(pack, step["app"])
     key = (sess.get("step_index", 0), app_id)
-    from .watcher import spoken  # local import: avoid cycle
+    from .watcher import opening  # local import: avoid cycle
     from . import expect  # local import: avoid cycle
     if app_id != step["app"]:
         await expect.mark_app_tab(sid, sess, step["app"])        # the tab to go to turns red in the tab strip
@@ -152,7 +152,7 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
         key = (sess.get("step_index", 0), app_id, "ok")
         if key in m["said"]:
             return
-        text = ("Good. " if prev else f"I see {need}. ") + spoken(step)
+        text = ("Good. " if prev else f"I see {need}. ") + opening(step, sid, sess.get("step_index", 0))
     m["said"].add(key)
     await state.add_event(sid, "tab", f"On {here} ({source}): {'right' if app_id == step['app'] else 'wrong'} tab "
                                       f"for step {sess.get('step_index', 0) + 1}")

@@ -765,6 +765,8 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
     # why/how/what). The rest of the model's text is not spoken; its tool calls still run.
     asked = _last_user_text(messages).lower()
     max_sentences = 3 if re.search(r"\b(why|how|what (is|does|are)|explain)\b", asked) else 2
+    if sess.get("guide_type") == "demo":
+        max_sentences = 3       # a product demo: the answer, an example, and back to the current action
     capped = False
     # No thinking before speaking: first words in ~0.66 s instead of ~2.1 s (measured). Sentences are checked before
     # they're spoken, so a model that narrates its plan ("Current step 1: ...") is never heard.

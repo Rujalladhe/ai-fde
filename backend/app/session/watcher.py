@@ -177,6 +177,29 @@ async def _step_checks(sid: str, frame: dict) -> None:
     if step.get("success_text") and ocr.find_any(frame["items"], step["success_text"], strict=True):
         _busy.add(sid)
         fire(_auto_advance(sid, sess["step_index"], guide))
+        return
+
+    if step.get("done_when_gone") and gone_done(sid, sess["step_index"], step, frame):
+        _busy.add(sid)
+        fire(_auto_advance(sid, sess["step_index"], guide))
+
+
+_gone: dict[str, tuple[int, int]] = {}      # sid -> (step index, frames in a row showing the placeholder gone)
+
+
+def gone_done(sid: str, idx: int, step: dict, frame: dict) -> bool:
+    """A choice in a dropdown: the extension doesn't report picking an option (it skips comboboxes), so the screen
+    says it's done: the box's placeholder ("Select deployed agent") is gone while the form (page_text) is still on
+    screen. The page's own text (the extension) is exact: one view is enough; OCR can drop words: two in a row."""
+    items = frame.get("items") or []
+    on_form = ocr.find_any(items, step.get("page_text") or step.get("target_text") or "", strict=True)
+    if not on_form or ocr.find_any(items, step["done_when_gone"], strict=True):
+        _gone.pop(sid, None)
+        return False
+    prev = _gone.get(sid)
+    n = prev[1] + 1 if prev and prev[0] == idx else 1
+    _gone[sid] = (idx, n)
+    return frame.get("source") == "page" or n >= 2
 
 
 def step_proven(sid: str, idx: int, guide: dict, note: str = "") -> None:
@@ -272,6 +295,17 @@ def spoken(step: dict, sid: str | None = None) -> str:
     return step.get("short") or step["instruction"]
 
 
+def opening(step: dict, sid: str | None = None, idx: int | None = None) -> str:
+    """What the AI says when a step starts: its explanation first (a product demo: what this is, with a real example),
+    then the one action. The explanation is said once per step (with sid and idx; without them it isn't marked as
+    said, e.g. for lines prepared in advance); what's repeated later (a wrong click, after a question) is only the
+    action (spoken())."""
+    line = spoken(step, sid)
+    from . import walk  # local import: avoid cycle
+    exp = walk.explain_once(sid, idx, step) if sid and idx is not None else (step.get("explain") or "")
+    return f"{exp} {line}".strip() if exp else line
+
+
 def _test_intro(step: dict) -> str:
     return "Checking it now."
 
@@ -340,14 +374,14 @@ async def _auto_advance(sid: str, idx: int, guide: dict, note: str = "") -> None
         if nxt.get("actions"):
             # One action at a time (session/walk.py): the next step's first action not done yet, which may be the
             # tab to open ("Open murf.ai in a new tab."). point_at_step (in advance_if) already waits for it.
-            await _say_next(sid, f"{ok()}{already}{spoken(nxt, sid)}", caught=not note)
+            await _say_next(sid, f"{ok()}{already}{opening(nxt, sid, nxt_i)}", caught=not note)
             return
         switch = await _switch_to(sid, nxt)
         if switch.startswith("Now open"):
             # Their next app isn't open yet: just that, short. Once they're on it, apps.py says the step.
             await _say_next(sid, f"{ok()}{already}{switch}".strip(), caught=not note)
         else:
-            await _say_next(sid, f"{ok()}{already}{switch}{spoken(nxt)}", caught=not note)
+            await _say_next(sid, f"{ok()}{already}{switch}{opening(nxt, sid, nxt_i)}", caught=not note)
     except Exception:
         log.exception("auto advance failed")
     finally:

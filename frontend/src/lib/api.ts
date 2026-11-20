@@ -48,7 +48,9 @@ export type Step = {
   target_text?: string; success_text?: string; test_id?: string; mistakes?: { pattern: string; say: string }[];
   screenshot_id?: string; page_text?: string; why?: string;
 };
-export type Guide = { _id: string; pack_id: string; type: "setup" | "fix" | "tour"; title: string; steps: Step[]; done_message?: string; keywords?: string; account_id?: string; knowledge?: Fact[] };
+export type Guide = { _id: string; pack_id: string; type: "setup" | "fix" | "tour" | "demo"; title: string; steps: Step[]; done_message?: string; keywords?: string; account_id?: string;
+  /** Teach mode: facts as a list. A product demo ("demo"): its knowledge is one text. */
+  knowledge?: Fact[] | string; intro?: string; minutes?: number };
 export type Expert = { topic: string; name: string; channel: string; handle: string };
 export type Pack = {
   _id: string; name: string; description: string; product_url: string; screen_only: boolean;

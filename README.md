@@ -50,6 +50,27 @@ voice catalog), then checks it: Agora starts the published bot in a private test
 Set `CUSTOMER_BOT_PIPELINE_ID` in `.env` (Agent Studio, Code tab). Code: `app/session/apps.py`,
 `app/agora/connector.py`, `app/agora/customer_bot.py`, `app/integrations/murf.py`.
 
+## Product demos: the AI shows a client or a new joiner how a feature works
+
+A category of its own (guide type `demo`), with its own card on the home page: **Product demo**. Pick the demo, type
+the viewer's first name, **Create demo link**, open it, join and share the product tab. The first demo is **Agora
+Outbound Campaigns** (about 4 minutes, 10 steps on the real Agora Console, labels read from the live console):
+open Outbound Campaigns, the campaign list, Create Outbound Campaign, the name, the AI agent, the caller ID, Launch
+Timing, Transfer to Human and its criteria, Call Analysis, and the contact list CSV.
+
+- **Teaches, then one action.** Each step starts with what it is and a real example, said once ("Phone number is the
+  caller ID people see. It comes from Phone Numbers, through your SIP trunk."), then one action ("Choose one in the
+  Phone number box."). Only the action is repeated (after a question, a wrong click).
+- **Moves on the moment it's done**, without "done": a click, typing, the address, words that appear ("Create
+  Campaign" once Launch immediately is on) or a placeholder that goes ("Select deployed agent" once an agent is chosen;
+  the extension doesn't report choices in dropdowns).
+- **Questions any time:** answered in one or two sentences with an example, from the demo's knowledge (every field
+  and default of the form, the results page, what's needed first), then back to the current action.
+- **Safe on a real account:** it never asks them to Schedule, Create or Save; it ends at Download template.
+
+Write a new demo in `backend/app/packs/seed/content.py` (`DEMO_OUTBOUND` is the model: `intro`, `knowledge`, `avoid`,
+steps with `explain`). Demos are refreshed from that file at every backend start, without touching learned guides.
+
 Other stories:
 - **Setup:** "First-time setup" on account `newco`.
 - **Feature tour:** "New feature tour: Recurring invoices".

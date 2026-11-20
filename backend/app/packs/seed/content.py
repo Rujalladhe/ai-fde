@@ -205,6 +205,174 @@ The schedule appears in the list. The first invoice goes out on the next cycle. 
     ],
 }
 
+# Product demo (a category of its own: guide type "demo"), for a client or a new joiner. Rujal: "the AI agent will
+# guide me through that screen and teach what this is, with an example at each step, and solve my doubts; fast: what
+# the feature is, how to set it up step by step, and answers in between if I ask". Read from the live Agora Console on
+# 2026-11-20 (/telephony/campaigns, /telephony/campaigns/create, a campaign's View Results): exact labels and defaults.
+# Each step starts with "explain" (what it is + a real example, said once) and then ONE action ("short" / the action's
+# "say", which is all that's repeated). The next step comes the moment the screen shows it's done. Nothing is saved or
+# launched: the walk ends at Download template, before Schedule campaign.
+DEMO_OUTBOUND = {
+    "_id": "agora-demo-outbound-campaigns",
+    "pack_id": "agora-console",
+    "type": "demo",
+    "title": "Demo: Outbound Campaigns",
+    "keywords": "demo onboarding walkthrough tour outbound campaign campaigns call a list contacts csv bulk calling "
+                "reminders new joiner client",
+    "minutes": 4,
+    # Said to the AI (prompt.py): what a demo must never lead to on a real account.
+    "avoid": "click Schedule campaign or Create Campaign (that starts calling real people), or Save as draft unless "
+             "they ask for it. If they want to launch, tell them to upload their real contact list first.",
+    # Said in the greeting (language.greeting): who it is, what they'll see, and that questions are welcome.
+    "intro": "I'm your Agora guide for this demo. In about four minutes we'll set up an Outbound Campaign together: "
+             "your AI agent phoning a whole list of people for you. Ask me anything, any time.",
+    # Everything the AI may need to answer questions in between (prompt.py: WHAT YOU KNOW ABOUT THIS FEATURE).
+    "knowledge": (
+        "Outbound Campaigns (left menu, under Launch; console.agora.io/telephony/campaigns) lets a published Agent "
+        "Studio agent phone a list of people by itself: delivery or appointment reminders, payment follow-ups, lead "
+        "qualification, surveys, feedback calls. "
+        "THE LIST: search, Advanced Filter, Create Outbound Campaign (top right); columns Campaign Name, Agent, Phone "
+        "Number, Task Progress (calls done of total, like 1 / 1), Status (like Completed), Scheduled Time, Actions "
+        "(View Results, Duplicate as draft, Delete). View Results shows Total calls, Total answered, Not answered, "
+        "Voicemail, Failed, Transferred success and Transferred failed, a call status chart, Total duration, Success "
+        "rate, and every call (time, call ID, from, to, status, duration, outcome), with Download Results, Duplicate as "
+        "draft and Redial as New Campaign (calls the ones who didn't answer again). "
+        "BEFORE A CAMPAIGN you need: a published agent (the Agents list says Live; an unpublished one isn't offered: "
+        "'No deployed agent option is available yet', with a Create Agent link), a phone number imported in Phone "
+        "Numbers (through a SIP trunk, like Twilio Elastic SIP Trunking; it's the caller ID people see), and a CSV of "
+        "contacts. "
+        "CREATE NEW CAMPAIGN is one page. Top right: Save as draft, and Schedule campaign (it says Create Campaign when "
+        "Launch immediately is on). Campaign Details: Campaign name (required, only for your team), AI agent (required, "
+        "the published agent that talks), Phone number (required, the caller ID). Launch Timing: Launch immediately "
+        "(on: calls start the moment it's created). Off: Timezone, Scheduled start time, and Call windows (days, like "
+        "Weekdays, with Start and End times, 09:00 AM to 06:00 PM by default; Add day, Add time range), so nobody is "
+        "called at night. Call delay ms (1500 by default: one new call every 1.5 seconds, about 0.7 calls a second) and "
+        "Concurrency limit (15 by default: calls running at the same time). Call Settings: Max call seconds (300: the "
+        "longest a call may last), Ring seconds (30: how long it rings before giving up), Silence seconds (120); "
+        "switches Store transcripts and Store call recording (both on by default), Voicemail detection (hang up on "
+        "answering machines), End-of-conversation hangup, Silence hangup, Fax detection hangup. Transfer to Human: a "
+        "switch; Transfer type Phone number or SIP; Transfer destination (your team's number or SIP address); Transfer "
+        "criteria (when the agent hands over; Show Example fills in a sample: the caller asks for a person, needs access "
+        "the agent doesn't have, or the issue is complex or sensitive, and the agent tries to solve it first). Call "
+        "Analysis: Post Call Data Extraction switch; Data points: Call Outcome (Boolean, built in: did the call "
+        "succeed) and Custom evaluations (Add evaluation: Name, Type Boolean, Text or Number, Description), like "
+        "confirmed_delivery as Boolean or callback_time as Text. Contacts List (right side): Recipients CSV, required to "
+        "create or schedule, optional for a draft; the first column must be phone_number with the country code "
+        "(+919876543210); other columns become variables the agent can use, like {{name}} in its prompt or greeting; "
+        "UTF-8, up to 25 MB and 50,000 rows; Download template gives the format. "
+        "Leaving the form with changes asks 'Save campaign draft?': Cancel, Leave without saving, Save as draft. "
+        "Call only people who agreed to be called, in their local calling hours, and honour do-not-call requests (in "
+        "India the DND registry, in the US TCPA rules)."),
+    "steps": [
+        {"title": "Open Outbound Campaigns", "app": "agora",
+         "explain": "Outbound Campaigns is where your AI agent phones a whole list of people for you, like reminding "
+                    "customers about tomorrow's delivery.",
+         "actions": [{"app": "agora"},
+                     {"click": "Outbound Campaigns", "say": "Click Outbound Campaigns on the left, under Launch.",
+                      "done_url": "/telephony/campaigns"}],
+         "url_done": "/telephony/campaigns",
+         "short": "Click Outbound Campaigns on the left, under Launch.",
+         "instruction": "Click Outbound Campaigns in the left menu, under Launch.",
+         "simpler_hint": "In the left menu, under the word Launch.",
+         "where": "left menu, under Launch",
+         "why": "Every campaign lives there: who it calls, how far it got, and the results.",
+         "target_text": "Outbound Campaigns", "mistakes": []},
+        {"title": "Start a campaign", "app": "agora",
+         "explain": "This list shows every campaign: which agent calls, from which number, how far it got, and its "
+                    "status. Let's make one.",
+         "actions": [{"click": "Create Outbound Campaign", "say": "Click Create Outbound Campaign, top right.",
+                      "done_url": "/campaigns/create"}],
+         "url_done": "/campaigns/create",
+         "short": "Click Create Outbound Campaign, top right.",
+         "instruction": "Click Create Outbound Campaign at the top right of the list.",
+         "simpler_hint": "The white button with a plus, top right.",
+         "where": "top right of the Outbound Campaigns page",
+         "why": "The whole setup is one form: who calls, from which number, when, the call rules, and who gets called.",
+         "target_text": "Create Outbound Campaign", "ok_clicks": "Advanced Filter", "mistakes": []},
+        {"title": "Name it", "app": "agora",
+         "explain": "The whole setup is this one page. Campaign name is just for your team, like Diwali offer "
+                    "reminders.",
+         "actions": [{"type": "Campaign name=", "say": "Type a name in Campaign name."}],
+         "short": "Type a name in Campaign name.",
+         "instruction": "Type a name for the campaign in Campaign name, at the top of Campaign Details.",
+         "simpler_hint": "The first box on the left, under Campaign Details.",
+         "where": "Campaign Details, top left",
+         "why": "Only your team sees it, in the campaign list and the results.",
+         "target_text": "Campaign name", "mistakes": []},
+        # The two dropdowns: picking in them isn't reported as a click (the extension skips comboboxes and options),
+        # so the screen says when it's done: the placeholder is gone.
+        {"title": "Choose the agent", "app": "agora",
+         "explain": "AI agent is the voice bot that talks on every call. Only published agents show up here.",
+         "short": "Choose one in the AI agent box.",
+         "instruction": "Open the AI agent box and choose the agent that will talk on the calls.",
+         "simpler_hint": "The box under Campaign name that says Select deployed agent. Click it, then click an agent.",
+         "where": "Campaign Details, under Campaign name",
+         "why": "Its prompt, voice and language are what every person on your list hears.",
+         "target_text": "Select deployed agent|AI agent", "done_when_gone": "Select deployed agent",
+         "page_text": "Campaign Details", "mistakes": []},
+        {"title": "Choose the caller ID", "app": "agora",
+         "explain": "Phone number is the caller ID people see. It comes from Phone Numbers, through your SIP trunk.",
+         "short": "Choose one in the Phone number box.",
+         "instruction": "Open the Phone number box and choose the number the calls come from.",
+         "simpler_hint": "The small box under AI agent that says Select phone number.",
+         "where": "Campaign Details, under AI agent",
+         "why": "People see this number when their phone rings, and can call it back.",
+         "target_text": "Select phone number|Phone number", "done_when_gone": "Select phone number",
+         "page_text": "Campaign Details", "mistakes": []},
+        {"title": "When calls start", "app": "agora",
+         "explain": "Launch Timing is when calls start. Off, you pick a start time and call windows, like weekdays 9 to "
+                    "6. On, it dials the moment you create it.",
+         "short": "Turn on Launch immediately.",
+         "instruction": "Turn on the Launch immediately switch in Launch Timing.",
+         "simpler_hint": "The switch on the right of Launch immediately, under Launch Timing.",
+         "where": "Launch Timing, below Campaign Details",
+         "why": "Scheduling keeps calls inside polite hours; launching at once suits urgent reminders.",
+         "target_text": "Launch immediately", "success_text": "Create Campaign", "mistakes": []},
+        {"title": "A human backup", "app": "agora",
+         "explain": "See, the schedule is gone, and the top button says Create Campaign now. Below, Call Settings caps "
+                    "each call, like 300 seconds. Next, Transfer to Human hands the call to your team, like when a "
+                    "caller asks for a manager.",
+         "short": "Turn on Transfer to human.",
+         "instruction": "Scroll down to Transfer to Human and turn on the Transfer to human switch.",
+         "simpler_hint": "Below Call Settings, the switch on the right of Transfer to human.",
+         "where": "Transfer to Human, below Call Settings",
+         "why": "The agent handles the easy calls, and your team gets the ones that need a person.",
+         "target_text": "Transfer to human", "success_text": "Transfer destination", "mistakes": []},
+        {"title": "When to hand over", "app": "agora",
+         "explain": "Transfer destination is your team's number or SIP address. Transfer criteria tells the agent when "
+                    "to hand over.",
+         "actions": [{"click": "Show Example", "say": "Click Show Example to see some rules."}],
+         "short": "Click Show Example to see some rules.",
+         "instruction": "Click Show Example, above the Transfer criteria box.",
+         "simpler_hint": "On the right, just above the big Transfer criteria box.",
+         "where": "Transfer to Human, above Transfer criteria",
+         "why": "Clear rules stop the agent from handing over too early or too late.",
+         "target_text": "Show Example", "mistakes": []},
+        {"title": "Results from every call", "app": "agora",
+         "explain": "That's a ready-made rule: hand over when the caller asks for a person, or it's too complex. Next, "
+                    "Call Analysis pulls answers out of every call, like did they confirm, yes or no.",
+         "short": "Turn on Post Call Data Extraction.",
+         "instruction": "Turn on the Post Call Data Extraction switch in Call Analysis.",
+         "simpler_hint": "At the bottom of the form, the switch on the right of Post Call Data Extraction.",
+         "where": "Call Analysis, at the bottom of the form",
+         "why": "You get answers as data, ready for a sheet or your CRM, instead of listening to every recording.",
+         "target_text": "Post Call Data Extraction", "success_text": "Data points", "mistakes": []},
+        {"title": "Who gets called", "app": "agora",
+         "explain": "Call Outcome is built in, and Add evaluation adds your own questions. Last, Contacts List on the "
+                    "right: a CSV of who to call, first column phone_number. Extra columns, like name, let the agent "
+                    "greet each person by name.",
+         "actions": [{"click": "Download template", "say": "Click Download template."}],
+         "short": "Click Download template.",
+         "instruction": "Click Download template in Contacts List, on the right.",
+         "simpler_hint": "At the top of the Contacts List box, on the right side of the page.",
+         "where": "Contacts List, right side",
+         "why": "The template has the right columns, so the upload works the first time.",
+         "target_text": "Download template", "mistakes": []},
+    ],
+    "done_message": "That's the whole setup! Upload your contact list, and the button at the top right starts the "
+                    "calls. Afterwards, open the campaign from the list to see who answered. Any questions?",
+}
+
 # Real products: screen-only guidance (no API, no tests). Steps are deliberately general because
 # real consoles change; the AI reads the live screen (OCR + vision) to find the exact buttons.
 AGORA_CONSOLE = {
@@ -309,15 +477,21 @@ Outbound Campaigns (left menu) lets a deployed agent call a list of contacts by 
 appointment reminders, surveys. (Source: docs.agora.io/en/ai/studio/deploy/campaign.)
 Needed: a deployed (published) agent, an imported phone number to call from (its caller ID; for Twilio set up the SIP
 trunk first), and a CSV contact list. The agent and the number can also be created from the campaign screen.
-Set up: Outbound Campaigns > Create Campaign. Campaign Name, AI Agent and Phone number (the caller ID) are required.
-Contacts List: Select File (or drop a CSV; Download Template gives the format). The CSV needs a phone_number column in
-E.164 format (+919876543210); other columns (name, appointment_time, preferred_language...) become variables like
-{{name}} in the agent's prompt and greeting, and a prompt_override column changes the agent per contact. At most 25 MB
-and 50,000 rows. Launch: Launch immediately, or Schedule for Later (Scheduled Start Time, Call Window). Call settings:
-Max Call seconds and Ring seconds (required), Silence seconds, Store Transcripts, Store Call Recording, hang-up options
-(Voicemail detection, End of conversation, Silence hangup, Fax detection), Transfer Call to Human (Number or SIP, a
-destination, criteria), and Post Call Data Extraction. Then Schedule Campaign, or Save as Draft. The Outbound Campaigns
-page shows each campaign's status and progress; its Action menu has Edit (before it starts), View Results and Delete.
+Set up (live console, Nov 2026): Outbound Campaigns > Create Outbound Campaign opens Create New Campaign, one page.
+Campaign Details: Campaign name, AI agent (only published agents; "No deployed agent option is available yet" means
+publish one first) and Phone number (the caller ID) are required. Launch Timing: Launch immediately, or Timezone,
+Scheduled start time and Call windows (Weekdays 09:00 AM to 06:00 PM by default); Call delay ms (1500) and Concurrency
+limit (15). Call Settings: Max call seconds (300), Ring seconds (30), Silence seconds (120), Store transcripts and Store
+call recording (on), Voicemail detection, End-of-conversation hangup, Silence hangup, Fax detection hangup. Transfer to
+Human: Transfer type (Phone number or SIP), Transfer destination, Transfer criteria (Show Example fills a sample). Call
+Analysis: Post Call Data Extraction, with Call Outcome (Boolean, built in) and custom evaluations (Boolean, Text or
+Number). Contacts List: Recipients CSV (required to create or schedule, optional for a draft; Download template gives
+the format). The first column must be phone_number in E.164 format (+919876543210); other columns (name,
+appointment_time, preferred_language...) become variables like {{name}} in the agent's prompt and greeting. At most
+25 MB and 50,000 rows. Then Schedule campaign (Create Campaign when Launch immediately is on), or Save as draft. The
+Outbound Campaigns list shows each campaign's agent, number, Task Progress (1 / 1) and Status; its Actions menu has
+View Results, Duplicate as draft and Delete. View Results: Total calls, answered, Not answered, Voicemail, Failed,
+Transferred, Success rate, every call, Download Results and Redial as New Campaign.
 Only call people who agreed to it (in the US, TCPA: written consent for marketing calls, call 8 AM to 9 PM their time,
 say who's calling, honour do-not-call requests).
 """),
@@ -637,6 +811,7 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
             ],
             "done_message": "Try it: Test panel, Start Call.",
         },
+        DEMO_OUTBOUND,
     ],
 }
 

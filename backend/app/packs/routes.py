@@ -58,7 +58,7 @@ class Fact(BaseModel):
 
 
 class GuideIn(BaseModel):
-    type: str = "fix"   # setup | fix | tour
+    type: str = "fix"   # setup | fix | tour | demo (a product demo: seed/content.py DEMO_OUTBOUND)
     title: str
     keywords: str = ""
     steps: list[Step]

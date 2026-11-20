@@ -883,12 +883,19 @@ async def after_share(sid: str) -> None:
         step = state.current_step(sess, guide)
         if not step:
             return
+        from . import walk, watcher  # local import: avoid cycle
+        if (guide or {}).get("type") == "demo" and step.get("actions") and \
+                await walk.step_done_now(sid, sess, step):
+            # A demo whose first page is already open (they're on Outbound Campaigns): on to what's next, said once.
+            watcher.step_proven(sid, sess.get("step_index", 0), guide,
+                                note=f"Thanks, I can see your screen. {step.get('already') or ''}".strip())
+            return
         await for_step(sid)
         tr = sess.get("transcript") or []
         stale = bool(tr) and tr[-1]["role"] == "ai" and bool(_SHARE.search(tr[-1]["text"]))
         if tr and tr[-1]["role"] == "ai" and time.time() - tr[-1]["ts"] < 3 and not stale:
             return                                   # something was just said about the screen already
-        from . import apps, voice, watcher  # local import: avoid cycle
+        from . import apps, voice  # local import: avoid cycle
         if sid in watcher._busy or not voice.claim(sid, voice.P_REACT, "share"):
             return
         if stale:
@@ -901,7 +908,7 @@ async def after_share(sid: str) -> None:
             seen_it = f"That's {apps.name_of(pack, here)}." if here else f"I can see your screen, but not {need} yet."
             line = f"{seen_it} {apps.go_line(sid, pack, step['app'])}"
         else:
-            line = f"Thanks, I can see your screen. {watcher.spoken(step, sid)}"
+            line = f"Thanks, I can see your screen. {watcher.opening(step, sid, sess.get('step_index', 0))}"
         await voice.say_fast(sid, line, interrupt=stale)
     except Exception:
         log.exception("after share failed")
@@ -955,7 +962,7 @@ async def warm_next(sid: str, e: Expect | None = None) -> None:
             i = sess.get("step_index", 0)
             nxt = steps[i + 1] if i + 1 < len(steps) else None
             if nxt and not (nxt.get("test_id") and not nxt.get("success_text") and not nxt.get("check")):
-                after = watcher.spoken(nxt)
+                after = watcher.opening(nxt)        # (a demo's next step starts with its explanation)
                 switch = ""
                 if nxt.get("app") and step.get("app") and nxt["app"] != step["app"]:
                     pack = await apps._pack(sess["pack_id"])

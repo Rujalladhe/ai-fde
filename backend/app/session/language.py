@@ -46,6 +46,14 @@ async def greeting(sess: dict) -> str:
                 else f"We got your ticket. You wrote: {summary}")
         text = (f"Hi {name}! I'm the {pack.get('name', '')} AI support engineer, here to fix this with you. "
                 f"{said} Is that the problem?")
+    elif guide and guide.get("type") == "demo":
+        # A product demo (a client or a new joiner): who I am, what we'll cover and how long, questions welcome, and
+        # only the app the demo happens in (not every app of the pack).
+        app_id = next((s.get("app") for s in guide.get("steps") or [] if s.get("app")), None)
+        app = next((a["name"] for a in pack.get("apps") or [] if a["id"] == app_id), "")
+        intro = guide.get("intro") or f"I'll show you {guide['title'].removeprefix('Demo: ')} step by step."
+        text = f"Hi {name}! {intro} " + (f"Please share your screen with the {app} tab." if app else
+                                          "Please share your screen so I can see what you see.")
     elif guide and guide.get("intro"):
         # The topic was chosen when the meeting was made: the AI knows the problem and its fix from the first word.
         apps = [a["name"] for a in pack.get("apps") or []]

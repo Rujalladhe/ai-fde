@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, Pack } from "../lib/api";
+import { api, Guide, Pack } from "../lib/api";
 import { useLanguages } from "../components/LangPicker";
 
 type Status = { integrations: Record<string, boolean>; public_base_url: string; model: string };
@@ -69,6 +69,8 @@ export default function Home() {
         </nav>
       </header>
 
+      <DemoCard packs={packs} />
+
       <div className="grid2">
         <section className="card">
           <h2>Start a help session</h2>
@@ -82,7 +84,7 @@ export default function Home() {
             <label>Topic
               <select value={guideId} onChange={(e) => { setGuideId(e.target.value); setCreated(null); }}>
                 <option value="">Let the AI find out</option>
-                {pack?.guides.map((g) => <option key={g._id} value={g._id}>[{g.type}] {g.title}</option>)}
+                {pack?.guides.filter((g) => g.type !== "demo").map((g) => <option key={g._id} value={g._id}>[{g.type}] {g.title}</option>)}
               </select>
             </label>
             <label>Customer's ticket or email (optional: the AI opens the call by reading it back and asking "is that the problem?")
@@ -122,5 +124,76 @@ export default function Home() {
         </section>
       </div>
     </div>
+  );
+}
+
+/** Product demos, a category of their own: the AI walks a client or a new joiner through a feature on the real product,
+ * explaining each part with an example and answering questions in between (guides of type "demo"). */
+function DemoCard({ packs }: { packs: Pack[] }) {
+  const demos: { pack: Pack; guide: Guide }[] = packs.flatMap((p) => p.guides.filter((g) => g.type === "demo").map((g) => ({ pack: p, guide: g })));
+  const [pick, setPick] = useState("");
+  const [name, setName] = useState("");
+  const [language, setLanguage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [made, setMade] = useState<{ _id: string } | null>(null);
+  const [error, setError] = useState("");
+  const langs = useLanguages();
+  const nav = useNavigate();
+  if (!demos.length) return null;
+  const chosen = demos.find((d) => d.guide._id === pick) || demos[0];
+
+  async function start() {
+    setError("");
+    setBusy(true);
+    try {
+      setMade(await api("/api/sessions", { method: "POST", json: { pack_id: chosen.pack._id, guide_id: chosen.guide._id,
+                                                                   customer_name: name.trim() || "there", language: language || null } }));
+    } catch (e: any) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <section className="card demo-card" aria-labelledby="demo-h">
+      <div className="demo-head">
+        <span className="badge">Product demo</span>
+        <h2 id="demo-h">Show a client or a new joiner how a feature works</h2>
+        <p className="muted small">The AI walks them through it on the real product: what each part is, a real example, one click at a time.
+          They can stop it with a question any time.</p>
+      </div>
+      <div className="demo-grid">
+        <div className="stack">
+          <label>Demo
+            <select value={chosen.guide._id} onChange={(e) => { setPick(e.target.value); setMade(null); }}>
+              {demos.map((d) => <option key={d.guide._id} value={d.guide._id}>{d.pack.name}: {d.guide.title.replace(/^Demo: /, "")}</option>)}
+            </select>
+          </label>
+          <label>Who's watching (first name)
+            <input value={name} onChange={(e) => { setName(e.target.value); setMade(null); }} placeholder="Priya" />
+          </label>
+          <label>Language
+            <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+              <option value="">English (they can switch any time)</option>
+              {langs.filter((l) => l.code !== "en").map((l) => <option key={l.code} value={l.code}>{l.native}{l.native !== l.name ? ` · ${l.name}` : ""}</option>)}
+            </select>
+          </label>
+          <button className="primary" onClick={start} disabled={busy}>{busy ? "Creating…" : "Create demo link"}</button>
+          {error && <p className="error">{error}</p>}
+        </div>
+        <div>
+          <h3>What it covers{chosen.guide.minutes ? ` · about ${chosen.guide.minutes} min` : ""}</h3>
+          <ol className="demo-steps">
+            {chosen.guide.steps.map((st, i) => <li key={i}>{st.title}</li>)}
+          </ol>
+        </div>
+      </div>
+      {made && (
+        <div className="links">
+          <p><b>Demo meeting:</b> <a href={`/meet/${made._id}`} target="_blank">/meet/{made._id}</a></p>
+          <p><b>Watch it live:</b> <a href={`/agent/${made._id}`} target="_blank">/agent/{made._id}</a></p>
+          {chosen.pack.product_url && <p><b>Product to share:</b> <a href={chosen.pack.product_url} target="_blank">{chosen.pack.product_url}</a></p>}
+          <button onClick={() => nav(`/meet/${made._id}`)}>Open demo here</button>
+        </div>
+      )}
+    </section>
   );
 }

@@ -76,6 +76,19 @@ How you work:
 """
 
 
+# A product demo (guide type "demo"): a client or a new joiner learning a feature on the real product. Rujal: "teach
+# what this is, with an example at each step, solve my doubts, and be fast".
+DEMO = """This is a PRODUCT DEMO (onboarding), not a fix: they're a client or a new joiner learning this feature on
+their own screen. Each step was already explained when it began (what it is, with an example); you only add to that.
+- Their questions are the point: answer every one plainly, in one or two short sentences, with a concrete example from
+  a real business (a pizza chain's delivery reminders, a clinic's appointment calls), from WHAT YOU KNOW and the screen.
+  Then bring them back with the current action in a few words. Never "I can't" for a question about this product.
+- A question about something on screen that isn't the current step: answer it, then the current action.
+- "Skip" / "next" / "I don't want to do that": call mark_step_done and say the next step's action.
+- Don't repeat an explanation they've already heard; don't recap the steps.
+- Fast: no small talk, no "great question"."""
+
+
 async def _still_on_screen(sid: str, text: str) -> bool:
     """Is this text on the screen the AI sees right now (not the meeting page)?"""
     from ..vision import ocr
@@ -165,12 +178,18 @@ async def build_parts(sid: str) -> tuple[str, str]:
         if guide["type"] == "tour":
             parts.append("This is a FEATURE TOUR: be upbeat, explain what the feature does and why it helps them, give "
                          "a real example of when they'd use it, and answer questions about it.")
+        demo = guide["type"] == "demo"
+        if demo:
+            parts.append(DEMO + (f"\n- Never ask them to {guide['avoid']}" if guide.get("avoid") else ""))
         step = state.current_step(sess, guide)
-        if guide.get("intro"):
+        if demo and guide.get("knowledge"):
+            parts.append(f"WHAT YOU KNOW ABOUT THIS FEATURE (answer questions from this and the screen): "
+                         f"{guide['knowledge']}")
+        elif guide.get("intro"):
             parts.append(f"WHAT YOU KNOW ABOUT THIS PROBLEM (cause and fix): {guide.get('knowledge') or guide['intro']}")
         from ..llm.tools import CONNECTORS  # local import: avoid cycle
         conn = CONNECTORS.get(sess["pack_id"])
-        if conn and hasattr(conn, "facts") and sess.get("account_id"):
+        if conn and hasattr(conn, "facts") and sess.get("account_id") and not demo:
             facts = await conn.facts(sess["account_id"])
             if facts:
                 parts.append("VERIFIED ON THEIR SCREEN (trust this; never ask them to redo anything marked done): " + facts)
@@ -185,6 +204,7 @@ async def build_parts(sid: str) -> tuple[str, str]:
                 say_line = f"  Say it like this (short): {step.get('short') or step['instruction']}\n"
             parts.append(
                 f"CURRENT STEP {sess['step_index'] + 1}: {step['title']}\n"
+                + (f"  Already explained to them when the step began: {step['explain']}\n" if step.get("explain") else "")
                 + say_line +
                 f"  Full instruction (for questions): {step['instruction']}\n"
                 f"  Why (ONLY if they ask): {step.get('why') or '(from the product knowledge)'}\n"
@@ -265,8 +285,14 @@ async def build_parts(sid: str) -> tuple[str, str]:
     if await _expect.drawing_all(sid):
         parts.append("ARROWS ON: they asked to be shown, so every instruction you give is drawn on their screen by "
                      "itself (arrow + red circle). Never say arrows are coming; give the instruction and call instruct.")
-    parts.append("REPLY NOW: one short sentence (at most about 18 words): the next action and exactly where it is on "
-                 "their screen, then call instruct for it (with then_say when you know what comes next). Good: \"Oh "
-                 "yeah. Now click Voice Library, in the menu on the left.\" Bad: no place, an explanation of why, a "
-                 "recap, or two sentences. Only if they asked why or how: one more short sentence.")
+    if guide and guide["type"] == "demo":
+        parts.append("REPLY NOW: if they asked something, answer it in one or two short sentences with a real example, "
+                     "then the current action again in a few words, with where it is (\"Now, choose one in the AI "
+                     "agent box, on the left side.\"). Otherwise only the current action and where it is, one short "
+                     "sentence.")
+    else:
+        parts.append("REPLY NOW: one short sentence (at most about 18 words): the next action and exactly where it is on "
+                     "their screen, then call instruct for it (with then_say when you know what comes next). Good: \"Oh "
+                     "yeah. Now click Voice Library, in the menu on the left.\" Bad: no place, an explanation of why, a "
+                     "recap, or two sentences. Only if they asked why or how: one more short sentence.")
     return static, "\n\n".join(parts)

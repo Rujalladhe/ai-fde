@@ -101,7 +101,7 @@ export default function Admin() {
               <p>A guide is one task or problem, with steps in order. Type them by hand.</p>
               <div className="row">
                 <label>Type<select value={guide.type} onChange={(e) => setGuide({ ...guide, type: e.target.value })}>
-                  <option value="fix">Fix a problem</option><option value="setup">First-time setup</option><option value="tour">New feature tour</option>
+                  <option value="fix">Fix a problem</option><option value="setup">First-time setup</option><option value="tour">New feature tour</option><option value="demo">Product demo</option>
                 </select></label>
                 <label className="grow">Title<input value={guide.title} onChange={(e) => setGuide({ ...guide, title: e.target.value })} /></label>
               </div>
