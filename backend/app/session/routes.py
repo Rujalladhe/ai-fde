@@ -557,6 +557,8 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
                 elif t == "customer_click" and isinstance(msg.get("label"), str):     # extension 0.7.x
                     fire(pinpoint.on_customer_click(sid, msg["label"][:200], bool(msg.get("nav"))))
                 elif t == "dom" and isinstance(msg.get("snap"), dict):
+                    if str(msg["snap"].get("url") or "").startswith("about:"):
+                        continue                                # the floating call box: never "their screen"
                     fire(dom.on_snapshot(sid, msg["snap"]))
                     if sess and isinstance(msg["snap"].get("url"), str) and _in_front(sid, msg["snap"]["url"]):
                         from . import apps   # which app's tab just came to the front: ~0.2 s after the switch

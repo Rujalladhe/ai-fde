@@ -54,7 +54,11 @@
   // move from Home to /meet/… without a reload, so this is checked at the moment, against the paired app's origin.
   let ourOrigin = "";
   try { chrome.storage.local.get("session").then(({ session }) => { ourOrigin = (session && session.origin) || ""; }); } catch {}
-  const ours = () => location.origin === ourOrigin && /^\/(meet|agent|teach|expert|oncall)(\/|$)/.test(location.pathname);
+  // The floating call box (a Picture-in-Picture window of the meeting) is about:blank: never read, pointed at or
+  // reported either (seen live, bf5ec77d: the arrow was drawn in it, and it counted as "the tab in front").
+  const ours = () => location.protocol === "about:" || document.title === "ImplementAI call" ||
+    !!document.body?.classList.contains("cb-body") ||
+    (location.origin === ourOrigin && /^\/(meet|agent|teach|expert|oncall)(\/|$)/.test(location.pathname));
 
   // Open popups (modals, drawers, dialogs), topmost last. Things behind a modal can't be clicked, so the pointer
   // goes to the one in the popup (Playwright's "receives events" idea, plus a preference for the open dialog).
@@ -688,6 +692,7 @@
   });
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (ours()) { reply({ ok: false }); return; }      // our own pages and the floating call box: nothing drawn here
     if (msg.type === "point") show(msg.target, msg.box, { label: msg.label, step: msg.step, action: msg.action });
     if (msg.type === "clear") { if (pending) { clearInterval(pending.timer); pending = null; } hide(); }
     if (msg.type === "nudge") nudge(msg.level || 1);

@@ -13,7 +13,9 @@ let lastMode = null;
 let recording = false;           // teach mode: the extension records the expert's clicks
 let tabMark = null;              // { tabId, groupId, prevGroup, action, blink } the tab we marked red
 
-const isOurPage = (url = "") => /\/(meet|agent|expert|teach|oncall)\//.test(url);
+// Our own pages, and anything about:blank (the meeting's floating call box is a Picture-in-Picture window with no
+// address of its own): never pointed at, and never "the tab they're on" (seen live, bf5ec77d).
+const isOurPage = (url = "") => /\/(meet|agent|expert|teach|oncall)\//.test(url) || !url || url.startsWith("about:");
 const norm = (s) => (s || "").toLowerCase().replace(/[^a-z0-9@.]/g, "");
 
 function badge(text, color) {
@@ -89,7 +91,7 @@ async function deliver(tabId, message) {
 }
 
 async function sendToActive(message) {
-  const tabs = await chrome.tabs.query({ active: true });
+  const tabs = await chrome.tabs.query({ active: true, windowType: "normal" });
   for (const t of tabs) {
     if (t.id && !isOurPage(t.url)) deliver(t.id, message);
   }
@@ -102,7 +104,9 @@ function sendTabs() {
   clearTimeout(tabsTimer);
   tabsTimer = setTimeout(async () => {
     if (!ws || ws.readyState !== 1) return;
-    const [tabs, win] = await Promise.all([chrome.tabs.query({}), chrome.windows.getLastFocused().catch(() => null)]);
+    // Normal browser windows only: the floating call box is a window of its own, not a tab they're working in.
+    const [tabs, win] = await Promise.all([chrome.tabs.query({ windowType: "normal" }),
+      chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null)]);
     send({ type: "tabs", tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url, active: t.active,
       windowId: t.windowId, index: t.index, focused: win ? t.windowId === win.id : true })) });
   }, 150);
@@ -110,6 +114,11 @@ function sendTabs() {
 
 function tabEvent(kind, tab, extra = {}) {
   if (!tab) return;
+  if ((kind === "activated" || kind === "url" || kind === "created") && tab.url !== undefined && isOurPage(tab.url) &&
+      !/\/(meet|agent|expert|teach|oncall)\//.test(tab.url)) {
+    sendTabs();                                              // about:blank (the floating call box): not a page change
+    return;
+  }
   send({ type: "tab", kind, tabId: tab.id, windowId: tab.windowId, title: tab.title, url: tab.url,
          index: tab.index, ...extra });
   sendTabs();
@@ -151,7 +160,13 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 let focusTimer = null;
 chrome.windows.onFocusChanged.addListener((windowId) => {
   clearTimeout(focusTimer);                  // some systems report "no window" between two windows: wait a moment
-  focusTimer = setTimeout(() => { send({ type: "tab", kind: "focus", windowId }); sendTabs(); }, 300);
+  focusTimer = setTimeout(async () => {
+    if (windowId !== chrome.windows.WINDOW_ID_NONE) {
+      const w = await chrome.windows.get(windowId).catch(() => null);
+      if (w && w.type !== "normal") return;  // the floating call box got focus: they're still on the same page
+    }
+    send({ type: "tab", kind: "focus", windowId }); sendTabs();
+  }, 300);
 });
 
 // ---------------- pointing at a TAB: a red tab group in the tab strip ----------------

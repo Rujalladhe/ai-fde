@@ -291,3 +291,91 @@ async def test_the_arrow_appears_as_the_line_starts(log):
     took = time.time() - t0
     assert pub(log, "point") and took < 0.5        # not after the line ends (+0.7 s)
     talk.report(sid, "ai", False, ms=0)
+
+
+# ---------------- call bf5ec77d: the floating call box, short words, pointing after the guide ----------------
+
+async def test_the_floating_call_box_is_not_a_page_they_are_on():
+    sid = await _call(0, LIST)
+    assert apps.current(sid) == "agora"
+    await apps.on_url(sid, "agora-console", "about:blank")          # the box got focus / its snapshot came in
+    assert apps.current(sid) == "agora"
+    assert await actions.on_tab(sid, {"kind": "activated", "tabId": 9, "url": "about:blank", "title": ""}) is None
+    actions.on_tabs(sid, [{"id": 9, "title": "", "url": "about:blank", "active": True, "windowId": 5, "index": 0},
+                          {"id": 2, "title": "Agora Console", "url": LIST, "active": True, "windowId": 1, "index": 1}])
+    assert actions.active_tab(sid)["url"] == LIST
+
+
+async def test_screen_words_dont_override_the_tab_address():
+    sid = await _call(2, "https://murf.ai/api/dashboard")           # on Murf (tab address)
+    assert apps.current(sid) == "murf"
+    await apps.on_text(sid, "agora-console", "TTS\nMurf only supports BYOK\nTTS params JSON\nRefine the preview voice")
+    await asyncio.sleep(0.8)
+    assert apps.current(sid) == "murf"                              # (was: "Agora" from a shared screen's words)
+
+
+async def test_short_known_words_are_answered_even_without_a_voice_on_the_mic(monkeypatch):
+    sid = await _call(0, LIST)
+    seen = []
+
+    async def intent_turn(sid_, sess, intent, messages):
+        seen.append(intent)
+        return "Not yet. Click PizzaCo Hindi Bot.", messages
+    monkeypatch.setattr(brain, "_intent_turn", intent_turn)
+    monkeypatch.setattr(talk, "spoke_recently", lambda _sid: False)  # the page heard no voice
+    out = [c async for c in brain.respond(sid, [{"role": "user", "content": "k. Done."}])]
+    assert seen == ["done"] and out == ["Not yet. Click PizzaCo Hindi Bot."]
+
+
+def test_hindi_and_hinglish_ask_to_point():
+    from app.session import intents
+    assert pinpoint.pinpoint_request("मुझे दिख रहा नहीं, आप पॉइंट कर सकते हो?") == (True, "")
+    assert intents.classify("point karo na") == "where"
+    assert pinpoint.pinpoint_request("phone number kahan hai") == (True, "phone number")
+    assert pinpoint.pinpoint_request("फोन नंबर कहाँ है?") == (True, "फोन नंबर")
+    assert intents.classify("कहाँ पे है वो?") == "where"                # (the short form: the intent says it)
+
+
+async def test_pointing_still_works_after_the_guide_is_done(log, monkeypatch):
+    from app.vision import ocr
+    from tests.helpers import screen
+    sid = await _call(0, LIST)
+    await state.update(sid, {"mode": "done", "focus_target": "Phone Numbers", "language": "hi"})
+    await ocr.store_frame(sid, screen(["Agents", "Phone Numbers", "Model Credentials"]))
+    shown = []
+
+    async def show_after(sid_, label, why="asked"):
+        shown.append(label)
+    monkeypatch.setattr(pinpoint, "show_after_speaking", show_after)
+    monkeypatch.setattr(talk, "spoke_recently", lambda _sid: True)
+    out = [c async for c in brain.respond(sid, [{"role": "user", "content": "मुझे दिख रहा नहीं, आप पॉइंट कर सकते हो?"}])]
+    await asyncio.sleep(0.05)
+    assert out and shown == ["Phone Numbers"]
+
+
+async def test_a_prepared_line_with_its_own_reaction_gets_no_second_one(log):
+    sid = await _call(0, LIST)
+    e = await expect.from_ai(sid, "text", "Agents", say="Click Present now.", then_say="Great. Click Agents.")
+    log.clear()
+    await expect.react_done(sid, e)
+    assert spoken(log) and spoken(log)[0] == "Great. Click Agents."           # (was "Hmm, nice. Great. Click ...")
+
+
+async def test_two_signals_for_one_move_say_the_next_action_once(log):
+    sid = await _call(0, LIST)
+    log.clear()
+    assert await walk.resume(sid, "Nice. ")
+    assert not await walk.resume(sid)                                   # a moment later: not again
+    assert spoken(log) == ["Nice. Click PizzaCo Hindi Bot."]
+
+
+async def test_it_looks_at_the_screen_before_saying_an_action():
+    from app.vision import ocr
+    from tests.helpers import screen
+    s = await state.create_session("agora-console", "Priya", GUIDE, "pizzaco")
+    sid = s["_id"]
+    await state.update(sid, {"agent_id": "agent-1", "channel": "ch", "screen_shared": True, "phase": "guide"})
+    await _on(sid, "https://console.agora.io/")                       # Agora home: the address proves nothing
+    await ocr.store_frame(sid, screen(["PizzaCo Hindi Bot", "ImplementAI Escalation", "Agent ID"]))
+    await state.point_at_step(sid)
+    assert expect.current(sid).value == "PizzaCo Hindi Bot"            # the list is on screen: past "click Agents"

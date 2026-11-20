@@ -30,10 +30,26 @@ _TRAIL = re.compile(
 )
 
 
+# "<thing> kahan hai" / "<thing> कहाँ है" / "point karo <thing>": Hinglish and Hindi put the thing first.
+_THING_WHERE = re.compile(r"^\s*(?:(?:mujhe|ye|yeh|wo|woh|vo|the|ek|मुझे|ये|यह|वो|वह)\s+)?(?P<thing>[^?.!,]{2,40}?)\s+"
+                          r"(?:kahan|kahaan|kaha|kidhar|kahan\s*pe|कहाँ|कहां|किधर)(?![\w\u0900-\u097F])", re.I)
+
+
+# "point kar do" / "आप पॉइंट कर सकते हो?" / "दिख नहीं रहा": show what we're talking about (any length of sentence).
+_POINT_HI = re.compile(r"पॉइंट|पोइंट|\bpoint\s*(kar|karo|kariye|kijiye|kar\s*do|kar\s*dijiye)\b|"
+                       r"दिख\s*(रहा|रही)\s*नहीं|नहीं\s*दिख|\bdikh\s*(raha|rahi)?\s*(nahi|nahin)\b", re.I)
+
+
 def pinpoint_request(utterance: str) -> tuple[bool, str]:
     """(is this a 'show me where' request?, the thing they asked about or '' for it/that)."""
     if not utterance:
         return False, ""
+    m = _THING_WHERE.search(utterance)
+    if m:
+        thing = m.group("thing").strip()
+        return True, "" if thing.lower() in _PRONOUNS or len(thing) < 3 else thing
+    if _POINT_HI.search(utterance):
+        return True, ""
     m = None
     for m in _TRIGGER.finditer(utterance):
         pass  # use the last trigger: "can you pinpoint where is it" -> "where is" -> "it"
@@ -86,6 +102,8 @@ async def resolve_label(sid: str, phrase: str) -> tuple[str, bool]:
     step = state.current_step(sess, await state.get_guide(sess))
     e = expect.current(sid)
     waiting = (e.target or e.value) if e and not e.done and e.kind in ("click", "typed") else ""
+    if sess.get("mode") == "done":
+        waiting, step = "", None                    # the guide is over: "where is it?" is what we talked about last
     if waiting and e.say and not phrase:
         named = alias(step, e.say)                  # "Click the sliders icon ..." -> the sliders icon itself
         if named and named not in _alts(waiting):

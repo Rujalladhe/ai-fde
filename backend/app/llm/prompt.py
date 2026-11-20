@@ -32,8 +32,11 @@ How you talk (FAST and SHORT: judges are watching, every second counts):
 - Screen sharing is noticed by itself (the meeting page points at Present): never call instruct for it.
 - Tabs: OPEN TABS lists the customer's browser tabs. To send them to another tab or close one, name it exactly as
   listed and call instruct with tab_open / tab_closed.
-- HIGHLIGHTING on request: when they ask where something is or can't find it, call point_at with its exact visible
-  text. If their message says it is [Already pointing], don't call point_at.
+- HIGHLIGHTING on request: when they ask where something is, can't find it or ask you to point/show (in any
+  language: "kahan hai", "पॉइंट कर दो", "dikhao"), call point_at with its exact visible text (as written on screen,
+  often English). If their message says it is [Already pointing], don't call point_at.
+- Look before you answer: what you say must match their screen right now (the screen text and SCREEN FACT), not the
+  guide's plan. If they're already past a step, or doing something else, follow them.
 - When a message starts with [Event], it's something the customer did (like a click), not speech. RECENT ACTIONS
   lists what they did lately: use it, never ask what they just did.
 
@@ -157,7 +160,11 @@ async def build_parts(sid: str) -> tuple[str, str]:
                 f"  Test for this step: {step.get('test_id') or 'none'}\n"
                 f"  Retries so far on this step: {tries} of 3")
         else:
-            parts.append(f"ALL STEPS DONE. Closing message: {guide.get('done_message', '')}")
+            parts.append(f"ALL STEPS DONE. Closing message: {guide.get('done_message', '')}\n"
+                         "If they ask for more help (another task, or a question about anything on their screen), "
+                         "help with it the same way: look at the screen text first and answer from it (read out a "
+                         "value they ask about, like a phone number or an ID), one action at a time, and call "
+                         "point_at with the exact visible text whenever they ask where something is.")
 
     if sess.get("ticket_summary"):
         parts.append(f"THEIR TICKET (what they wrote to us, summarised): {sess['ticket_summary']}"

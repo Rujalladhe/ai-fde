@@ -33,6 +33,9 @@ BUTTONS = {"button", "a", "tab", "link", "menuitem", "treeitem", "switch", "chec
 
 _cur: dict[str, dict] = {}   # sid -> {"step": index, "i": action index, "say": the sentence for it}
 _wrong: dict[str, tuple[str, float]] = {}
+_last_said: dict[str, tuple[int, int, float]] = {}   # sid -> (step, action, when): never the same line twice at once
+SAME_LINE_S = 5.0
+FRESH_FRAME_S = 6.0
 _locks: dict[str, asyncio.Lock] = {}
 
 
@@ -45,6 +48,7 @@ def _lock(sid: str) -> asyncio.Lock:
 def forget(sid: str) -> None:
     _cur.pop(sid, None)
     _wrong.pop(sid, None)
+    _last_said.pop(sid, None)
     _locks.pop(sid, None)
 
 
@@ -152,11 +156,42 @@ async def _done_now(sid: str, a: dict, was_in: str | None = None) -> bool:
 
 
 async def _first_todo(sid: str, acts: list[dict], start: int = 0, was_in: str | None = None) -> int:
-    """The first action from `start` that still needs doing: after the furthest one already done on their page."""
+    """The first action from `start` that still needs doing: after the furthest one already done on their page
+    (the address, the app in front), then a look at the screen itself (Rujal, bf5ec77d: "it should see the screen
+    and say what fits it, not follow the steps by heart")."""
+    i = start
     for j in range(len(acts) - 1, start - 1, -1):
         if await _done_now(sid, acts[j], was_in):
-            return j + 1
-    return start
+            i = j + 1
+            break
+    return await _past_on_screen(sid, acts, i)
+
+
+async def _past_on_screen(sid: str, acts: list[dict], i: int) -> int:
+    """They're further on than the address shows: the button this action needs isn't on their screen, but a later
+    action's button is (e.g. the panel is already open). Start at the furthest such later action. Only clicks, and only
+    from a fresh view of the tab in front (never our own meeting page)."""
+    if i >= len(acts) or not (acts[i].get("click") or acts[i].get("pick")):
+        return i
+    from ..vision import ocr
+    import time as _t
+    frame = await ocr.latest_frame(sid)
+    if not frame or frame.get("ours") or _t.time() - frame.get("ts", 0) > FRESH_FRAME_S:
+        return i
+    items = frame.get("items") or []
+
+    def on_screen(label: str) -> bool:
+        return ocr.find_any(items, label, strict=True) is not None
+    if on_screen(acts[i].get("click") or acts[i].get("pick")):
+        return i
+    for j in range(len(acts) - 1, i, -1):
+        a = acts[j]
+        if a.get("app"):
+            break                                   # another app comes first: can't be past that from here
+        want = a.get("click") or a.get("pick")
+        if want and on_screen(want):
+            return j
+    return i
 
 
 async def _say_of(sid: str, sess: dict, a: dict) -> str:
@@ -238,8 +273,12 @@ async def _speak(sid: str, line: str, idx: int, i: int) -> bool:
     customer has moved on again before it goes out. The guide's own voice (P_STEP "step"): a quick next move right
     after a step line is still answered, and slower remarks about the moment before stay quiet."""
     from . import pinpoint  # local import: avoid cycle
+    last = _last_said.get(sid)
+    if last and last[:2] == (idx, i) and time.time() - last[2] < SAME_LINE_S:
+        return False                                # said a moment ago (two signals for one move): once is enough
     if not voice.claim(sid, voice.P_STEP, "step"):
         return False
+    _last_said[sid] = (idx, i, time.time())
     pinpoint.last_ack_at[sid] = time.time()
     await voice.cut_in(sid)
     await voice.say(sid, line, interrupt=True, still=_still(sid, idx, i))
@@ -306,8 +345,7 @@ async def resume(sid: str, prefix: str = "") -> bool:
         c = current(sid, idx)
     if not e or not c:
         return False
-    await _speak(sid, f"{prefix}{c['say']}".strip(), idx, c["i"])
-    return True
+    return await _speak(sid, f"{prefix}{c['say']}".strip(), idx, c["i"])
 
 
 # ---------------- what they did ----------------

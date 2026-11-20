@@ -185,7 +185,9 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         voice.claim(sid, voice.P_FOLLOW, "answer")    # they spoke: slower remarks from before are out of date
         if not heard_voice:
             last_ai = next((l for l in reversed(sess.get("transcript") or []) if l["role"] == "ai"), None)
-            if len(user_text.split()) <= 3 and not (last_ai and last_ai["text"].rstrip().endswith("?")):
+            known = intents.classify(user_text) in ("done", "wait", "confused", "where") or \
+                pinpoint.pinpoint_request(user_text)[0]
+            if len(user_text.split()) <= 3 and not known and not (last_ai and last_ai["text"].rstrip().endswith("?")):
                 return            # a few stray words with no voice on their mic: say nothing (not "was that for me?")
             talk.get(sid).background_at = time.time()
             messages = _append_note(messages, BACKGROUND_NOTE)
@@ -219,9 +221,9 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         # "Where is X?" / "can you locate it?": answer at once, no model ("Okay, pointing at it now."), and draw the
         # border right after that line has been said (never before it).
         asked, phrase = pinpoint.pinpoint_request(user_text)
-        if not asked and intent == "where":
+        if not asked and (intent == "where" or (not asked_lang and intents.classify(user_text) == "where")):
             asked, phrase = True, ""                  # "kahan hai?" / "dikh nahi raha": what we were just talking about
-        if asked and sess["mode"] != "done":
+        if asked:                                     # also after the guide is done: anything on their screen
             label, on_screen = await pinpoint.resolve_label(sid, phrase)
             if label and on_screen:
                 line = await intents.line("pointing", sess.get("language"))     # a fixed line: no translation call
@@ -232,8 +234,13 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
                 await state.update(sid, {"focus_target": label}, publish=False)
                 return
             elif label:
-                messages = _append_note(messages, f"[They asked where '{label}' is. It is NOT on their current screen: "
-                                                  "tell them how to get to it. Call point_at only once it's visible.]")
+                # Not matched on the screen text as they said it (it may be written in English while they asked in
+                # Hindi: "फोन नंबर" for "Phone Numbers"). Claude looks: point if it's there, else say how to get there.
+                messages = _append_note(messages, f"[They asked you to show where '{label}' is. Look at the screen "
+                                                  "text: if it's there (maybe in other words or another language), "
+                                                  "call point_at with its exact visible text and say where it is in a "
+                                                  "few words. If it isn't on their screen, tell them how to get to "
+                                                  "it.]")
     out = []
     turn_at = time.time()
     if not event and plain_turn and get_settings().anthropic_api_key and intents.words(user_text) >= 4:
@@ -568,10 +575,12 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
             ) as stream:
                 async for event in stream:
                     if event.type == "text":
-                        if app_at_start is not None and apps.current(sid) != app_at_start:
-                            # They switched tabs while this reply was being written: it describes a screen that's
-                            # gone (apps.py has already said where they are now). Drop the rest. (From "unknown" to
-                            # an app isn't a switch: that's just the first look.)
+                        now_app = apps.current(sid)
+                        if app_at_start is not None and now_app is not None and now_app != app_at_start:
+                            # They switched to another app while this reply was being written: it describes a screen
+                            # that's gone (apps.py has already said where they are now). Drop the rest. Not for "no
+                            # app" (the meeting page, the floating call box, a search): the answer still holds. Seen
+                            # live (bf5ec77d): the call box counted as a switch and four answers were never heard.
                             log.info("dropping a stale reply for %s (tab changed mid-reply)", sid)
                             return
                         if capped:

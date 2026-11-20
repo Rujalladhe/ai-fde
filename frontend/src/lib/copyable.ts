@@ -8,8 +8,12 @@ import type { Expectation } from "./api";
  */
 export type Copyable = { text: string; field?: string };
 
-// A typing word, in English, Hindi and Hinglish.
-const TYPE_WORD = /\b(type|typing|enter|paste|write|fill|put|input|likh\w*|daal\w*|daliye|bhar\w*)\b|लिख|टाइप|डाल|पेस्ट|भर/i;
+// A typing word, in English, Hindi and Hinglish: only "do it" forms. "लिखा है" / "likha hai" is "it says" (seen live,
+// bf5ec77d: '"Phone Numbers" लिखा है' made a Copy card for "Phone Numbers").
+const TYPE_WORD = new RegExp(
+  "\\b(type|typing|enter|paste|write|fill in|put|input|likhiye|likhiyega|likhen|likhein|likho|likh\\s*do|likh\\s*dijiye|" +
+  "daaliye|daliye|daalo|dalo|daal\\s*do|daal\\s*dijiye|bhariye|bharo|bhar\\s*do)\\b|" +
+  "लिखिए|लिखें|लिखो|लिख\\s*दो|लिख\\s*दीजिए|टाइप|डालिए|डालें|डालो|डाल\\s*दो|डाल\\s*दीजिए|पेस्ट|भरिए|भरें|भरो|भर\\s*दो", "i");
 // Quoted text. A single-quoted bit must start after a space/bracket and end before one, so "don't" isn't a quote.
 const QUOTED = /"([^"\n]{1,300})"|“([^”\n]{1,300})”|‘([^’\n]{1,300})’|(?:^|(?<=[\s(:=,]))'([^'\n]{1,300})'(?=[\s.,!?;:)।]|$)/g;
 // "click 'Save'" right before a quote: that quote is a button, not text to type.
@@ -49,7 +53,7 @@ export function fromLine(line: string, skip: string[] = []): string[] {
     const verb = sentence.search(TYPE_WORD);
     if (!text || verb < 0) continue;
     // Hindi puts the verb last ("Voice ID में 'en-IN-aarav' लिखिए"): a quote before the verb counts there.
-    const hindiOrder = /^([ऀ-ॿ]|likh|daal|daliye|bhar)/i.test(sentence.slice(verb));
+    const hindiOrder = /^([ऀ-ॿ]|likh|daal|dal|bhar)/i.test(sentence.slice(verb));
     if (!hindiOrder && at - start < verb) continue;
     if (NOT_TYPED.test(line.slice(Math.max(start, at - 24), at))) continue;
     if (skip.some((s) => norm(s) === norm(text)) || out.some((o) => norm(o) === norm(text))) continue;

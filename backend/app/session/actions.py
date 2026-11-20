@@ -154,8 +154,8 @@ def on_tabs(sid: str, tabs: list) -> None:
             continue
         fresh[t["id"]] = {"id": t["id"], "title": _clean(t.get("title"), 120), "url": str(t.get("url") or "")[:400],
                           "active": bool(t.get("active")), "window": t.get("windowId"), "index": t.get("index", 0)}
-        if t.get("active") and t.get("focused", True):
-            m.active = t["id"]
+        if t.get("active") and t.get("focused", True) and not str(t.get("url") or "").startswith("about:"):
+            m.active = t["id"]          # (about:blank is the meeting's floating call box, not a page)
     for tid, old in m.tabs.items():
         if tid not in fresh:
             m.closed[tid] = old
@@ -169,6 +169,8 @@ async def on_tab(sid: str, msg: dict) -> dict | None:
     tid = msg.get("tabId")
     info = {"id": tid, "title": _clean(msg.get("title"), 120), "url": str(msg.get("url") or "")[:400]}
     known = m.tabs.get(tid) if isinstance(tid, int) else None
+    if kind in ("activated", "url", "created") and info["url"].startswith("about:"):
+        return None                     # the meeting's floating call box (about:blank): not a page they're on
     if kind == "removed":
         tab = known or m.closed.get(tid) or info
         if isinstance(tid, int):

@@ -450,6 +450,10 @@ async def ack(sid: str) -> bool:
     return True
 
 
+_OWN_OPENER = re.compile(r"^\s*(great|nice|good|okay|ok|perfect|awesome|oh yeah|hmm|yes|alright|right|excellent|"
+                         r"well done|cool|done)\b", re.I)
+
+
 async def react_done(sid: str, e: Expect) -> None:
     """Like a person watching: a short "Hmm, nice." at once, then what's next."""
     from . import pinpoint, voice, watcher  # local import: avoid cycle
@@ -458,7 +462,7 @@ async def react_done(sid: str, e: Expect) -> None:
     started = time.time()
     pinpoint.last_ack_at[sid] = started
     await voice.cut_in(sid)
-    due = clips.ack_due(sid)
+    due = clips.ack_due(sid) and not _OWN_OPENER.match(e.then_say or "")   # ("Great. Click ..." has its own)
     if not e.then_say:
         from . import walk  # local import: avoid cycle
         if await walk.walking(sid):

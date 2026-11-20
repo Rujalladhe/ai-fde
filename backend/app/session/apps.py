@@ -141,8 +141,17 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
     await voice.say_fast(sid, text, interrupt=True)   # prepared in advance (expect.warm_next): heard at once
 
 
+def no_page(url: str) -> bool:
+    """about:blank and friends: the meeting's floating call box (a Picture-in-Picture window), never a page they're
+    working on. Seen live (bf5ec77d): it counted as 'left the product', and four answers were dropped as stale."""
+    u = (url or "").strip().lower()
+    return not u or u.startswith("about:")
+
+
 async def on_url(sid: str, pack_id: str, url: str) -> None:
     """Fast path: the extension's snapshot of the tab that just came to the front (~0.2 s after the switch)."""
+    if no_page(url):
+        return
     pack = await _pack(pack_id)
     app_id = from_url(pack, url)
     log.info("tab %s: %s -> %s", sid, (url or "")[:60], app_id)
@@ -194,7 +203,12 @@ async def _page(sid: str, app_id: str, url: str) -> None:
 
 
 async def on_text(sid: str, pack_id: str, text: str) -> None:
-    """Fallback (no extension): the shared screen's words. Only after they've held for a moment."""
+    """Fallback (no extension): the shared screen's words. Only after they've held for a moment. With the extension
+    the tab's address says which app is in front; the screen can show two apps at once (a whole screen shared), and
+    reading it made the AI think they were on Agora while they were on Murf (bf5ec77d, 125.7 s)."""
+    from . import actions  # local import: avoid cycle
+    if actions.tabs_known(sid):
+        return
     pack = await _pack(pack_id)
     app_id = from_text(pack, text)
     m = _last.setdefault(sid, {"app": None, "ts": 0.0, "said": set()})

@@ -11,8 +11,8 @@ MAX_WORDS = 8           # only short utterances are taken as one of these (a lon
 
 _WHERE = re.compile(
     r"\b(kahan|kahaan|kaha|kidhar|kidar)\b|\bdikh\s*(nahi|nahin|na)\b|\b(nahi|nahin)\s*dikh|\bmil\s*(nahi|nahin)\b|"
-    r"\b(nahi|nahin)\s*mil|"
-    r"कहाँ|कहां|किधर|दिख\s*नहीं|नहीं\s*दिख|मिल\s*नहीं|नहीं\s*मिल", re.I)
+    r"\b(nahi|nahin)\s*mil|\bdikh\s*(raha|rahi)\s*(nahi|nahin)\b|\bpoint\s*(kar|karo|kariye|kijiye|kar\s*do)\b|"
+    r"कहाँ|कहां|किधर|दिख\s*नहीं|नहीं\s*दिख|दिख\s*(रहा|रही)\s*नहीं|मिल\s*नहीं|नहीं\s*मिल|पॉइंट|पोइंट", re.I)
 _WAIT = re.compile(
     r"\b(ruko|rukiye|rukie|ruk\s*jao|ruk\s*jaiye|ek\s*(minute|min|mint|second|sec|sekand)|wait|hold\s*on|"
     r"one\s*(sec|second|minute|moment)|just\s*a\s*(sec|second|minute|moment)|give\s*me\s*a\s*(sec|second|minute))\b|"
