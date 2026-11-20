@@ -379,3 +379,91 @@ async def test_it_looks_at_the_screen_before_saying_an_action():
     await ocr.store_frame(sid, screen(["PizzaCo Hindi Bot", "ImplementAI Escalation", "Agent ID"]))
     await state.point_at_step(sid)
     assert expect.current(sid).value == "PizzaCo Hindi Bot"            # the list is on screen: past "click Agents"
+
+
+# ---------------- call 8cdfcfff: see the page first (fields), never "No" in a form, survive a reload ----------------
+
+def _snap(url, items):
+    return {"url": url, "title": "PizzaCo Hindi Bot | Agora Console", "items": items}
+
+
+TTS_PANEL = [{"t": "TTS", "b": [1300, 20, 40, 20]},
+             {"t": "Refine the preview voice, pacing, and sample delivery.", "b": [1300, 50, 400, 16]},
+             {"t": "Murf only supports BYOK", "b": [1300, 90, 200, 16]},
+             {"t": "en-IN-samar", "b": [1300, 300, 400, 30], "f": "Voice", "v": 1, "k": "input"},
+             {"t": "hi-IN", "b": [1300, 400, 400, 30], "f": "Locale", "v": 1, "k": "input"}]
+
+
+async def test_boxes_already_filled_mean_the_step_is_done(log, monkeypatch):
+    from app.integrations import murf
+    from app.vision import dom
+
+    async def catalog(voice, locale):              # Murf's catalog (no key in tests): this voice speaks Hindi
+        return {"voice": voice, "locale": locale, "ok": voice == "en-IN-samar" and locale == "hi-IN"}
+    monkeypatch.setattr(murf, "check", catalog)
+    sid = await _call(3, MODELS)                   # step 4: voice and locale in Agora, waiting for the sliders
+    assert expect.current(sid).value == "Open TTS settings|Murf - FALCON"
+    log.clear()
+
+    async def panel_opens():                       # the extension's view of the page, ~0.3 s after the click
+        await asyncio.sleep(0.3)
+        await dom.on_snapshot(sid, _snap(MODELS, TTS_PANEL))           # both boxes are already right
+    asyncio.get_running_loop().create_task(panel_opens())
+    await click(sid, "Open TTS settings", nav=False, role="button")
+    for _ in range(80):
+        if spoken(log) and sid not in watcher._busy:
+            break
+        await asyncio.sleep(0.05)
+    said = spoken(log)
+    assert said == ["The voice is already Hindi. Close this panel with the X at the top right."], said
+    assert (await state.get_session(sid))["step_index"] == 4
+
+
+async def test_clicking_into_a_box_is_never_no(log):
+    from app.vision import dom
+    sid = await _call(3, MODELS)
+    await dom.on_snapshot(sid, _snap(MODELS, TTS_PANEL[:3] + [
+        {"t": "", "b": [1300, 300, 400, 30], "f": "Voice", "v": 0, "k": "input"}]))
+    walk._set(sid, {"step": 3, "i": 3, "say": "In the Voice box, type en-IN-samar.",
+                    "title": "Put the Hindi voice and locale in Agora"})
+    log.clear()
+    await click(sid, "en-IN-samar", nav=False, role="div")
+    await click(sid, "Credential", nav=False, role="button")
+    assert not [t for t in spoken(log) if t.startswith("No,")]
+
+
+async def test_where_we_are_survives_a_server_reload():
+    sid = await _call(0, BOT)                      # waiting for the Models tab (action 4 of step 1)
+    await asyncio.sleep(0.05)                      # (saved in the session in the background)
+    assert walk.current(sid)["i"] == 3
+    walk._cur.pop(sid)                             # the server reloaded: memory gone
+    sess = await state.get_session(sid)
+    guide = await state.get_guide(sess)
+    await _on(sid, LIST)                           # (and the address no longer proves it)
+    await walk.begin(sid, sess, guide, guide["steps"][0], 0)
+    assert walk.current(sid)["i"] == 3             # never back to "Click Agents"
+
+
+def test_the_voice_comes_from_the_box_not_the_page_text():
+    from app.agora import connector
+    items = [{"text": "Voice", "box": [0, 0, 1, 1]}, {"text": "Custom", "box": [0, 0, 1, 1]},
+             {"text": "Base URL", "box": [0, 0, 1, 1]},
+             {"text": "en-IN-samar", "box": [0, 0, 1, 1], "field": "Voice", "has_value": 1},
+             {"text": "hi-IN", "box": [0, 0, 1, 1], "field": "Locale", "has_value": 1},
+             {"text": "Hindi (India)", "box": [0, 0, 1, 1], "field": "Language", "has_value": 1}]
+    assert connector.from_fields(items) == {"voice": "en-IN-samar", "locale": "hi-IN", "asr_language": "hi"}
+    assert connector.parse("Voice Custom Base URL").get("voice") is None          # (was "Custom")
+
+
+async def test_close_the_panel_only_when_one_is_open():
+    from app.vision import dom
+    sid = await _call(4, MODELS)                   # step 5: publish
+    assert expect.current(sid).value == "Re-Publish Agent|Publish Agent"          # no panel: straight to publish
+    await dom.on_snapshot(sid, _snap(MODELS, TTS_PANEL))
+    await asyncio.sleep(0.05)
+    walk._cur.pop(sid)
+    await state.update(sid, {"walk": None})
+    sess = await state.get_session(sid)
+    guide = await state.get_guide(sess)
+    await walk.begin(sid, sess, guide, guide["steps"][4], 4)
+    assert walk.current(sid)["say"] == "Close this panel with the X at the top right."

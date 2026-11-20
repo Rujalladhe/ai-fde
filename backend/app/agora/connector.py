@@ -21,7 +21,8 @@ _VOICE_JSON = re.compile(r'"voice_?id"\s*:\s*"([^"\s]{2,60})"', re.I)
 _LOCALE_JSON = re.compile(r'"locale"\s*:\s*"([a-z]{2}-[A-Za-z]{2,4})"', re.I)
 # The fields themselves (label on one line, value below or after it)
 _ASR_FIELD = re.compile(r"\bLanguage\s+([A-Z][a-z]+(?: [A-Z][a-z]+)? \([A-Za-z ]+\))")
-_VOICE_FIELD = re.compile(r"\bVoice\s*\*?\s+([a-z]{2}-[a-z]{2,4}-[a-z]+\b|[A-Z][a-z]+\b)", re.I)
+# A voice ID only (en-IN-samar): any capitalised word after "Voice" read "Custom" or "Ba" as the voice (8cdfcfff).
+_VOICE_FIELD = re.compile(r"\bVoice\s*\*?\s+([a-z]{2}-[a-z]{2,4}-[a-z]+)\b", re.I)
 _LOCALE_FIELD = re.compile(r"\bLocale\s+([a-z]{2}-[A-Za-z]{2,4})\b")
 _ASR_NAMES = {"english (us)": "en", "hindi (india)": "hi", "chinese (simplified)": "zh", "spanish (spain)": "es",
               "arabic (egypt)": "ar", "portuguese (brazil)": "pt", "russian (russia)": "ru", "japanese (japan)": "ja",
@@ -57,13 +58,37 @@ def parse(text: str) -> dict:
     return out
 
 
+def from_fields(items: list[dict]) -> dict:
+    """The bot's setup straight from the page's fields (the extension sends each box with its label and value).
+    Exact, unlike reading the page's text: seen live (8cdfcfff) the text gave the voice 'Ba' and the final check
+    said "That voice can't speak Hindi" while the Voice box said en-IN-samar."""
+    out: dict = {}
+    for it in items or []:
+        f = (it.get("field") or "").strip().lower().rstrip("*").strip()
+        if not f or not it.get("has_value"):
+            continue
+        v = (it.get("text") or "").strip()
+        if f in ("voice", "voice id", "voiceid") and re.fullmatch(r"[A-Za-z]{2}-[A-Za-z]{2,4}-[a-z]+|[A-Za-z][\w-]{1,40}", v):
+            out["voice"] = v
+        elif f == "locale" and re.fullmatch(r"[a-z]{2}-[A-Za-z]{2,4}", v):
+            out["locale"] = v
+        elif f == "language" and (v.lower() in _ASR_NAMES or re.fullmatch(r"[a-z]{2}(-[A-Za-z]{2,4})?", v)):
+            out["asr_language"] = _ASR_NAMES.get(v.lower(), v.lower())
+    return out
+
+
+def _parse(items: list[dict]) -> dict:
+    """parse() of the page text, with the page's own field values winning."""
+    return {**parse(_text(items)), **from_fields(items)}
+
+
 def seen(account_id: str = ACCOUNT) -> dict:
     return dict(_seen.get(account_id) or {})
 
 
-def remember(account_id: str, text: str) -> dict:
+def remember(account_id: str, text: str, items: list[dict] | None = None) -> dict:
     cur = _seen.setdefault(account_id, {})
-    new = parse(text)
+    new = {**parse(text), **from_fields(items or [])}
     if new:
         cur.update(new)
         cur["ts"] = time.time()
@@ -85,8 +110,8 @@ def asr_is_hindi(code: str | None) -> bool:
 async def screen_checks(account_id: str, items: list[dict]) -> list[dict]:
     """Problems visible right now, each said once: a voice that won't work in a live call, or can't speak Hindi."""
     text = _text(items)
-    remember(account_id, text)
-    now = parse(text)
+    remember(account_id, text, items)
+    now = _parse(items)
     if now.get("voice") and now.get("locale"):
         res = await murf.check(now["voice"], now["locale"])
         if not res["ok"] and res["problem"] != "unchecked":
@@ -97,8 +122,8 @@ async def screen_checks(account_id: str, items: list[dict]) -> list[dict]:
 async def step_check(name: str, items: list[dict], account_id: str = ACCOUNT) -> bool:
     """Is this step visibly done? (guides use "check" for steps a plain text match can't judge)"""
     text = _text(items)
-    remember(account_id, text)
-    now = parse(text)
+    remember(account_id, text, items)
+    now = _parse(items)
     if name == "asr_hindi":
         # What's on screen now wins; otherwise what we saw earlier in this call (they may have closed the panel).
         return asr_is_hindi(now.get("asr_language") or seen(account_id).get("asr_language"))

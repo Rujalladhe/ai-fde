@@ -161,12 +161,13 @@ async def _step_checks(sid: str, frame: dict) -> None:
         fire(_auto_advance(sid, sess["step_index"], guide))
 
 
-def step_proven(sid: str, idx: int, guide: dict) -> None:
-    """Something other than a screen frame proved step idx done (e.g. the tab's address): advance as usual."""
+def step_proven(sid: str, idx: int, guide: dict, note: str = "") -> None:
+    """Something other than a screen frame proved step idx done (e.g. the tab's address): advance as usual.
+    note: said first when it was already done on their page ("The voice is already Hindi.")."""
     if sid in _busy:
         return
     _busy.add(sid)
-    fire(_auto_advance(sid, idx, guide))
+    fire(_auto_advance(sid, idx, guide, note))
 
 
 async def _mistake_when_settled(sid: str, key: tuple[str, str], m: dict, text: str) -> None:
@@ -209,7 +210,7 @@ def _ok(sid: str) -> str:
     return f"{clips.ack_en(sid)} " if clips.ack_due(sid) else ""
 
 
-async def _say_next(sid: str, text: str) -> None:
+async def _say_next(sid: str, text: str, caught: bool = True) -> None:
     # say_fast: these lines were prepared while the customer worked on the step (expect.warm_next), so the meeting page
     # plays them at once (~0.1 s); otherwise Agora speaks them (~1 s). The guide moving on outranks everything else
     # that wanted to speak about this moment (voice.claim).
@@ -218,7 +219,9 @@ async def _say_next(sid: str, text: str) -> None:
         await voice.say_fast(sid, _OPENER.sub("", text), interrupt=False)    # right after the thank-you clip
     elif await voice.cut_in(sid):
         # They did it while the AI was still explaining it: it stopped mid-sentence, now it reacts and moves on.
-        await voice.say_fast(sid, f"{CAUGHT[0]} {_now(_OPENER.sub('', text))}".strip(), interrupt=True)
+        # (Not when the line already says it was done: "The voice is already Hindi." needs no "Oh, done already.")
+        line = f"{CAUGHT[0]} {_now(_OPENER.sub('', text))}" if caught else text
+        await voice.say_fast(sid, line.strip(), interrupt=True)
     else:
         await voice.say_fast(sid, text)
         if text.startswith(clips.ack_en(sid)):
@@ -278,9 +281,11 @@ async def _skip_done(sid: str, i: int, guide: dict) -> tuple[int, str]:
         return i, ""
     notes = []
     steps = guide["steps"]
+    from . import walk  # local import: avoid cycle
     while i < len(steps) and not steps[i].get("test_id"):
         check = steps[i].get("skip_if") or steps[i].get("check")
-        if not check or not await conn.remembered(check, sess.get("account_id") or ""):
+        on_page = bool(steps[i].get("actions")) and await walk.step_done_now(sid, sess, steps[i])
+        if not on_page and (not check or not await conn.remembered(check, sess.get("account_id") or "")):
             break
         if not await state.advance_if(sid, i):
             break
@@ -290,7 +295,7 @@ async def _skip_done(sid: str, i: int, guide: dict) -> tuple[int, str]:
     return i, "".join(f"{n} " for n in dict.fromkeys(notes))
 
 
-async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
+async def _auto_advance(sid: str, idx: int, guide: dict, note: str = "") -> None:
     try:
         step = guide["steps"][idx]
         if step.get("test_id"):
@@ -300,26 +305,29 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
         if not await state.advance_if(sid, idx):
             return
         nxt_i, already = await _skip_done(sid, idx + 1, guide)
+        if note:
+            already = f"{note} {already}"
+        ok = (lambda: "") if note else (lambda: _ok(sid))     # "That's done." is the reaction: no "Hmm, nice." too
         if nxt_i >= len(guide["steps"]):
-            await _say_next(sid, f"All done! {already}{guide.get('done_message', '')}".strip())
+            await _say_next(sid, f"All done! {already}{guide.get('done_message', '')}".strip(), caught=not note)
             await escalation.finish(sid, "Resolved")
             return
         nxt = guide["steps"][nxt_i]
         if nxt.get("test_id") and not nxt.get("success_text") and not nxt.get("check"):
-            await _say_next(sid, f"{_ok(sid)}{already}{_test_intro(nxt)}")
+            await _say_next(sid, f"{ok()}{already}{_test_intro(nxt)}", caught=not note)
             await _test_and_finish(sid, nxt_i, guide)
             return
         if nxt.get("actions"):
             # One action at a time (session/walk.py): the next step's first action not done yet, which may be the
             # tab to open ("Open murf.ai in a new tab."). point_at_step (in advance_if) already waits for it.
-            await _say_next(sid, f"{_ok(sid)}{already}{spoken(nxt, sid)}")
+            await _say_next(sid, f"{ok()}{already}{spoken(nxt, sid)}", caught=not note)
             return
         switch = await _switch_to(sid, nxt)
         if switch.startswith("Now open"):
             # Their next app isn't open yet: just that, short. Once they're on it, apps.py says the step.
-            await _say_next(sid, f"{_ok(sid)}{already}{switch}".strip())
+            await _say_next(sid, f"{ok()}{already}{switch}".strip(), caught=not note)
         else:
-            await _say_next(sid, f"{_ok(sid)}{already}{switch}{spoken(nxt)}")
+            await _say_next(sid, f"{ok()}{already}{switch}{spoken(nxt)}", caught=not note)
     except Exception:
         log.exception("auto advance failed")
     finally:

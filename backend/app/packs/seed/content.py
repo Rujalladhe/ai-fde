@@ -304,6 +304,23 @@ Murf's Voice Library has Streaming Voices (FALCON) and Studio-quality Voices (Ge
 Agora's semantic end-of-speech works for English and Chinese only; other languages fall back to VAD. If Hindi callers get cut off, open Advanced, turn on Turn Detection and choose Patient.
 Changes only reach callers after Re-Publish Agent, then Re-Publish Agent again in the dialog.
 """),
+        ("Outbound Campaigns: your agent calls a list of people", """
+Outbound Campaigns (left menu) lets a deployed agent call a list of contacts by itself: sales outreach, follow-ups,
+appointment reminders, surveys. (Source: docs.agora.io/en/ai/studio/deploy/campaign.)
+Needed: a deployed (published) agent, an imported phone number to call from (its caller ID; for Twilio set up the SIP
+trunk first), and a CSV contact list. The agent and the number can also be created from the campaign screen.
+Set up: Outbound Campaigns > Create Campaign. Campaign Name, AI Agent and Phone number (the caller ID) are required.
+Contacts List: Select File (or drop a CSV; Download Template gives the format). The CSV needs a phone_number column in
+E.164 format (+919876543210); other columns (name, appointment_time, preferred_language...) become variables like
+{{name}} in the agent's prompt and greeting, and a prompt_override column changes the agent per contact. At most 25 MB
+and 50,000 rows. Launch: Launch immediately, or Schedule for Later (Scheduled Start Time, Call Window). Call settings:
+Max Call seconds and Ring seconds (required), Silence seconds, Store Transcripts, Store Call Recording, hang-up options
+(Voicemail detection, End of conversation, Silence hangup, Fax detection), Transfer Call to Human (Number or SIP, a
+destination, criteria), and Post Call Data Extraction. Then Schedule Campaign, or Save as Draft. The Outbound Campaigns
+page shows each campaign's status and progress; its Action menu has Edit (before it starts), View Results and Delete.
+Only call people who agreed to it (in the US, TCPA: written consent for marketing calls, call 8 AM to 9 PM their time,
+say who's calling, honour do-not-call requests).
+"""),
         ("Agora Console: projects, App ID and certificate", """
 Sign in at console.agora.io (the sign-in page is on sso2.agora.io): Enter email, Enter password, Sign in; or Google / GitHub. New users click Sign up.
 
@@ -586,7 +603,9 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                         "don't match, it just reads Hindi in the wrong accent, so both have to be right.",
                  "target_text": "Open TTS settings|Murf - FALCON", "check": "tts_hindi_voice", "mistakes": []},
                 {"title": "Publish the fix", "app": "agora",
-                 "actions": [{"click": "Re-Publish Agent|Publish Agent", "say": "Click Re-Publish Agent at the top right."},
+                 "actions": [{"click": "Close", "say": "Close this panel with the X at the top right.",
+                              "while_seen": "Refine the preview voice|Murf only supports BYOK"},   # (done: no panel)
+                             {"click": "Re-Publish Agent|Publish Agent", "say": "Click Re-Publish Agent at the top right."},
                              {"click": "Re-Publish Agent|Publish Agent|Publish|Confirm",
                               "say": "Click Re-Publish Agent again, in the box that opened."}],
                  "short": "Click Re-Publish Agent, top right, then confirm.",

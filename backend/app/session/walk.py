@@ -28,7 +28,7 @@ log = logging.getLogger("walk")
 
 WRONG_GAP_S = 4.0            # at most one "No, that's not it." this often
 SAME_WRONG_S = 8.0           # ...and not twice for the same button
-AFTER_LAST_S = 6.0           # the last action was done but the step didn't move on: look again
+AFTER_LAST_S = 2.5           # the last action was done but the step didn't move on: look again (then Claude looks)
 BUTTONS = {"button", "a", "tab", "link", "menuitem", "treeitem", "switch", "checkbox", "radio", "summary"}
 
 _cur: dict[str, dict] = {}   # sid -> {"step": index, "i": action index, "say": the sentence for it}
@@ -107,6 +107,51 @@ def _kind(a: dict) -> str:
     return ""
 
 
+# ---------------- their page, right now ----------------
+
+def page_items(sid: str) -> list[dict]:
+    """What's on the page in front right now: the extension's snapshot of the active tab (exact text, and every field
+    with its label and value), else the shared screen's latest frame. Rujal (8cdfcfff): "first see the screen, then
+    reply" (the Voice box already said en-IN-samar, and the AI still asked them to type it)."""
+    from ..vision import dom, ocr
+    snap = dom._snap.get(sid)
+    front = ((actions.active_tab(sid) or {}).get("url") or "").split("#")[0]
+    if snap and time.time() - snap["ts"] < 20 and (not front or snap["url"].split("#")[0] == front):
+        return snap["items"]
+    frame = ocr._latest.get(sid)
+    if frame and not frame.get("ours") and time.time() - frame.get("ts", 0) < FRESH_FRAME_S:
+        return frame.get("items") or []
+    return []
+
+
+async def _settled(sid: str, after: float, max_s: float = 1.0) -> None:
+    """Wait for a view of the page from after `after` (the extension sends one ~0.3 s after the page changes), so what
+    the AI says fits the page as it is now: a click that opened a panel shows the panel's fields."""
+    from ..vision import dom
+    if not dom._snap.get(sid) and not actions.tabs_known(sid):
+        return                                          # no extension: nothing will come
+    t0 = time.time()
+    while time.time() - t0 < max_s:
+        snap = dom._snap.get(sid)
+        if snap and snap["ts"] > after:
+            return
+        await asyncio.sleep(0.05)
+
+
+def field_value(items: list[dict], label: str) -> str | None:
+    """The value in the field called `label` on the page (None: no such field there)."""
+    from .expect import label_match  # local import: avoid cycle
+    for it in items:
+        if it.get("field") and label_match(it["field"], label):
+            return it["text"] if it.get("has_value") else ""
+    return None
+
+
+def seen(items: list[dict], text: str) -> bool:
+    from ..vision import ocr
+    return bool(items) and ocr.find_any(items, text, strict=True) is not None
+
+
 # ---------------- where are we ----------------
 
 def current(sid: str, step_index: int | None = None) -> dict | None:
@@ -115,6 +160,19 @@ def current(sid: str, step_index: int | None = None) -> dict | None:
     if not c or (step_index is not None and c["step"] != step_index):
         return None
     return c
+
+
+def _set(sid: str, c: dict) -> None:
+    """Where we are, kept in the session too: a server reload mid-call (seen live, 8cdfcfff 175 s) must not send them
+    back to an action they've already done."""
+    _cur[sid] = c
+    fire(state.update(sid, {"walk": c}, publish=False))
+
+
+def _restore(sid: str, sess: dict, idx: int) -> None:
+    w = sess.get("walk") or {}
+    if sid not in _cur and w.get("step") == idx:
+        _cur[sid] = dict(w)
 
 
 def line_for(sid: str, step: dict, step_index: int | None = None) -> str:
@@ -152,7 +210,18 @@ async def _done_now(sid: str, a: dict, was_in: str | None = None) -> bool:
         here = apps.current(sid)
         return here == a["app"] or (here is None and not actions.tabs_known(sid) and was_in == a["app"])
     url = ((actions.active_tab(sid) or {}).get("url") or "")
-    return bool(a.get("done_url") and url and any(p in url for p in _alts(a["done_url"])))
+    if a.get("done_url") and url and any(p in url for p in _alts(a["done_url"])):
+        return True
+    items = page_items(sid)
+    if a.get("type"):
+        f, _, want = a["type"].partition("=")
+        if f.strip() and f.strip() != "*" and want.strip():
+            got = field_value(items, f.strip())
+            return bool(got) and _norm(want) in _norm(got)          # the box already says it
+        return False
+    if a.get("while_seen"):
+        return not seen(items, a["while_seen"])     # "Close this panel": done when no panel is open (or we can't tell)
+    return False
 
 
 async def _first_todo(sid: str, acts: list[dict], start: int = 0, was_in: str | None = None) -> int:
@@ -237,6 +306,7 @@ async def begin(sid: str, sess: dict, guide: dict, step: dict, idx: int):
 async def _begin(sid: str, sess: dict, guide: dict, step: dict, idx: int):
     from . import expect  # local import: avoid cycle
     acts = of(step)
+    _restore(sid, sess, idx)
     prev = current(sid, idx)
     steps = guide.get("steps") or []
     was_in = steps[idx - 1].get("app") if 0 < idx <= len(steps) else None
@@ -244,11 +314,11 @@ async def _begin(sid: str, sess: dict, guide: dict, step: dict, idx: int):
     if prev:
         i = max(i, prev["i"])                       # never back to an action they've already done
     if i >= len(acts):
-        _cur[sid] = {"step": idx, "i": len(acts), "say": "", "title": step.get("title")}
+        _set(sid, {"step": idx, "i": len(acts), "say": "", "title": step.get("title")})
         expect.drop(sid)
         return None
     say = await _say_of(sid, sess, acts[i])
-    _cur[sid] = {"step": idx, "i": i, "say": say, "title": step.get("title")}
+    _set(sid, {"step": idx, "i": i, "say": say, "title": step.get("title")})
     return await _expect(sid, sess, guide, idx, acts[i], say)
 
 
@@ -285,21 +355,62 @@ async def _speak(sid: str, line: str, idx: int, i: int) -> bool:
     return True
 
 
-async def _advance(sid: str, sess: dict, guide: dict, step: dict, idx: int, to: int, why: str) -> None:
-    """They did action to-1 (or a later one): react and say the next one, as one line."""
+async def step_done_now(sid: str, sess: dict, step: dict) -> bool:
+    """Is this whole step already done on their page right now? Its own proof (the address; the product's check on
+    the page, e.g. Voice en-IN-samar and Locale hi-IN), or every action already done there."""
+    url = ((actions.active_tab(sid) or {}).get("url") or "")
+    if step.get("url_done") and step["url_done"] in url:
+        return True
+    items = page_items(sid)
+    if step.get("check") and items:
+        from ..llm.tools import CONNECTORS  # local import: avoid cycle
+        conn = CONNECTORS.get(sess["pack_id"])
+        if conn and hasattr(conn, "step_check") and \
+                await conn.step_check(step["check"], items, sess.get("account_id") or ""):
+            return True
+    acts = of(step)
+    if not acts or step.get("check") or step.get("url_done") or step.get("test_id"):
+        return False                                    # it has its own proof, and that isn't there yet
+    for a in acts:
+        if not await _done_now(sid, a):
+            return False
+    return True
+
+
+async def _step_done(sid: str, sess: dict, guide: dict, step: dict, idx: int, why: str) -> bool:
+    """The step is already done on their page: say so and move on ("The voice is already Hindi. Click Re-Publish
+    Agent.") instead of the next action of a step that's finished (Rujal, 8cdfcfff)."""
+    if not await step_done_now(sid, sess, step):
+        return False
+    from . import expect, watcher  # local import: avoid cycle
+    _set(sid, {"step": idx, "i": len(of(step)), "say": "", "title": step.get("title")})
+    expect.drop(sid)
+    await state.add_event(sid, "walk", f"✓ Step {idx + 1} is already done on their page ({why})")
+    watcher.step_proven(sid, idx, guide, note=step.get("already") or "That's done.")
+    return True
+
+
+async def _advance(sid: str, sess: dict, guide: dict, step: dict, idx: int, to: int, why: str,
+                   at: float | None = None) -> None:
+    """They did action to-1 (or a later one): look at their page as it is now, then react and say the next one, as
+    one line, or that the step is done."""
     from . import expect  # local import: avoid cycle
     acts = of(step)
-    to = await _first_todo(sid, acts, to)
     await hub.publish(sid, "feedback", {"ok": True, "ts": time.time()})
+    if at is not None:
+        await _settled(sid, at)                         # see what the click opened before saying anything
+    if await _step_done(sid, sess, guide, step, idx, why):
+        return
+    to = await _first_todo(sid, acts, to)
     await state.add_event(sid, "walk", f"✓ {why} (action {min(to, len(acts))} of {len(acts)} in step {idx + 1})")
     if to >= len(acts):
         # The step's last action: the step's own check (screen, address, tab) moves on and says what's next.
-        _cur[sid] = {"step": idx, "i": len(acts), "say": "", "title": step.get("title")}
+        _set(sid, {"step": idx, "i": len(acts), "say": "", "title": step.get("title")})
         expect.drop(sid)
         fire(_after_last(sid, idx, time.time()))
         return
     say = await _say_of(sid, sess, acts[to])
-    _cur[sid] = {"step": idx, "i": to, "say": say, "title": step.get("title")}
+    _set(sid, {"step": idx, "i": to, "say": say, "title": step.get("title")})
     await _expect(sid, sess, guide, idx, acts[to], say)
     await _speak(sid, f"{_reaction(sid)}{say}", idx, to)
 
@@ -366,7 +477,7 @@ async def on_click(sid: str, label: str, nav: bool, role: str = "", pointed: boo
         for j in range(i, len(acts)):
             want = acts[j].get("click") or acts[j].get("pick") or ""
             if want and same_label(label, want):
-                await _advance(sid, sess, guide, step, idx, j + 1, f"Clicked '{label}'")
+                await _advance(sid, sess, guide, step, idx, j + 1, f"Clicked '{label}'", at=time.time())
                 return True
         if any(same_label(label, a.get("click") or a.get("pick") or "") for a in acts[:i]):
             return True                                 # back over the way: fine, nothing to say
@@ -379,8 +490,42 @@ async def on_click(sid: str, label: str, nav: bool, role: str = "", pointed: boo
             return True                                 # all done here: the step's check is moving on
         if not (pointed or nav or (role or "").lower() in BUTTONS):
             return True                                 # not a button or a link (a click on the page itself)
+        if acts[i].get("type") or _in_a_form(sid, label, acts):
+            # Typing is what's asked, or they clicked a field / its label / its value: that's working on it, never
+            # "No" (seen live, 8cdfcfff: a click in the Voice box got "No, that's not it.").
+            fire(_check_soon(sid, idx))
+            return True
         await _wrong_click(sid, label, idx, i)
         return True
+
+
+def _in_a_form(sid: str, label: str, acts: list[dict]) -> bool:
+    """Is this click on a field, a field's label or what a field says (on their page, or in this step's typing)?"""
+    n = _norm(label)
+    if not n:
+        return True
+    for a in acts:
+        f, _, want = (a.get("type") or "").partition("=")
+        if n in (_norm(f), _norm(want)):
+            return True
+    for it in page_items(sid):
+        if it.get("field") and n in (_norm(it["field"]), _norm(it["text"])):
+            return True
+    return False
+
+
+async def _check_soon(sid: str, idx: int) -> None:
+    """After a click inside the form: once the page has settled, the step may already be done (both boxes filled)."""
+    try:
+        await _settled(sid, time.time())
+        w = await walking(sid)
+        if not w or w[3] != idx:
+            return
+        sess, guide, step, _ = w
+        async with _lock(sid):
+            await _step_done(sid, sess, guide, step, idx, "seen after a click in the form")
+    except Exception:
+        log.exception("checking the step after a click failed")
 
 
 async def _wrong_click(sid: str, label: str, idx: int, i: int) -> None:
