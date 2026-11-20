@@ -508,7 +508,11 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                 {"title": "Open the bot's Models tab", "app": "agora",
                  "short": "Open PizzaCo Hindi Bot, then the Models tab.",
                  "url_done": "tab=models",
-                 "ok_clicks": "Agents|PizzaCo Hindi Bot|Models|My Agents",
+                 "ok_clicks": "Agents|PizzaCo Hindi Bot|Models|My Agents|Open Agent Studio|Agent Studio",
+                 # Walked click by click (a first-timer hasn't seen Agent Studio): said right after each click.
+                 "next_after": [["Open Agent Studio|Agent Studio", "Now click Agents on the left."],
+                                ["Agents|My Agents", "Now click PizzaCo Hindi Bot."],
+                                ["PizzaCo Hindi Bot", "Now click the Models tab at the top."]],
                  "instruction": "Open PizzaCo Hindi Bot from Agents, then click the Models tab at the top.",
                  "simpler_hint": "Agents in the left menu, click PizzaCo Hindi Bot, then Models, next to Prompt.",
                  "where": "Agents in the left sidebar, then the tabs above the editor",
@@ -519,6 +523,7 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                  "short": "Click the sliders on the ASR row, set Language to Hindi.",
                  "already": "Ears are already Hindi.", "url": "tab=models", "url_hint": "Click the Models tab.",
                  "ok_clicks": "Open ASR settings|Deepgram - nova-3|Models|Close",
+                 "next_after": [["Open ASR settings|Deepgram - nova-3", "Now set Language to Hindi (India)."]],
                  "instruction": "Click the sliders icon at the right end of the ASR row, the Deepgram one, and change "
                                 "Language from English (US) to Hindi (India).",
                  "simpler_hint": "The little sliders icon on the Deepgram row, then the Language dropdown in the panel.",
@@ -530,6 +535,7 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                  "short": "Open Voice Library, FALCON tab, filter Hindi.",
                  "skip_if": "tts_hindi_voice", "already": "The voice is already Hindi.",
                  "ok_clicks": "Voice Library|Streaming Voices",
+                 "next_after": [["Voice Library", "Now open the language dropdown and type Hindi."]],
                  "instruction": "Open the Voice Library, stay on Streaming Voices, FALCON, and set the language filter to Hindi.",
                  "simpler_hint": "Voice Library in Murf's left menu, the FALCON tab at the top left, then the language "
                                  "dropdown, type Hindi.",
@@ -545,6 +551,7 @@ Call drops after about 30 seconds: SIP session timer; check the trunk timeout se
                  "short": "On the Murf row, set Voice en-IN-samar and Locale hi-IN.",
                  "already": "The voice is already Hindi.", "url": "tab=models", "url_hint": "Click the Models tab.",
                  "ok_clicks": "Open TTS settings|Murf - FALCON|Models|Close",
+                 "next_after": [["Open TTS settings|Murf - FALCON", "Now set Voice to en-IN-samar and Locale to hi-IN."]],
                  "instruction": "Samar and Pooja speak Hindi and Hinglish. Open the sliders icon on the Murf row and set "
                                 "Voice to en-IN-samar and Locale to hi-IN.",
                  "simpler_hint": "Voice is the box under Model; Locale is two boxes below it. Type en-IN-samar and hi-IN.",

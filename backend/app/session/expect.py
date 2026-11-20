@@ -3,7 +3,7 @@
 Every instruction comes with an expectation: what will happen once it's done ("the tab 'Agent Analytics' closes",
 "they click 'Models'", "the address has /models", "'Saved' appears", "they type in 'Email'"). Each action the
 extension reports (session/actions.py) is checked against it here, with no model on the way. When it matches, the AI
-says "Yes, that's it!" (an instant Murf clip) and what's next. The customer never has to say "done".
+says a short, varied "Hmm, nice." (an instant Murf clip) and what's next. The customer never has to say "done".
 
 When their hand leaves the mouse and keyboard (1 s without any input after being busy), the AI checks, like a person
 watching over their shoulder: it compares the screen now with the screen when it gave the instruction (keyframes),
@@ -415,43 +415,120 @@ async def _on_done(sid: str, e: Expect, ev: dict) -> None:
         log.exception("reacting to a finished instruction failed")
 
 
+async def ack(sid: str) -> bool:
+    """The short, varied reaction to a right move ("Hmm, nice." / "Oh yeah."), at once. Skipped when one was heard a
+    moment ago (then the next instruction comes straight away: no "nice, nice, nice"). True if one was played/said."""
+    from . import voice  # local import: avoid cycle
+    if not clips.ack_due(sid):
+        return False
+    if await clips.play(sid, "ok"):
+        return True
+    text = await clips.phrase(sid, "ok")
+    clips.used_ack(sid)
+    await state.add_transcript(sid, "ai", text)
+    await voice.say_only(sid, text, interrupt=True)
+    return True
+
+
 async def react_done(sid: str, e: Expect) -> None:
-    """Like a person watching: "Yes, that's it!" at once, then what's next."""
+    """Like a person watching: a short "Hmm, nice." at once, then what's next."""
     from . import pinpoint, voice, watcher  # local import: avoid cycle
     if sid in watcher._busy or not voice.claim(sid, voice.P_REACT, "done"):
         return
-    pinpoint.last_ack_at[sid] = time.time()
+    started = time.time()
+    pinpoint.last_ack_at[sid] = started
     await voice.cut_in(sid)
+    due = clips.ack_due(sid)
     if e.then_say:
-        line = f"{await clips.phrase(sid, 'ok')} {e.then_say}"
+        line = f"{await clips.phrase(sid, 'ok')} {e.then_say}" if due else e.then_say
         if clips.ready(sid, line):                  # prepared while they were doing it: heard in ~0.1 s
+            if due:
+                clips.used_ack(sid)
             await voice.say_fast(sid, line, interrupt=True, translate=False)
             fire(plan_next(sid, e.then_say))
             return
-    secs = await clips.play(sid, "ok")
-    ack = "" if secs else await clips.phrase(sid, "ok")
+    secs = await clips.play(sid, "ok") if due else 0.0
+    ack_text = ""
+    if due and not secs:
+        ack_text = await clips.phrase(sid, "ok")
+        clips.used_ack(sid)
     if e.then_say:
         if secs:
             await asyncio.sleep(max(0.0, secs - 0.7))      # the clip is nearly over by the time Agora speaks
-        line = f"{ack} {e.then_say}".strip()
-        if secs:
-            await state.add_transcript(sid, "ai", e.then_say)
-        else:
-            await state.add_transcript(sid, "ai", line)
+        line = f"{ack_text} {e.then_say}".strip()
+        await state.add_transcript(sid, "ai", e.then_say if secs else line)
         await voice.say_only(sid, line, interrupt=True)
         fire(plan_next(sid, e.then_say))
         return
-    if ack:
-        await state.add_transcript(sid, "ai", ack)
-        await voice.say_only(sid, ack, interrupt=True)
-    started = time.time()
+    if ack_text:
+        await state.add_transcript(sid, "ai", ack_text)
+        await voice.say_only(sid, ack_text, interrupt=True)
     await _settled(sid)                             # look at the page after it has changed, not the old one
     from ..llm import brain  # local import: avoid cycle
-    note = (f"[Event] The customer just did what you asked: {describe(e)}. They already heard \"Yes, that's it!\": "
-            "don't thank them again. Look at the screen and give the next single instruction (and call instruct "
-            "for it). If everything is done, say so.")
-    await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
-                           who="done", priority=voice.P_REACT, started=started)   # same moment as "Yes, that's it!"
+    note = (f"[Event] The customer just did what you asked: {describe(e)}. They already heard a short reaction "
+            "(\"Hmm, nice.\"): don't thank or praise them again. Look at the screen and give the next single "
+            "instruction, one short sentence (and call instruct for it). If everything is done, say so.")
+    _following.add(sid)
+    try:
+        said = await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
+                                      who="done", priority=voice.P_REACT, started=started)
+    finally:
+        _following.discard(sid)
+    if not said.strip():
+        # Seen live (785e13b1, 431 s): Claude's follow-up came back empty and the call went quiet for 20 s.
+        fire(keep_going(sid, started, f"They just did what you asked: {describe(e)}.", wait=0.0))
+
+
+# ---------------- never go quiet after a reaction ----------------
+KEEP_GOING_S = 2.5          # after "Hmm, nice." nothing else said this long (and nobody talking): carry on
+_following: set[str] = set()   # a follow-up (Claude writing the next instruction) is on its way: don't add another
+
+
+async def keep_going(sid: str, since: float, what: str, wait: float = KEEP_GOING_S) -> None:
+    """A person guiding you never stops after "nice": they say what's next. If, after a reaction at `since`, nothing
+    else was said (the follow-up came back empty or was dropped, or a click on the way had no line), the AI carries
+    on by itself: the instruction it set but nobody heard, else Claude's next step, else the guide step again."""
+    try:
+        from . import talk, voice, watcher  # local import: avoid cycle
+        if wait:
+            await asyncio.sleep(wait)
+        for _ in range(12):                         # wait (up to ~6 s) for talking / a busy hand / a follow-up
+            sess = await state.get_session(sid)
+            if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess) \
+                    or sess.get("phase") == "confirm" or not sess.get("screen_shared"):
+                return
+            tr = sess.get("transcript") or []
+            if any(line["ts"] > since and (line["role"] != "ai" or not clips.is_ack(line["text"])) for line in tr):
+                return                              # something real was said (or they spoke): not quiet
+            if sid in watcher._busy or sid in _following or talk.get(sid).customer or talk.ai_busy(sid, tr) \
+                    or actions.busy(sid):
+                await asyncio.sleep(0.5)
+                continue
+            break
+        else:
+            return
+        if not voice.claim(sid, voice.P_REACT, "keep"):
+            return
+        await state.add_event(sid, "drive", "Nothing was said after the reaction: the AI carries on")
+        e = current(sid)
+        if e and e.say and not e.done and e.set_at >= since - 1:
+            await voice.say_fast(sid, e.say, translate=False)   # the instruction it set but nobody heard
+            return
+        from ..llm import brain  # local import: avoid cycle
+        note = (f"[Event] {what} Nothing has been said since. Look at the screen now and give the next single "
+                "instruction in one short sentence (call instruct for it). Don't thank or praise them again.")
+        _following.add(sid)
+        try:
+            said = await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
+                                          who="keep", priority=voice.P_REACT)
+        finally:
+            _following.discard(sid)
+        if not said.strip():
+            step = state.current_step(sess, await state.get_guide(sess))
+            if step:
+                await voice.say_fast(sid, watcher.spoken(step))
+    except Exception:
+        log.exception("carrying on after a reaction failed")
 
 
 async def _settled(sid: str, max_s: float = 1.2) -> None:
@@ -663,9 +740,10 @@ async def after_share(sid: str) -> None:
         if sid in watcher._busy or not voice.claim(sid, voice.P_REACT, "share"):
             return
         here = apps.current(sid)
-        if step.get("app") and here and here != step["app"]:
+        if step.get("app") and here != step["app"]:
+            # Not on the step's app (or on no app we know, like the meeting tab): assume they haven't opened it yet.
             pack = await apps._pack(sess["pack_id"])
-            line = f"That's {apps.name_of(pack, here)}. Go to the {apps.name_of(pack, step['app'])} tab."
+            line = (f"That's {apps.name_of(pack, here)}. " if here else "") + apps.go_line(sid, pack, step["app"])
         else:
             line = watcher.spoken(step)
         await voice.say_fast(sid, f"Thanks, I can see your screen. {line}")
@@ -701,6 +779,7 @@ async def warm_next(sid: str, e: Expect | None = None) -> None:
         if e and e.source == "ai":
             if e.then_say:
                 ready.append(f"{await clips.phrase(sid, 'ok')} {e.then_say}")
+                ready.append(e.then_say)            # right after a reaction a moment ago (no second "nice")
             if e.say:
                 ready.append(e.say)                 # after "Oops, not that one."
         guide = await state.get_guide(sess)
@@ -725,7 +804,7 @@ async def warm_next(sid: str, e: Expect | None = None) -> None:
                 if nxt.get("app") and step.get("app") and nxt["app"] != step["app"]:
                     pack = await apps._pack(sess["pack_id"])
                     switch = f"Now in {apps.name_of(pack, nxt['app'])}: "
-                english += [f"Correct! {switch}{after}", f"{switch}{after}", f"{watcher.CAUGHT[0]} {watcher._now(switch + after)}"]
+                english += [f"{clips.ack_en(sid)} {switch}{after}", f"{switch}{after}", f"{watcher.CAUGHT[0]} {watcher._now(switch + after)}"]
         if not i18n.is_english(lang):
             english = list(await asyncio.gather(*(i18n.translate(t, lang) for t in english)))
         for text in dict.fromkeys(ready + english):

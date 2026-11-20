@@ -61,7 +61,7 @@ async def test_step_done_when_ai_is_quiet_is_a_normal_line(monkeypatch):
     guide = await state.get_guide(await state.get_session(sid))
     await watcher._auto_advance(sid, 0, guide)
     assert [x[0] for x in log] == ["speak"]
-    assert log[0][1].startswith("Correct! ") and log[0][2] is False
+    assert log[0][1].startswith("Hmm, nice. ") and log[0][2] is False
 
 
 def test_now_wording():

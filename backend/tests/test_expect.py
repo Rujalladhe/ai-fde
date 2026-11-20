@@ -83,7 +83,7 @@ async def test_closing_the_tab_the_ai_asked_for_gets_an_instant_reaction(log, mo
     spoken = [x for x in log if x[0] == "speak"]
     assert spoken and spoken[-1][2] is True                    # INTERRUPT: a reaction, not a queued remark
     assert "Now open the Agora Console tab." in spoken[-1][1]
-    assert spoken[-1][1].startswith("Yes, that's it!")         # no clips (no Murf key): the ack is spoken
+    assert spoken[-1][1].startswith("Hmm, nice.")         # no clips (no Murf key): the ack is spoken
     assert any(d["ok"] for d in pub(log, "feedback"))
     assert bool(pub(log, "clear_tab"))
     assert expect.current(sid) is None
@@ -115,7 +115,7 @@ async def test_without_a_prepared_line_the_ai_is_asked_what_next(log, monkeypatc
     assert await expect.on_event(sid, ev) is True
     await _settle()
     texts = [x[1] for x in log if x[0] == "speak"]
-    assert texts[0] == "Yes, that's it!" and texts[-1] == "Now click Models at the top."
+    assert texts[0] == "Hmm, nice." and texts[-1] == "Now click Models at the top."
     assert "[Event]" in notes[0] and "go to the 'Murf' tab" in notes[0]
 
 
@@ -285,7 +285,7 @@ async def test_done_is_checked_against_the_tabs(log):
     out = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": "ho gaya"}])])
     assert out == ""                                                         # true now: the reaction comes on its own
     await _settle()
-    assert any(x[0] == "speak" and x[1].startswith("Yes, that's it!") for x in log)
+    assert any(x[0] == "speak" and x[1].startswith("Hmm, nice.") for x in log)
 
 
 # ---------------- opening with their ticket ----------------
@@ -331,7 +331,7 @@ async def test_create_session_with_a_ticket():
 
 async def test_clips_play_on_the_meeting_page_when_ready(log, monkeypatch):
     sid = await _call()
-    clips._ready[sid] = {"ok": {"url": "/x.wav", "secs": 1.1, "text": "Yes, that's it!", "lang": "en"}}
+    clips._ready[sid] = {"ok0": {"url": "/x.wav", "secs": 1.1, "text": "Hmm, nice.", "lang": "en"}}
     monkeypatch.setattr(hub, "count", lambda _sid, kind: 1)
     assert await clips.play(sid, "ok") == 1.1
     assert any(d["url"] == "/x.wav" for d in pub(log, "clip"))
@@ -341,7 +341,7 @@ async def test_clips_play_on_the_meeting_page_when_ready(log, monkeypatch):
 
 async def test_clips_in_hindi_are_written_in_hindi():
     sid = await _call(language="hi")
-    assert await clips.phrase(sid, "ok") == "हाँ, बिल्कुल सही!"
+    assert await clips.phrase(sid, "ok") == "हम्म, बढ़िया।"
 
 
 # ---------------- under a second: prepared lines, taking the lead, no thinking aloud ----------------
@@ -365,7 +365,7 @@ async def test_prepared_then_say_is_heard_at_once(log, monkeypatch):
     _tabs(sid)
     monkeypatch.setattr(hub, "count", lambda _sid, kind: 1)
     await expect.from_ai(sid, "tab_closed", "Agent Analytics", then_say="Now open the Agents tab.")
-    clips._lines[sid] = {"Yes, that's it! Now open the Agents tab.": {"url": "/then.wav", "secs": 2.0, "lang": "en"}}
+    clips._lines[sid] = {"Hmm, nice. Now open the Agents tab.": {"url": "/then.wav", "secs": 2.0, "lang": "en"}}
     ev = await actions.on_tab(sid, {"kind": "removed", "tabId": 2})
     assert await expect.on_event(sid, ev)
     await _settle()
@@ -384,7 +384,7 @@ async def test_warm_next_prepares_the_likely_lines(monkeypatch):
     from app.session import apps
     apps.forget(sid)
     await expect.warm_next(sid)
-    assert "Correct! Click the sliders on the ASR row, set Language to Hindi." in made        # the next step
+    assert "Hmm, nice. Click the sliders on the ASR row, set Language to Hindi." in made        # the next step
     assert "Open PizzaCo Hindi Bot, then the Models tab." in made                              # after "not that one"
     assert any(t.startswith("That's Murf. Go to the Agora Console tab.") for t in made)       # wrong tab
 
@@ -512,7 +512,7 @@ async def test_pause_when_it_is_visibly_done_completes_it(log):
     actions.mem(sid).tabs.pop(2)                                # closed, but the close event never came
     await expect.on_pause(sid, 1500)
     await _settle()
-    assert [x for x in log if x[0] == "speak"][-1][1] == "Yes, that's it! Now open the Agents tab."
+    assert [x for x in log if x[0] == "speak"][-1][1] == "Hmm, nice. Now open the Agents tab."
 
 
 async def test_hand_on_the_mouse_keeps_the_ai_quiet(log):

@@ -17,8 +17,16 @@ from . import state
 log = logging.getLogger("clips")
 
 # Hindi lines are in Devanagari (Murf's hi-IN voices read it naturally) and avoid gendered verbs.
+# A right move gets a short, varied reaction like a person's ("Hmm, nice." / "Oh yeah."), never the same one twice
+# in a row (Rujal, 2026-11-20: "don't always say 'that's it, that's it'"). "ok" picks one of these.
+ACKS: dict[str, list[str]] = {
+    "en": ["Hmm, nice.", "Oh yeah.", "Great.", "Okay, good.", "Nice."],
+    "hi": ["हम्म, बढ़िया।", "हाँ, सही।", "बढ़िया।", "अच्छा, ठीक है।", "हाँ, बिल्कुल।"],
+}
+ACK_GAP_S = 5.0          # a reaction within this long of the last one is skipped: straight to what's next
+
 PHRASES: dict[str, dict[str, str]] = {
-    "ok": {"en": "Yes, that's it!", "hi": "हाँ, बिल्कुल सही!"},
+    **{f"ok{i}": {"en": en, "hi": hi} for i, (en, hi) in enumerate(zip(ACKS["en"], ACKS["hi"]))},
     "wrong": {"en": "Oops, not that one.", "hi": "अरे, वो वाला नहीं।"},
     "done": {"en": "Perfect!", "hi": "बहुत बढ़िया!"},
     "wait": {"en": "Sure, take your time.", "hi": "जी, आराम से।"},
@@ -27,10 +35,44 @@ PHRASES: dict[str, dict[str, str]] = {
 }
 
 _ready: dict[str, dict[str, dict]] = {}     # sid -> key -> {"url", "secs", "text", "lang"}
+_ack: dict[str, int] = {}                   # sid -> index of the reaction to use next
+_ack_at: dict[str, float] = {}              # sid -> when the last reaction was heard
+
+
+def ack_key(sid: str) -> str:
+    return f"ok{_ack.get(sid, 0)}"
+
+
+def ack_en(sid: str) -> str:
+    """The next reaction, in English (for lines that are translated as a whole)."""
+    return ACKS["en"][_ack.get(sid, 0)]
+
+
+def used_ack(sid: str) -> None:
+    """A reaction was heard: the next one is a different word, and none for a moment (ack_due)."""
+    import random
+    import time
+    cur = _ack.get(sid, 0)
+    _ack[sid] = random.choice([i for i in range(len(ACKS["en"])) if i != cur])
+    _ack_at[sid] = time.time()
+
+
+def ack_due(sid: str) -> bool:
+    """False right after a reaction: a second "nice" a few seconds later sounds robotic, go straight on instead."""
+    import time
+    return time.time() - _ack_at.get(sid, 0) >= ACK_GAP_S
+
+
+def is_ack(text: str) -> bool:
+    t = " ".join((text or "").split())
+    return any(t == a for lang in ACKS.values() for a in lang) or t in {p["en"] for p in PHRASES.values()}
 
 
 async def phrase(sid: str, key: str, lang: str | None = None) -> str:
-    """The words of a clip in the session's language (Hindi from the table, others translated once and cached)."""
+    """The words of a clip in the session's language (Hindi from the table, others translated once and cached).
+    "ok" is the next varied reaction (ack_key)."""
+    if key == "ok":
+        key = ack_key(sid)
     if lang is None:
         sess = await state.get_session(sid)
         lang = (sess or {}).get("language") or "en"
@@ -150,7 +192,13 @@ async def play_line(sid: str, text: str) -> float:
 
 async def play(sid: str, key: str) -> float:
     """Play a clip on the meeting page now. Returns its length in seconds, or 0 if it can't be played (then the
-    caller says the words through Agora). The clip's words go into the transcript like anything the AI says."""
+    caller says the words through Agora). The clip's words go into the transcript like anything the AI says.
+    "ok" plays the next varied reaction and moves on to another one."""
+    if key == "ok":
+        secs = await play(sid, ack_key(sid))
+        if secs:
+            used_ack(sid)
+        return secs
     clip = (_ready.get(sid) or {}).get(key)
     if not clip or hub.count(sid, "page") == 0:
         return 0.0
@@ -168,3 +216,5 @@ async def play(sid: str, key: str) -> float:
 def forget(sid: str) -> None:
     _ready.pop(sid, None)
     _lines.pop(sid, None)
+    _ack.pop(sid, None)
+    _ack_at.pop(sid, None)

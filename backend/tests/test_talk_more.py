@@ -28,7 +28,7 @@ async def test_next_step_is_short_no_reason(monkeypatch):
     sid = await _sess(step=0)
     guide = await state.get_guide(await state.get_session(sid))
     await watcher._auto_advance(sid, 0, guide)
-    assert said[-1] == "Correct! At the top of the settings page, click the Email tab."   # short: no "why"
+    assert said[-1] == "Hmm, nice. At the top of the settings page, click the Email tab."   # short: no "why"
 
 
 async def test_test_is_explained_and_the_end_is_a_recap(monkeypatch):
@@ -39,7 +39,7 @@ async def test_test_is_explained_and_the_end_is_a_recap(monkeypatch):
     sid = await _sess(step=2)
     guide = await state.get_guide(await state.get_session(sid))
     await watcher._auto_advance(sid, 2, guide)
-    assert said[0] == "Correct! Checking it now."
+    assert said[0] == "Hmm, nice. Checking it now."
     assert said[-1].startswith("It works!")
     assert (await state.get_session(sid))["mode"] == "done"
 

@@ -6,7 +6,7 @@ import time
 
 from ..vision import ocr
 from ..ws import fire
-from . import escalation, expect, observer, state, voice
+from . import clips, escalation, expect, observer, state, voice
 
 log = logging.getLogger("watcher")
 NAG_EVERY_S = 12
@@ -142,7 +142,8 @@ def _after_click(sid: str) -> bool:
     return time.time() - last_ack_at.get(sid, 0) < 8
 
 
-_OPENER = re.compile(r"^(Correct!|Nice, that worked\.|Great, that's saved\.|That looks right\.|Nice work!|All done!)\s*")
+_OPENER = re.compile(r"^(Correct!|Nice, that worked\.|Great, that's saved\.|That looks right\.|Nice work!|All done!|"
+                     + "|".join(re.escape(a) for a in clips.ACKS["en"]) + r")\s*")
 # What a person says when they stop mid-sentence because you've already done it.
 CAUGHT = ["Oh, done already.", "You got there first.", "Already done, nice."]
 
@@ -158,6 +159,11 @@ def _now(text: str) -> str:
     return f"Now, {word}{m.group(2)}"
 
 
+def _ok(sid: str) -> str:
+    """A short varied reaction to open the next line with ("Hmm, nice. "), unless one was just heard."""
+    return f"{clips.ack_en(sid)} " if clips.ack_due(sid) else ""
+
+
 async def _say_next(sid: str, text: str) -> None:
     # say_fast: these lines were prepared while the customer worked on the step (expect.warm_next), so the meeting page
     # plays them at once (~0.1 s); otherwise Agora speaks them (~1 s). The guide moving on outranks everything else
@@ -170,6 +176,8 @@ async def _say_next(sid: str, text: str) -> None:
         await voice.say_fast(sid, f"{CAUGHT[0]} {_now(_OPENER.sub('', text))}".strip(), interrupt=True)
     else:
         await voice.say_fast(sid, text)
+        if text.startswith(clips.ack_en(sid)):
+            clips.used_ack(sid)
 
 
 async def _switch_to(sid: str, step: dict) -> str:
@@ -180,7 +188,11 @@ async def _switch_to(sid: str, step: dict) -> str:
         return ""
     sess = await state.get_session(sid)
     pack = await apps._pack(sess["pack_id"]) if sess else {}
-    return f"Now in {apps.name_of(pack, step['app'])}: "
+    name = apps.name_of(pack, step["app"])
+    if not apps.is_open(sid, pack, step["app"]):
+        url = next((a.get("url", "") for a in pack.get("apps") or [] if a["id"] == step["app"]), "")
+        return f"Now open {name} in another tab, {url}." if url else f"Now open {name} in another tab."
+    return f"Now in {name}: "
 
 
 def spoken(step: dict) -> str:
@@ -233,7 +245,7 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
     try:
         step = guide["steps"][idx]
         if step.get("test_id"):
-            await _say_next(sid, f"Correct! {_test_intro(step)}")
+            await _say_next(sid, f"{_ok(sid)}{_test_intro(step)}")
             await _test_and_finish(sid, idx, guide)
             return
         if not await state.advance_if(sid, idx):
@@ -245,10 +257,15 @@ async def _auto_advance(sid: str, idx: int, guide: dict) -> None:
             return
         nxt = guide["steps"][nxt_i]
         if nxt.get("test_id") and not nxt.get("success_text") and not nxt.get("check"):
-            await _say_next(sid, f"Correct! {already}{_test_intro(nxt)}")
+            await _say_next(sid, f"{_ok(sid)}{already}{_test_intro(nxt)}")
             await _test_and_finish(sid, nxt_i, guide)
             return
-        await _say_next(sid, f"Correct! {already}{await _switch_to(sid, nxt)}{spoken(nxt)}")
+        switch = await _switch_to(sid, nxt)
+        if switch.startswith("Now open"):
+            # Their next app isn't open yet: just that, short. Once they're on it, apps.py says the step.
+            await _say_next(sid, f"{_ok(sid)}{already}{switch}".strip())
+        else:
+            await _say_next(sid, f"{_ok(sid)}{already}{switch}{spoken(nxt)}")
     except Exception:
         log.exception("auto advance failed")
     finally:

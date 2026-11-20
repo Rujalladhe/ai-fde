@@ -164,7 +164,8 @@ async def test_steps_advance_on_the_screen_and_end_with_the_real_test(monkeypatc
     assert await frame(["Agent published successfully! Version: v1.0.1"]) == 6     # publish -> test -> done
     s = await state.get_session(sid)
     assert s["test_results"][-1]["passed"] and s["mode"] == "done"
-    assert "Correct! Checking it now." in said and any(t.startswith("It works!") for t in said)
+    assert "Checking it now." in said  # (no second reaction right after one)
+    assert any(t.startswith("It works!") for t in said)
     assert all(len(t.split()) <= 14 for t in said), said                  # every line short
 
 
@@ -202,7 +203,7 @@ async def test_says_at_once_which_tab_they_are_on(monkeypatch):
     assert apps.from_text(pack, "TTS\nMurf only supports BYOK\nTTS params JSON\nRefine the preview voice") == "agora"
     assert apps.from_text(pack, "Code  File  Edit  Selection  View") is None          # some other app: say nothing
     await apps.on_url(sid, "agora-console", "https://murf.ai/api/dashboard")          # step 1 is in Agora
-    assert said == ["That's Murf. Go to the Agora Console tab."]
+    assert said == ["That's Murf. Go to the Agora Console tab, or open console.agora.io in a new tab."]
     await apps.on_url(sid, "agora-console", "https://murf.ai/api/dashboard?x=1")      # same app: nothing new
     await apps.on_url(sid, "agora-console", "https://console.agora.io/agents")
     assert said[-1] == "Good. Open PizzaCo Hindi Bot, then the Models tab." and len(said) == 2

@@ -6,7 +6,6 @@ now." + the pointer again), right/wrong clicks on guide steps (with a green tick
 instant Murf clip), and the mouse resting on the right button ("Yes, that one. Click it.").
 """
 import asyncio
-import random
 import re
 import time
 
@@ -131,7 +130,19 @@ async def show_after_speaking(sid: str, target: str, why: str = "asked") -> None
 
 # ---------- 3. The customer clicked what we highlighted ----------
 
-ACKS = ["Yes, that one.", "That's it.", "Correct."]
+def next_after(step: dict | None, label: str) -> str:
+    """The guide's own next line after clicking `label` ("next_after": [["Agents|My Agents", "Now click PizzaCo
+    Hindi Bot."], ...]): a first-timer is walked through every click, right after it, without a model."""
+    got = _compact(label)
+    for pair in (step or {}).get("next_after") or []:
+        if len(pair) != 2:
+            continue
+        # Stricter than _matches: "Agents" must not match "Agent Studio" (a different click, a different next line).
+        for alt in pair[0].split("|"):
+            a = _compact(alt)
+            if a and (got == a or (len(a) >= 8 and a in got)):
+                return pair[1]
+    return ""
 _last_click: dict[str, float] = {}
 last_ack_at: dict[str, float] = {}
 
@@ -154,16 +165,23 @@ async def on_click(sid: str, target: str) -> None:
     from ..ws import hub
     from . import clips  # local import: avoid cycle
     await hub.publish(sid, "feedback", {"ok": True, "ts": now})
+    from . import expect  # local import: avoid cycle
     if voice.claim(sid, voice.P_REACT, "click"):
-        await voice.cut_in(sid)      # mid-sentence? stop at once (the page mutes it right away), then thank them
-        if not await clips.play(sid, "ok"):
-            await voice.say(sid, random.choice(ACKS), interrupt=True)
+        await voice.cut_in(sid)      # mid-sentence? stop at once (the page mutes it right away), then react
+        await expect.ack(sid)
 
     guide = await state.get_guide(sess)
     step = state.current_step(sess, guide)
+    line = next_after(step, target)
+    if line:
+        await voice.say_fast(sid, line)               # the guide knows what comes after this click: at once
+        return
     if step and _matches(target, step.get("target_text", "")) and \
             (step.get("success_text") or step.get("test_id") or step.get("check") or step.get("url_done")):
-        return  # the step's own check (watcher / tab address) confirms it and says what's next: one voice
+        # The step's own check (watcher / tab address) confirms it and says what's next: one voice. If it doesn't
+        # (the click only opened a panel), the AI still carries on instead of going quiet.
+        fire(expect.keep_going(sid, now, f"They clicked '{target}', the button you pointed at."))
+        return
     fire(_continue_after_click(sid, target))
 
 
@@ -179,11 +197,18 @@ async def _continue_after_click(sid: str, target: str) -> None:
         if f and f.get("text") != before:
             break
     from ..llm import brain  # local import: avoid cycle
-    note = (f"[Event] The customer just clicked '{target}', which you highlighted. They were already thanked. "
-            "Look at the screen now: in one short sentence give the next single instruction, and call instruct for it. "
-            "If this finished the current step, call mark_step_done first.")
-    await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
-                           who="click", priority=voice.P_REACT, started=started)   # the same moment as the thanks
+    from . import expect  # local import: avoid cycle
+    note = (f"[Event] The customer just clicked '{target}', which you highlighted. They already heard a short "
+            "reaction: don't thank or praise them again. Look at the screen now: in one short sentence give the next "
+            "single instruction, and call instruct for it. If this finished the current step, call mark_step_done first.")
+    expect._following.add(sid)
+    try:
+        said = await voice.say_stream(sid, brain.respond(sid, [{"role": "user", "content": note}], event=True),
+                                      who="click", priority=voice.P_REACT, started=started)   # same moment as the ack
+    finally:
+        expect._following.discard(sid)
+    if not said.strip():
+        fire(expect.keep_going(sid, started, f"They clicked '{target}', the button you pointed at.", wait=0.0))
 
 
 # ---------- 4. Any click: say at once whether it was the right one ----------
@@ -203,22 +228,35 @@ async def on_customer_click(sid: str, label: str, nav: bool) -> None:
     if not step:
         return
     now = time.time()
-    if _matches(label, step.get("target_text", "")):
+    line = next_after(step, label)
+    on_target = _matches(label, step.get("target_text", ""))
+    if on_target or line:
+        # The step's button, or a click on the way that the guide knows what comes after ("Agents" -> "Now click
+        # PizzaCo Hindi Bot."): react at once and say what's next, no need for them to say "I clicked it".
         if now - _fb_at.get(sid, 0) < 2:
             return
         _fb_at[sid] = now
         last_ack_at[sid] = now
         await state.add_event(sid, "click", f"Right click: '{label}'")
         from ..ws import hub
-        from . import clips  # local import: avoid cycle
+        from . import expect  # local import: avoid cycle
         await hub.publish(sid, "feedback", {"ok": True, "ts": now})
         if not voice.claim(sid, voice.P_REACT, "click"):
             return
         await voice.cut_in(sid)
-        if not await clips.play(sid, "ok"):
-            await voice.say(sid, random.choice(ACKS), interrupt=True)
+        await expect.ack(sid)
+        if line:
+            await voice.say_fast(sid, line)
+        else:
+            fire(expect.keep_going(sid, now, f"They clicked '{label}', the button for this step."))
         return
-    if _matches(label, step.get("ok_clicks", "")) or not nav:
+    if _matches(label, step.get("ok_clicks", "")):
+        # On the way there: no reaction now, but never leave them hanging if nothing follows.
+        from . import expect  # local import: avoid cycle
+        fire(expect.keep_going(sid, time.time(), f"They clicked '{label}' (on the way to this step's button).",
+                               wait=3.5))
+        return
+    if not nav:
         return
     from . import apps  # local import: avoid cycle
     if step.get("app") and apps.current(sid) not in (None, step["app"]):

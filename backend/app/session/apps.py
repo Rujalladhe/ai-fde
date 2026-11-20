@@ -55,6 +55,29 @@ def name_of(pack: dict, app_id: str) -> str:
     return next((a.get("name", app_id) for a in pack.get("apps") or [] if a["id"] == app_id), app_id)
 
 
+def go_line(sid: str, pack: dict, app_id: str) -> str:
+    """How to get to app_id, for someone who may not have it open at all (Rujal: "think like the person hasn't opened
+    anything yet"): its tab is open -> "Go to the Murf tab."; no tab for it -> "I don't see Murf open yet. Open murf.ai
+    in a new tab." (from the extension's list of open tabs; without it we can't tell, so both)."""
+    from . import actions  # local import: avoid cycle
+    app = next((a for a in pack.get("apps") or [] if a["id"] == app_id), {"id": app_id})
+    name, url = app.get("name", app_id), app.get("url", "")
+    if not url:
+        return f"Go to the {name} tab."
+    if not actions.tabs_known(sid):
+        return f"Go to the {name} tab, or open {url} in a new tab."
+    if actions.find_tab(sid, url):
+        return f"Go to the {name} tab."
+    return f"I don't see {name} open yet. Open {url} in a new tab."
+
+
+def is_open(sid: str, pack: dict, app_id: str) -> bool:
+    """Is there a tab for app_id? (True when we can't tell: no extension.)"""
+    from . import actions  # local import: avoid cycle
+    app = next((a for a in pack.get("apps") or [] if a["id"] == app_id), {})
+    return not app.get("url") or not actions.tabs_known(sid) or bool(actions.find_tab(sid, app["url"]))
+
+
 def current(sid: str) -> str | None:
     return (_last.get(sid) or {}).get("app")
 
@@ -91,7 +114,7 @@ async def seen(sid: str, app_id: str | None, source: str) -> None:
         await expect.mark_app_tab(sid, sess, step["app"])        # the tab to go to turns red in the tab strip
         if key in m["said"]:
             return
-        text = f"That's {here}. Go to the {need} tab."
+        text = f"That's {here}. {go_line(sid, pack, step['app'])}"
     else:
         from ..ws import hub
         await hub.publish(sid, "clear_tab", {"ts": time.time()})  # they're there: the red tab mark goes
