@@ -328,6 +328,13 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         if not _said_again(sess, user_text):         # Agora re-sends a turn it dropped: one line, not two
             await state.add_transcript(sid, "customer", user_text)
         voice.claim(sid, voice.P_FOLLOW, "answer")    # they spoke: slower remarks from before are out of date
+        if sess.get("kind", "help") == "help" and sess["mode"] != "done" and intents.wants_human(user_text):
+            # "I want real-person support" / "you're not able to assist me": the specialist is called at once, no
+            # model in between (Rujal: "as soon as the person says it, immediately call that person").
+            line = await _human_turn(sid, sess, user_text)
+            yield line
+            await state.add_transcript(sid, "ai", line)
+            return
         if not heard_voice:
             last_ai = next((l for l in reversed(sess.get("transcript") or []) if l["role"] == "ai"), None)
             known = intents.classify(user_text) in ("done", "wait", "confused", "where") or \
@@ -479,6 +486,16 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         await state.update(sid, {"focus_target": focus}, publish=False)
 
 
+async def _human_turn(sid: str, sess: dict, user_text: str) -> str:
+    """Call the specialist now (the On-call page rings while the line is being said); already called: say so."""
+    if sess["mode"] == "handoff":
+        return await intents.line("human_coming", sess.get("language"))
+    from ..ws import fire
+    fire(tools.run_tool(sid, "call_human", {"reason": f"Customer asked for a person: \"{user_text.strip()[:150]}\""}))
+    await state.add_event(sid, "human", f"🙋 They asked for a person (\"{user_text.strip()[:60]}\"): calling at once")
+    return await intents.line("human", sess.get("language"))
+
+
 def _base(code: str | None) -> str:
     return "en" if i18n.is_english(code) else (code or "en")
 
@@ -610,7 +627,7 @@ async def _with_docs(sid: str, sess: dict, user_text: str, messages: list[dict])
         return messages
     if not hits:
         return messages
-    block = " | ".join(f"{h['title']}: {h['text'][:350]}" for h in hits)
+    block = " | ".join(f"{h['title']}: {h['text'][:650]}" for h in hits)
     await state.add_event(sid, "rag", "📚 Matched help docs: " + ", ".join(h["title"] for h in hits))
     return _append_note(messages, f"[Help docs that match what they said (use only if relevant, in your own short "
                                   f"words): {block}]")
@@ -1014,7 +1031,6 @@ async def _apprentice_say(sid: str, sess: dict, messages: list[dict], extra: str
 # ---------------- Scripted fallback (no OpenAI key): deterministic, uses OCR + state only ----------------
 
 DONE_WORDS = re.compile(r"\b(done|did it|next|ok(ay)?|finished|ready|yes|saved|clicked)\b", re.I)
-HUMAN_WORDS = re.compile(r"\b(human|person|agent|someone|real people|specialist)\b", re.I)
 
 
 async def _scripted(sid: str, user_text: str, event: bool = False) -> AsyncIterator[str]:
@@ -1028,7 +1044,7 @@ async def _scripted(sid: str, user_text: str, event: bool = False) -> AsyncItera
     if pinpoint.pinpoint_request(user_text)[0] and sess.get("focus_target"):
         yield "I've put a border around it on your screen. Click it when you're ready."
         return
-    if HUMAN_WORDS.search(user_text or ""):
+    if intents.wants_human(user_text):   # (not the bare word "agent": an AI agent on Agora's console)
         yield "Of course. I'm bringing in a specialist, please stay on the call."
         await tools.run_tool(sid, "call_human", {"reason": "Customer asked for a person"})
         return

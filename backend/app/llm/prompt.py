@@ -148,7 +148,9 @@ async def build_parts(sid: str) -> tuple[str, str]:
         parts.append("You are WAITING for an expert's answer. If the customer talks, say you're still checking with the team, "
                      "and help with anything else meanwhile. Don't guess the answer.")
     elif mode == "handoff":
-        parts.append("A human specialist is being brought in. Keep the customer company briefly; don't start new steps.")
+        parts.append("A human specialist is being brought in. Until they join, stay with the customer and keep "
+                     "listening: answer what they ask and help with their screen as before (one action at a time). "
+                     "If they ask, the specialist is on the way. Don't call call_human again.")
     elif mode == "done":
         parts.append("The fix is done and checked; the report is ready. The call goes on: if they ask for anything "
                      "else (is it really saved/published, another task, a question about their screen), help exactly as "

@@ -54,6 +54,33 @@ def wants_visual(text: str) -> bool:
     return bool(_VISUAL.search(text or ""))
 
 
+# "I want real-person support" / "you are not able to assist me" / "insaan se baat karao": call the specialist at
+# once, without waiting for the model (Rujal: "as soon as the person says it, immediately call that person"). Not
+# the bare word "agent": on Agora's console that means an AI agent ("create an agent").
+_HUMAN = re.compile(
+    r"\b(real|actual|live|proper)[\s-]+(person|persons|people|human|humans|support|agent|executive)\b|"
+    r"\bhuman\s+(being|support|agent|help|assistance)\b|"
+    r"\b(talk|speak|connect|transfer|put)\w*\s+(me\s+)?(to|with|through\s+to)\s+(a\s+|an\s+|some\s+|your\s+)?"
+    r"(human|person|someone|somebody|specialist|representative|executive|engineer|expert|manager|team)\b|"
+    r"\b(want|need|get|call|bring)\s+(me\s+)?(a\s+|an\s+|some\s+|in\s+a\s+)?(human|person|specialist|representative)\b|"
+    r"\bsomeone\s+from\s+(your|the)\s+team\b|"
+    r"\b(you|you're|you\s+are|ai|it)\s*(are\s+|is\s+)?(not\s+able|unable|can'?t|cannot|couldn'?t|aren'?t\s+able|"
+    r"isn'?t\s+able|not\s+capable)\s+(of\s+)?(to\s+)?(help|assist|support|solv|fix|figur)\w*|"
+    r"\b(i'?m|i\s+am)\s+(not\s+able|unable)\s+to\s+(assist|help)\s+you\b|"   # said the other way round
+    r"\b(you're|you\s+are)\s+not\s+(helping|helpful|useful)\b|"
+    r"\b(insaan|insan|aadmi|banda|bande)\s+(se|ko)\b|\b(kisi|asli|real)\s+(insaan|insan|aadmi|bande|person)\b|"
+    r"\b(madad|help)\s+(nahi|nahin)\s+(kar\s*)?(pa|sak)|"
+    r"इंसान|किसी\s*व्यक्ति|असली\s*(व्यक्ति|आदमी)|मदद\s*नहीं\s*कर\s*(पा|सक)", re.I)
+_ASKS_IF_HUMAN = re.compile(r"\b(are|r)\s+(you|u)\s+(a\s+)?(real|human|person|bot|ai|robot)\b", re.I)
+
+
+def wants_human(text: str) -> bool:
+    """They asked for a real person, or said the AI can't help them: bring the specialist in now."""
+    t = text or ""
+    return bool(_HUMAN.search(t)) and not (_ASKS_IF_HUMAN.search(t) and not re.search(
+        r"\b(talk|speak|connect|transfer|want|need)\b", t, re.I))
+
+
 def words(text: str) -> int:
     return len((text or "").split())
 
@@ -95,6 +122,11 @@ LINES: dict[str, dict[str, str]] = {
     "pointing": {"en": "Okay, pointing at it now.", "hi": "ठीक है, ये देखिए, लाल गोले में।"},
     "confirm_again": {"en": "Is that the problem? Just say yes or no.", "hi": "क्या यही दिक्कत है? बस हाँ या ना बोलिए।"},
     "continue": {"en": "Let's continue.", "hi": "चलिए, आगे बढ़ते हैं।"},
+    "human": {"en": "Of course. I'm calling a specialist from our team right now. I'll stay with you and keep "
+                    "listening until they join.",
+              "hi": "जी, हमारी टीम के एक्सपर्ट को अभी कॉल किया जा रहा है। जब तक वो जुड़ते नहीं, मैं यहीं हूँ।"},
+    "human_coming": {"en": "The specialist is already on the way. I'm right here with you until they join.",
+                     "hi": "एक्सपर्ट आ रहे हैं। जब तक वो जुड़ते नहीं, मैं यहीं हूँ।"},
 }
 
 
