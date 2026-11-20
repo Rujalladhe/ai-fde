@@ -17,7 +17,7 @@ start() {      # a new quick tunnel to localhost:$PORT; sets URL and PID
   PID=$!
   URL=""
   for _ in $(seq 1 30); do
-    URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$log" | head -1 || true)
+    URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$log" | grep -v '^https://api\.' | head -1 || true)
     [ -n "$URL" ] && return 0
     sleep 1
   done
