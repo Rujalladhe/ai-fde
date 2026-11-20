@@ -46,11 +46,11 @@ export default function Login() {
 }
 
 /** The sign-in / create-account form with the test account (used by /login and the landing page). */
-export function SignInCard({ next = "/onboarding", initialMode = "in", autoFocus = true }:
-                           { next?: string; initialMode?: "in" | "up"; autoFocus?: boolean }) {
+export function SignInCard({ next = "/onboarding", initialMode = "in", autoFocus = true, initialUsername = "" }:
+                           { next?: string; initialMode?: "in" | "up"; autoFocus?: boolean; initialUsername?: string }) {
   const nav = useNavigate();
   const [mode, setMode] = useState<"in" | "up">(initialMode);
-  const [username, setUsername] = useState("");
+  const [username, setUsername] = useState(initialUsername);
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
