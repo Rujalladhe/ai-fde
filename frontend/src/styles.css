@@ -192,6 +192,11 @@ blockquote { margin: 0 0 16px; padding: 12px 16px; border-left: 4px solid var(--
 .timeline { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; max-height: 40vh; overflow: auto; }
 .timeline li { display: grid; grid-template-columns: 96px 1fr; gap: 8px; align-items: center; font-size: 13px; }
 .timeline img, .timeline .noimg { width: 96px; height: 60px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+.doubts { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; max-height: 30vh; overflow: auto; }
+.doubts li { line-height: 1.35; }
+.doubts li.asked { font-weight: 600; }
+.doubts li.skipped { opacity: 0.55; }
+.doubts li .small-btn { margin-left: 6px; padding: 1px 8px; font-size: 11px; }
 .timeline .noimg { display: grid; place-items: center; color: var(--muted); font-size: 11px; }
 .draftstep { display: grid; grid-template-columns: minmax(0, 260px) 1fr; gap: 12px; }
 .draftstep img { width: 100%; border-radius: 8px; border: 1px solid var(--line); }

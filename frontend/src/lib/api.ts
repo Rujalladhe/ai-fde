@@ -48,7 +48,7 @@ export type Step = {
   target_text?: string; success_text?: string; test_id?: string; mistakes?: { pattern: string; say: string }[];
   screenshot_id?: string; page_text?: string; why?: string;
 };
-export type Guide = { _id: string; pack_id: string; type: "setup" | "fix" | "tour"; title: string; steps: Step[]; done_message?: string; keywords?: string; account_id?: string };
+export type Guide = { _id: string; pack_id: string; type: "setup" | "fix" | "tour"; title: string; steps: Step[]; done_message?: string; keywords?: string; account_id?: string; knowledge?: Fact[] };
 export type Expert = { topic: string; name: string; channel: string; handle: string };
 export type Pack = {
   _id: string; name: string; description: string; product_url: string; screen_only: boolean;
@@ -67,7 +67,7 @@ export type Session = {
   human_joined: boolean; expert: any;
   usage?: { calls: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number };
   kind?: "help" | "teach"; language?: string;
-  teach?: { title: string; status: "recording" | "drafting" | "draft" | "published" | "failed"; run_id: string | null; guide_id?: string; error?: string } | null;
+  teach?: { title: string; status: "recording" | "questions" | "drafting" | "draft" | "published" | "failed"; run_id: string | null; guide_id?: string; error?: string; doubts?: Doubt[] } | null;
   returning?: { calls: number; last_topic: string; last_outcome: string; note: string; language: string } | null;
   /** Someone else's voice is playing in the call (the customer's own bot, or a Murf voice sample): the AI is quiet. */
   listening?: { active: boolean; what: "bot" | "sample"; name: string; reason?: string; since: number; until: number } | null;
@@ -89,7 +89,14 @@ export type AgentRun = {
   log: { ts: number; node: string; status: string; detail: string }[]; usage?: { calls?: number; input_tokens?: number; output_tokens?: number };
   started_at: number; finished_at: number | null; result?: any;
 };
-export type TeachAction = { id: string; n: number; ts: number; kind: "click" | "input" | "mark"; label: string; value: string; field: string; has_screen: boolean; image: string | null };
+export type TeachAction = { id: string; n: number; ts: number; kind: "click" | "input" | "mark"; label: string; value: string; field: string; has_screen: boolean; image: string | null; explore?: string };
+/** Teach mode: something the AI doesn't understand yet, and asks the expert (learn/curious.py). */
+export type Doubt = {
+  id: string; q: string; kind: "explain" | "show"; about_n: number | null; status: "open" | "asked" | "answered" | "skipped";
+  asks: number; asked_ts: number; answer: string; follow_of: string | null; ts: number;
+};
+/** Teach mode: what the expert explained, kept as a fact the AI can answer customers with. */
+export type Fact = { topic: string; text: string };
 export type Lesson = {
   _id: string; pack_id: string; guide_id: string | null; session_id: string; status: "pending" | "applied" | "dismissed";
   kind: "hint" | "mistake" | "faq" | "product_note"; step_index: number | null; title: string; proposal: string;

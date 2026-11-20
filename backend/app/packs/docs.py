@@ -36,8 +36,8 @@ def chunk(text: str, size: int = 900) -> list[str]:
     return out
 
 
-async def add_document(pack_id: str, title: str, text: str) -> int:
-    doc_id = secrets.token_hex(4)
+async def add_document(pack_id: str, title: str, text: str, doc_id: str | None = None) -> int:
+    doc_id = doc_id or secrets.token_hex(4)
     chunks = chunk(text)
     if chunks:
         await get_db().doc_chunks.insert_many(

@@ -50,12 +50,20 @@ class StepDraft(BaseModel):
                                      "(what it's for, when they'd use it). One short sentence; empty if unknown")
 
 
+class Fact(BaseModel):
+    topic: str = Field(description="The thing's name as shown on screen, e.g. 'Compact layout'")
+    text: str = Field(description="What it is, what it's for, when a customer would use it: the expert's explanation, "
+                                  "1-3 sentences")
+
+
 class GuideDraft(BaseModel):
     title: str
     type: Literal["setup", "fix", "tour"]
     keywords: str = Field(description="Words a customer might say when they need this guide")
     done_message: str = Field(description="What the AI says at the end, one sentence")
     steps: list[StepDraft]
+    knowledge: list[Fact] = Field(default_factory=list, description="What the expert explained (answers to the "
+                                  "apprentice's questions): facts the AI can answer customers with. Empty if none")
 
 
 class LearnState(TypedDict, total=False):
@@ -64,6 +72,7 @@ class LearnState(TypedDict, total=False):
     pack: dict
     actions: list[dict]          # compact: no images
     narration: list[dict]
+    qa: list[dict]               # the apprentice's questions and the expert's answers (learn/curious.py)
     draft: dict
     issues: list[str]
     warnings: list[str]
@@ -177,9 +186,13 @@ def _valid_regex(p: str) -> bool:
 async def _timeline_content(state: LearnState, actions: dict[int, dict]) -> list:
     """Text + screenshots for Claude: one block per action."""
     by_n = align_narration(list(actions.values()), state.get("narration", []))
+    qa = state.get("qa") or []
+    qa_text = "\n".join(f"- Q: {d['q']}" + (f" (asked at action {d['about_n']})" if d.get("about_n") else "")
+                        + f"\n  A: {d['answer']}" for d in qa) or "(none)"
     content: list = [{"type": "text", "text": (
         f"An expert demonstrated a task in the product '{state['pack'].get('name', '')}'. "
         f"The admin called it: '{state.get('title_hint') or '(no title given)'}'.\n"
+        f"WHAT THE EXPERT EXPLAINED (the apprentice's questions and the expert's answers):\n{qa_text}\n\n"
         f"Narration before the first action: {' '.join(by_n.get(0, [])) or '(none)'}\n"
         "Below is every action, in order, with the screen BEFORE it (the clicked element is circled in red when found).")}]
     imgs = 0
@@ -188,6 +201,9 @@ async def _timeline_content(state: LearnState, actions: dict[int, dict]) -> list
         said = " ".join(by_n.get(n, [])) or "(nothing)"
         what = {"click": f"clicked '{a['label']}'", "input": f"typed '{a['value']}' into the field '{a['field'] or a['label']}'",
                 "mark": "marked a step boundary (no click recorded)"}[a["kind"]]
+        if a.get("explore"):
+            what += (f" [probably SHOWN because the apprentice asked to see something ({a['explore'][:120]}), "
+                     "not necessarily a step of the task]")
         content.append({"type": "text", "text": (
             f"\n--- Action {n}: the expert {what}\nThe expert said: {said}\n"
             f"Text on screen before: {' | '.join(_ocr_lines(a.get('before_frame'), 45)) or '(no screen)'}\n"
@@ -220,7 +236,12 @@ Rules:
 - type: 'setup' (first-time setup), 'fix' (solve a problem) or 'tour' (show a new feature).
 - Use the expert's words and reasons; customers trust "why" more than "what". Put the reason in `why`, especially
   the expert's answers to the apprentice's questions ("what is this for?", "when would a customer use it?").
-- A 'tour' explains a feature: every step should have a `why`."""
+- A 'tour' explains a feature: every step should have a `why`.
+- Actions marked "probably SHOWN because the apprentice asked" are the expert answering a question: make one a step
+  only if the narration says it's part of the task.
+- knowledge: everything the expert EXPLAINED (the Q&A and the narration), as facts the AI can answer customers with:
+  one per thing, topic = its name on screen, text = what it is, what it's for, when a customer would use it, in the
+  expert's words. Never invent; leave it empty if nothing was explained."""
 
 
 # ---------------- graph ----------------
@@ -233,15 +254,20 @@ def build(run: dict):
         actions = []
         for r in rows:
             actions.append({"id": r["_id"], "n": r["n"], "ts": r["ts"], "kind": r["kind"], "label": r["label"],
-                            "value": r.get("value", ""), "field": r.get("field", ""),
+                            "value": r.get("value", ""), "field": r.get("field", ""), "explore": r.get("explore") or "",
                             "before_frame": _strip(r.get("before")), "after_frame": _strip(r.get("after"))})
         sess = await db.sessions.find_one({"_id": sid})
-        narration = [l for l in (sess or {}).get("transcript", []) if l["role"] in ("expert", "customer")]
+        # What the expert said, and the apprentice's questions (so the answers make sense next to them).
+        narration = [l if l["role"] != "ai" else {**l, "text": f"(Apprentice asked: {l['text']})"}
+                     for l in (sess or {}).get("transcript", [])
+                     if l["role"] in ("expert", "customer") or (l["role"] == "ai" and "?" in l["text"])]
+        qa = [d for d in ((sess or {}).get("teach") or {}).get("doubts") or []
+              if d.get("status") == "answered" and d.get("answer")]
         pack = await db.packs.find_one({"_id": (sess or {}).get("pack_id")}) or {}
         if not actions:
             raise llm.AgentError("Nothing was recorded: no clicks and no marked steps.")
-        return {"actions": actions, "narration": narration, "pack": pack, "rounds": 0,
-                "_detail": f"{len(actions)} actions, {len(narration)} spoken lines"}
+        return {"actions": actions, "narration": narration, "qa": qa, "pack": pack, "rounds": 0,
+                "_detail": f"{len(actions)} actions, {len(narration)} spoken lines, {len(qa)} answers"}
 
     async def writer(state: LearnState):
         acts = {a["n"]: a for a in state["actions"]}
@@ -270,8 +296,9 @@ def build(run: dict):
                   "\n\nThe real screen text per action:\n" + "\n".join(lines) +
                   "\n\nReturn the corrected guide. Fix only what's flagged; copy texts exactly from the screen text. "
                   "If no text proves a step worked, leave success_text empty.")
-        draft = await llm.ask(GuideDraft, WRITER_SYSTEM, prompt, run=run)
-        return {"draft": draft.model_dump(), "rounds": state.get("rounds", 0) + 1,
+        fixed = (await llm.ask(GuideDraft, WRITER_SYSTEM, prompt, run=run)).model_dump()
+        fixed["knowledge"] = fixed.get("knowledge") or state["draft"].get("knowledge") or []   # it fixes steps only
+        return {"draft": fixed, "rounds": state.get("rounds", 0) + 1,
                 "_detail": f"Round {state.get('rounds', 0) + 1}: fixed {len(state['issues'])} problem(s)"}
 
     async def librarian(state: LearnState):

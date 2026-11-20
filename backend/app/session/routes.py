@@ -171,6 +171,9 @@ async def agent_start(sid: str, face: bool | None = None):
     await state.add_event(sid, "agent", f"AI joined the meeting ({lang})")
     if sess.get("kind") != "teach":
         watcher.start(sid)
+    else:
+        from ..learn import curious  # local import: avoid cycle
+        curious.start(sid)          # the apprentice asks its questions in the expert's pauses
     return {"agent_id": agent_id}
 
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { IAgoraRTCRemoteUser } from "agora-rtc-sdk-ng";
-import { api, Guide, Pack, Step, TeachAction } from "../lib/api";
+import { IAgoraRTCRemoteUser, IRemoteAudioTrack } from "agora-rtc-sdk-ng";
+import { api, Doubt, Fact, Guide, Pack, Step, TeachAction } from "../lib/api";
 import { Call, joinCall, leaveCall, startScreen, stopScreen } from "../lib/agora";
 import { startFrameCapture } from "../lib/frames";
 import { useSession } from "../lib/useSession";
@@ -29,8 +29,10 @@ export function TeachStart() {
       <header className="row between"><h1>Teach the AI a task</h1><Link to="/">← Home</Link></header>
       <section className="card stack">
         <p>Do the task once while sharing your screen and talking through it. The AI watches every click, reads the
-          screen, and listens. Then a team of agents writes a step-by-step guide, checks every step against the real
-          screen, and gives it to you to approve. From then on, the AI can teach that task to every customer, in any language.</p>
+          screen, and listens, and like a new colleague it asks about whatever it doesn't understand yet (what is this
+          for? can you show me Settings?) until it has no doubts left. Then a team of agents writes a step-by-step
+          guide from your screens and your answers, checks every step against the real screen, and gives it to you to
+          approve. From then on, the AI can teach that task to every customer, in any language.</p>
         <label>Product<select value={packId} onChange={(e) => setPackId(e.target.value)}>
           {packs.map((p) => <option key={p._id} value={p._id}>{p.name}</option>)}</select></label>
         <label>What are you going to show? <input value={title} placeholder="e.g. Set up recurring invoices" onChange={(e) => setTitle(e.target.value)} /></label>
@@ -53,6 +55,8 @@ export default function Teach() {
   const [aiSpeaking, setAiSpeaking] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const aiTrack = useRef<IRemoteAudioTrack | null>(null);
+  useTalkReporter(sid, call, aiTrack, joined);
 
   useEffect(() => {   // pair the extension with this session, so it records clicks on the product tab
     const announce = () => window.postMessage({ source: "implementai-page", type: "pair", sid }, location.origin);
@@ -63,7 +67,10 @@ export default function Teach() {
   useEffect(() => () => { stopFrames.current?.(); leaveCall(call.current); }, []);
 
   const onUser = (u: IAgoraRTCRemoteUser, kind: string, on: boolean) => {
-    if (call.current && u.uid === call.current.info.agent_uid && kind === "audio") setAiSpeaking(on);
+    if (call.current && u.uid === call.current.info.agent_uid && kind === "audio") {
+      setAiSpeaking(on);
+      aiTrack.current = on ? u.audioTrack || null : null;
+    }
   };
 
   async function join() {
@@ -92,19 +99,36 @@ export default function Teach() {
   async function mark() {
     await api(`/api/teach/${sid}/mark`, { method: "POST", json: {} }).catch((e) => setError(e.message));
   }
-  async function finish() {
+  async function leave() {
+    if (sharing) await unshare();
+    await api(`/api/sessions/${sid}/agent/stop`, { method: "POST" }).catch(() => {});
+    await leaveCall(call.current); call.current = null; setJoined(false);
+  }
+  /** Finish: if the AI still has questions it asks them first (status "questions", the call stays on); otherwise,
+   *  or with skip (the "Write the guide now" button), the guide gets written. */
+  async function finish(skip = false) {
     setError(""); setBusy(true);
     try {
-      await api(`/api/teach/${sid}/finish`, { method: "POST" });
-      if (sharing) await unshare();
-      await api(`/api/sessions/${sid}/agent/stop`, { method: "POST" }).catch(() => {});
-      await leaveCall(call.current); call.current = null; setJoined(false);
+      const r = await api<{ status: string }>(`/api/teach/${sid}/finish`, { method: "POST", json: { skip_questions: skip } });
+      if (r.status === "drafting" && !skip) await leave();
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   }
+  const status = session?.teach?.status || "recording";
+  const prevStatus = useRef(status);
+  useEffect(() => {   // the questions are done (or skipped): let the AI finish its last line, then hang up
+    const was = prevStatus.current;
+    prevStatus.current = status;
+    if (was === "questions" && status === "drafting" && call.current) {
+      const t = window.setTimeout(() => { void leave(); }, 4500);
+      return () => window.clearTimeout(t);
+    }
+  }, [status]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!session) return <div className="page center muted">Loading…</div>;
-  const status = session.teach?.status || "recording";
   const learnRun = runs.find((r) => r.graph === "learn");
+  const doubts = session.teach?.doubts || [];
+  const left = doubts.filter((d) => d.status === "open" || (d.status === "asked" && d.asks < 2)).length;
+  const live = status === "recording" || status === "questions";
 
   return (
     <div className="meet">
@@ -116,19 +140,22 @@ export default function Teach() {
             🖱 Click recorder {pointerConnected ? "on" : "off"}
           </span>
           {status === "recording" && <span className="badge live">● Recording</span>}
+          {status === "questions" && <span className="badge live">❓ AI asking its questions</span>}
           <LangPicker sid={sid} value={session.language} onError={setError} />
         </div>
       </header>
 
       <main className="stage">
-        {status === "recording" && (!joined ? (
+        {live && (!joined ? (
           <div className="lobby card">
             <h1>Show the AI how it's done</h1>
             <ol className="howto">
-              <li>Join the call: the AI joins as your apprentice.</li>
+              <li>Join the call: the AI joins as your apprentice and first asks what this is for.</li>
               <li>Share the product tab, and do the task once.</li>
-              <li>Say out loud what you're doing and <b>why</b> ("the sender must use the verified domain…").</li>
-              <li>Press <b>Finish teaching</b>. A team of agents writes the guide for you to approve.</li>
+              <li>Say out loud what you're doing and <b>why</b> ("the sender must use the verified domain…").
+                When you pause, the AI asks what it doesn't get yet ("what is Compact for?", "can you open Settings?").</li>
+              <li>Press <b>Finish teaching</b>. The AI asks what's still unclear, then a team of agents writes the
+                guide for you to approve.</li>
             </ol>
             <button className="primary big" onClick={join} disabled={busy}>{busy ? "Joining…" : "Join and start teaching"}</button>
             {!pointerConnected && <p className="muted small">Clicks are recorded by the ImplementAI extension. Without it,
@@ -138,20 +165,24 @@ export default function Teach() {
           <div className="call-area">
             <div className={`avatar ${aiSpeaking ? "speaking" : ""}`}>
               <div className="orb learning" />
-              <div>{session.agent_id ? (aiSpeaking ? "AI is asking…" : "AI is watching and listening") : "AI not in the call (recording still works)"}</div>
+              <div>{session.agent_id ? (aiSpeaking ? "AI is asking…" : status === "questions"
+                ? `AI is listening: ${left} question${left === 1 ? "" : "s"} left` : "AI is watching and listening")
+                : "AI not in the call (recording still works)"}</div>
             </div>
             <div className="controls">
               {!sharing ? <button className="primary" onClick={share}>🖥 Share screen</button>
                 : <button onClick={unshare}>Stop sharing</button>}
               <button onClick={mark} title="Use this if the extension isn't recording clicks">📸 Mark step</button>
-              <button className="primary" onClick={finish} disabled={busy || actions.length === 0}>✅ Finish teaching ({actions.length} actions)</button>
+              {status === "recording"
+                ? <button className="primary" onClick={() => finish()} disabled={busy || actions.length === 0}>✅ Finish teaching ({actions.length} actions)</button>
+                : <button className="primary" onClick={() => finish(true)} disabled={busy}>✍️ Write the guide now</button>}
             </div>
             {!sharing && <div className="hint">Share the product tab so the AI can see the screen before and after each click.</div>}
           </div>
         ))}
 
-        {status === "recording" && joined === false && actions.length > 0 && (
-          <button className="primary" onClick={finish} disabled={busy}>✅ Finish teaching ({actions.length} actions)</button>
+        {live && joined === false && actions.length > 0 && (
+          <button className="primary" onClick={() => finish(true)} disabled={busy}>✅ Finish teaching ({actions.length} actions)</button>
         )}
 
         {(status === "drafting" || status === "failed") && (
@@ -159,7 +190,7 @@ export default function Teach() {
             {learnRun ? <AgentGraph run={learnRun} /> : <div className="muted">Starting the learning team…</div>}
             {status === "failed" && (
               <div className="row">
-                <button className="primary" onClick={finish}>Try again</button>
+                <button className="primary" onClick={() => finish(true)}>Try again</button>
                 <button onClick={() => api(`/api/teach/${sid}/resume`, { method: "POST" })}>Record more</button>
               </div>
             )}
@@ -183,6 +214,12 @@ export default function Teach() {
       </main>
 
       <aside className="side">
+        {doubts.length > 0 && (
+          <section>
+            <h3>The AI's questions {left > 0 && <span className="badge">{left} open</span>}</h3>
+            <Doubts sid={sid} doubts={doubts} />
+          </section>
+        )}
         <section>
           <h3>What the AI saw you do</h3>
           <Timeline actions={actions} />
@@ -196,6 +233,59 @@ export default function Teach() {
   );
 }
 
+/** What the AI still wants to know, what it asked, and what it learned. Skip = "doesn't matter, don't ask". */
+function Doubts({ sid, doubts }: { sid: string; doubts: Doubt[] }) {
+  const order = { asked: 0, open: 1, answered: 2, skipped: 3 } as const;
+  const rows = [...doubts].sort((a, b) => order[a.status] - order[b.status] || a.ts - b.ts);
+  return (
+    <ul className="doubts small">
+      {rows.map((d) => (
+        <li key={d.id} className={`doubt ${d.status}`}>
+          <span aria-hidden>{{ open: "•", asked: "❓", answered: "✓", skipped: "–" }[d.status]}</span>{" "}
+          <span style={d.status === "skipped" ? { textDecoration: "line-through" } : undefined}>{d.q}</span>
+          {d.status === "answered" && d.answer && <div className="muted">→ {d.answer}</div>}
+          {(d.status === "open" || d.status === "asked") && (
+            <button className="small-btn" onClick={() => api(`/api/teach/${sid}/doubts/${d.id}/skip`, { method: "POST" })}>Skip</button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Who is talking (the expert's mic, the AI's voice), for the server: the AI asks only in the expert's pauses,
+ *  never over them (POST /talk, like the meeting page; without it the server can only guess from the transcript). */
+function useTalkReporter(sid: string, call: { current: Call | null }, aiTrack: { current: IRemoteAudioTrack | null }, on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    type Sp = { talking: boolean; loudSince: number; lastLoud: number; start: number };
+    const me: Sp = { talking: false, loudSince: 0, lastLoud: 0, start: 0 };
+    const ai: Sp = { talking: false, loudSince: 0, lastLoud: 0, start: 0 };
+    const send = (who: string, talking: boolean, ms = 0) =>
+      fetch(`/api/sessions/${sid}/talk`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ who, talking, ms: Math.round(ms) }) }).catch(() => {});
+    const step = (who: string, sp: Sp, loud: boolean, minMs: number, now: number) => {
+      if (loud) {
+        if (!sp.loudSince) sp.loudSince = now;
+        sp.lastLoud = now;
+        if (!sp.talking && now - sp.loudSince >= minMs) { sp.talking = true; sp.start = sp.loudSince; void send(who, true); }
+      } else {
+        sp.loudSince = 0;
+        if (sp.talking && now - sp.lastLoud > 700) { sp.talking = false; void send(who, false, sp.lastLoud - sp.start); }
+      }
+    };
+    const t = window.setInterval(() => {
+      const now = Date.now();
+      let mine = 0, its = 0;
+      try { mine = call.current?.mic?.getVolumeLevel() ?? 0; } catch {}
+      try { its = aiTrack.current?.getVolumeLevel() ?? 0; } catch {}
+      step("ai", ai, its > 0.03, 150, now);
+      step("customer", me, mine > 0.05 && !ai.talking, 200, now);   // (its own voice through the speakers isn't them)
+    }, 50);
+    return () => { window.clearInterval(t); if (me.talking) void send("customer", false); };
+  }, [sid, on]);   // eslint-disable-line react-hooks/exhaustive-deps
+}
+
 function Timeline({ actions }: { actions: TeachAction[] }) {
   if (!actions.length) return <div className="muted small">Your clicks will appear here as you work.</div>;
   return (
@@ -206,6 +296,7 @@ function Timeline({ actions }: { actions: TeachAction[] }) {
           <div>
             <b>{a.n}.</b> {a.kind === "click" ? <>Clicked <q>{a.label}</q></> : a.kind === "input"
               ? <>Typed <q>{a.value}</q> in <q>{a.field || a.label}</q></> : <>Marked a step</>}
+            {a.explore && <span className="small muted" title={a.explore}> · shown because the AI asked</span>}
           </div>
         </li>
       ))}
@@ -214,7 +305,7 @@ function Timeline({ actions }: { actions: TeachAction[] }) {
 }
 
 type DraftStep = Step & { image?: string | null; source_action?: number; action_id?: string | null };
-type Draft = { guide: Omit<Guide, "_id" | "pack_id" | "steps"> & { steps: DraftStep[] }; warnings: string[] };
+type Draft = { guide: Omit<Guide, "_id" | "pack_id" | "steps"> & { steps: DraftStep[]; knowledge?: Fact[] }; warnings: string[] };
 
 function DraftEditor({ sid, run }: { sid: string; run?: import("../lib/api").AgentRun }) {
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -227,6 +318,10 @@ function DraftEditor({ sid, run }: { sid: string; run?: import("../lib/api").Age
   const setStep = (i: number, k: keyof Step, v: string) =>
     setDraft({ ...draft, guide: { ...g, steps: g.steps.map((s, j) => (j === i ? { ...s, [k]: v } : s)) } });
   const remove = (i: number) => setDraft({ ...draft, guide: { ...g, steps: g.steps.filter((_, j) => j !== i) } });
+  const facts = g.knowledge || [];
+  const setFact = (i: number, k: keyof Fact, v: string) =>
+    setDraft({ ...draft, guide: { ...g, knowledge: facts.map((f, j) => (j === i ? { ...f, [k]: v } : f)) } });
+  const removeFact = (i: number) => setDraft({ ...draft, guide: { ...g, knowledge: facts.filter((_, j) => j !== i) } });
 
   async function publish() {
     setSaving(true); setError("");
@@ -271,6 +366,21 @@ function DraftEditor({ sid, run }: { sid: string; run?: import("../lib/api").Age
           </fieldset>
         ))}
         <label>What the AI says at the end<input value={g.done_message || ""} onChange={(e) => set("done_message", e.target.value)} /></label>
+        {facts.length > 0 && (
+          <fieldset className="stepbox">
+            <legend>What the AI learned from your answers ({facts.length})</legend>
+            <p className="small muted">Goes into the product's help docs, so the AI can answer customers' "what is…?" questions.</p>
+            {facts.map((f, i) => (
+              <div key={i} className="stack">
+                <div className="row">
+                  <input aria-label="Topic" className="grow" value={f.topic} onChange={(e) => setFact(i, "topic", e.target.value)} />
+                  <button className="danger small-btn" onClick={() => removeFact(i)}>Remove</button>
+                </div>
+                <textarea aria-label="What it is and what it's for" rows={2} value={f.text} onChange={(e) => setFact(i, "text", e.target.value)} />
+              </div>
+            ))}
+          </fieldset>
+        )}
         <div className="row">
           <button className="primary" onClick={publish} disabled={saving || !g.steps.length}>{saving ? "Publishing…" : "Approve and publish"}</button>
           <button onClick={() => api(`/api/teach/${sid}/resume`, { method: "POST" })}>Record more</button>

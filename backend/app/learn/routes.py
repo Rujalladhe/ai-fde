@@ -8,10 +8,11 @@ from pydantic import BaseModel
 
 from ..agents import learn, llm, reflect
 from ..db import get_db
+from ..packs import docs
 from ..packs.routes import GuideIn, _slug
 from ..session import state
-from ..ws import fire, hub
-from . import recorder
+from ..ws import fire
+from . import curious, recorder
 
 router = APIRouter(tags=["learning"])
 
@@ -37,6 +38,10 @@ class PublishIn(BaseModel):
     guide: GuideIn
 
 
+class FinishIn(BaseModel):
+    skip_questions: bool = False      # write the guide now, without the AI's remaining questions
+
+
 async def _teach(sid: str) -> dict:
     s = await state.get_session(sid)
     if not s or s.get("kind") != "teach":
@@ -46,10 +51,16 @@ async def _teach(sid: str) -> dict:
 
 @router.post("/api/teach")
 async def create_teach(body: TeachIn):
-    if not await get_db().packs.find_one({"_id": body.pack_id}):
+    db = get_db()
+    pack = await db.packs.find_one({"_id": body.pack_id})
+    if not pack:
         raise HTTPException(404, "pack not found")
+    # A product the AI knows nothing about yet: first it asks what the product itself is.
+    new_product = not (pack.get("context") or "").strip() and not await db.guides.count_documents(
+        {"pack_id": body.pack_id, "generated": {"$ne": True}})
     sess = await state.create_session(body.pack_id, body.expert_name or "Expert", None, None, kind="teach",
-                                      teach={"title": body.title, "status": "recording", "run_id": None})
+                                      teach={"title": body.title, "status": "recording", "run_id": None,
+                                             "doubts": curious.seed(pack, body.title, new_product)})
     await state.add_event(sess["_id"], "session", f"Teach session: {body.title or 'new guide'}")
     return state.public(sess)
 
@@ -87,25 +98,36 @@ async def action_jpg(action_id: str):
 
 
 @router.post("/api/teach/{sid}/finish")
-async def finish_teach(sid: str):
-    """Stop recording and start the learning team (runs in the background; progress arrives over the WebSocket)."""
+async def finish_teach(sid: str, body: FinishIn | None = None):
+    """The demo is done. If the AI (in the call) still has questions, it asks them first, one by one, then writes
+    (status 'questions'); otherwise the learning team starts now (in the background; progress over the WebSocket)."""
     sess = await _teach(sid)
     if not llm.enabled():
         raise HTTPException(503, "Learning needs Claude: set ANTHROPIC_API_KEY.")
-    if (sess.get("teach") or {}).get("status") == "drafting":
+    status = (sess.get("teach") or {}).get("status")
+    if status == "drafting":
         return {"status": "drafting"}
     if not await get_db().teach_actions.count_documents({"session_id": sid}):
         raise HTTPException(409, "Nothing recorded yet: click through the task (or press Mark step) first.")
-    await state.update(sid, {"teach.status": "drafting"})
-
-    async def go():
-        try:
-            await learn.run_learning(sid, (sess.get("teach") or {}).get("title", ""))
-        except Exception:
-            pass   # shown on the failed node and in teach.status
-        await hub.publish(sid, "state", state.public(await state.get_session(sid)))
-    fire(go())
+    doubts = (sess.get("teach") or {}).get("doubts") or []
+    skip = bool(body and body.skip_questions)
+    if not skip and status == "recording" and sess.get("agent_id") and any(curious.pending(d) for d in doubts):
+        n = await curious.begin_round(sid)
+        return {"status": "questions", "questions": n}
+    if status == "questions":
+        await curious.skip(sid)
+        await curious.wrap_up(sid, curious.SKIP_LINE if skip else None)
+    else:
+        await curious.write_guide(sid)
     return {"status": "drafting"}
+
+
+@router.post("/api/teach/{sid}/doubts/{did}/skip")
+async def skip_doubt(sid: str, did: str):
+    """The expert doesn't want to answer this one (or it doesn't matter)."""
+    await _teach(sid)
+    await curious.skip(sid, did)
+    return {"ok": True}
 
 
 @router.post("/api/teach/{sid}/resume")
@@ -129,6 +151,7 @@ async def publish(sid: str, body: PublishIn):
     sess = await _teach(sid)
     db = get_db()
     g = body.guide.model_dump()
+    g["knowledge"] = [k for k in g.get("knowledge") or [] if (k.get("topic") or "").strip() and (k.get("text") or "").strip()]
     d = await db.guide_drafts.find_one({"_id": sid}) or {}
     drafted = (d.get("guide") or {}).get("steps", [])
     for i, st in enumerate(g["steps"]):       # attach the expert's screenshot to each step
@@ -142,9 +165,28 @@ async def publish(sid: str, body: PublishIn):
     doc = {"_id": gid, "pack_id": sess["pack_id"], **g, "learned_from": sid}
     await db.guides.replace_one({"_id": gid}, doc, upsert=True)
     await db.guide_drafts.update_one({"_id": sid}, {"$set": {"status": "published", "guide_id": gid}})
+    await _publish_knowledge(sess, g)
     await state.update(sid, {"teach.status": "published", "teach.guide_id": gid})
     await state.add_event(sid, "guide", f"Published guide: {g['title']}")
     return {"guide_id": gid}
+
+
+async def _publish_knowledge(sess: dict, g: dict) -> None:
+    """What the expert explained (Q&A: what things are, what they're for) becomes a help document of the pack, so any
+    customer call finds it ("what is Compact?") through the same doc search as the uploaded docs. Re-publishing
+    replaces it."""
+    db = get_db()
+    doc_id = f"teach-{sess['_id']}"
+    await db.doc_chunks.delete_many({"doc_id": doc_id})
+    await db.packs.update_one({"_id": sess["pack_id"]}, {"$pull": {"docs": {"id": doc_id}}})
+    facts = g.get("knowledge") or []
+    if not facts:
+        return
+    text = "\n\n".join(f"{k['topic'].strip()}: {k['text'].strip()}" for k in facts)
+    n = await docs.add_document(sess["pack_id"], f"Learned from {sess['customer_name']}: {g['title']}", text,
+                                doc_id=doc_id)
+    await state.add_event(sess["_id"], "guide", f"{len(facts)} thing(s) the expert explained are now in the help docs "
+                                               f"({n} part(s))")
 
 
 # ---------------- what the AI learned ----------------

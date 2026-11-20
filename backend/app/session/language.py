@@ -23,8 +23,16 @@ async def greeting(sess: dict) -> str:
     name = sess["customer_name"]
     guide = await get_db().guides.find_one({"_id": sess["guide_id"]}) if sess.get("guide_id") else None
     if sess.get("kind") == "teach":
-        text = (f"Hi {name}, I'm ready to learn. Share your screen, then do the task once, step by step, and say "
-                "out loud what you're doing and why. I'll watch, and ask if something isn't clear.")
+        # Like a new colleague: first what it is and what it's for, then the demo (learn/curious.py asks the rest).
+        from ..learn import curious  # local import: avoid cycle
+        first = curious.greeting_question(sess)
+        if first:
+            await curious.mark_asked(sess["_id"], first["id"])
+            q = first["q"][0].lower() + first["q"][1:]
+            text = f"Hi {name}, I'm ready to learn. Before you share your screen, tell me: {q}"
+        else:
+            text = (f"Hi {name}, I'm ready to learn. Share your screen, then do the task once, step by step, and "
+                    "say out loud what you're doing and why. I'll watch, and ask if something isn't clear.")
     elif sess.get("noticed") and sess.get("phase") == "confirm":
         # Help before the ticket: the extension saw them stuck and they clicked "Yes, help me" (session/assist.py).
         from .assist import greeting_line

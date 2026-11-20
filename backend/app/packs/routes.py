@@ -52,6 +52,11 @@ class Step(BaseModel):
     why: str = ""            # why it matters (the AI explains it with the step)
 
 
+class Fact(BaseModel):
+    topic: str           # e.g. "Compact layout"
+    text: str            # what it is, what it's for, when a customer uses it (from the expert's answers)
+
+
 class GuideIn(BaseModel):
     type: str = "fix"   # setup | fix | tour
     title: str
@@ -59,6 +64,7 @@ class GuideIn(BaseModel):
     steps: list[Step]
     done_message: str = ""
     account_id: str | None = None
+    knowledge: list[Fact] = Field(default_factory=list)   # teach mode: what the expert explained
 
 
 def _slug(s: str) -> str:

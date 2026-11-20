@@ -170,6 +170,10 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             out.append(chunk)
             yield chunk
         await state.add_transcript(sid, "ai", "".join(out))
+        if not event:
+            from ..learn import curious  # local import: avoid cycle
+            from ..ws import fire
+            fire(curious.digest(sid))         # did that answer one of its questions? anything new it doesn't get?
         return
     if not event and state.listening(sess):
         # A voice sample is playing in the call: stay silent (an empty reply makes Agora say nothing).
@@ -654,12 +658,34 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
 
 # ---------------- Teach mode: the AI is an apprentice watching an expert ----------------
 
-APPRENTICE = """You are an AI apprentice on a call with {expert}, an expert who is showing you how to do a task in
-{product} by sharing their screen and talking you through it. You are LEARNING, not guiding.
-Reply in at most 15 spoken words. Mostly a short, natural acknowledgement ("Got it, Settings then Email.").
-Be curious like a new colleague: the FIRST time you see a new screen or feature, ask ONE short question about it,
-such as what it's for, when a customer would use it, or what mistake people make there. Also ask when a value they
-chose isn't explained. Never more than one question per reply, never give instructions, no markdown."""
+APPRENTICE = """You are an AI apprentice on a call with {expert}, an expert who is onboarding you on {product}: they
+share their screen, show you "{title}" and talk you through it. Afterwards you will guide customers through it ALONE
+and answer their questions, so you want to understand every screen, option and term, and WHY. You are LEARNING, not
+guiding. Reply in at most 20 spoken words, plain, no markdown:
+- They answered your question and it's clear: react briefly in their terms ("Got it, so Compact fits more rows.").
+  Vary how you start ("Hmm, nice.", "Oh, okay.", "Makes sense.", "Got it."); never the same opener twice in a row.
+- The answer was vague, partial, or raised a new doubt: ask ONE short follow-up about the same thing.
+- They asked you something: answer it.
+- They're narrating what they do: a short acknowledgement ("Okay, Settings then Email."), or ONE short question
+  about something on screen you don't understand yet.
+- No screen shared yet and they've answered: ask them to share their screen when they're ready.
+Never more than one question per reply. Never give instructions."""
+
+
+def _apprentice_context(sess: dict) -> str:
+    """What it has learned so far and what it still wants to know (teach.doubts, kept by learn/curious.py)."""
+    doubts = (sess.get("teach") or {}).get("doubts") or []
+    learned = [f"- {d['q']} -> {d['answer']}" for d in doubts if d["status"] == "answered" and d.get("answer")]
+    asked = [d for d in doubts if d["status"] == "asked"]
+    still = [f"- {d['q']}" for d in doubts if d["status"] == "open"]
+    out = "\n\nWHAT YOU'VE LEARNED SO FAR:\n" + ("\n".join(learned[-12:]) or "(nothing yet)")
+    if asked:
+        last = max(asked, key=lambda d: d.get("asked_ts", 0))
+        out += f"\n\nYOU'RE WAITING FOR AN ANSWER TO: \"{last['q']}\""
+    if still:
+        out += ("\n\nYOUR OTHER OPEN QUESTIONS (ask one only if it fits right now; they'll be asked later anyway):\n"
+                + "\n".join(still[:4]))
+    return out
 
 
 async def _apprentice(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:
@@ -667,15 +693,23 @@ async def _apprentice(sid: str, sess: dict, messages: list[dict]) -> AsyncIterat
         yield "Got it."
         return
     pack = await get_db().packs.find_one({"_id": sess["pack_id"]}) or {}
-    convo = await _with_screen(sid, _history(messages), sess.get("screen_shared"))
+    # Our transcript, not Agora's last 6 messages: the questions and answers so far stay in view.
+    convo = await _with_screen(sid, await _history_from_transcript(sid, messages), sess.get("screen_shared"))
     try:
         async with _client().messages.stream(
             model=get_settings().claude_model, max_tokens=300, output_config={"effort": "low"},
-            system=APPRENTICE.format(expert=sess["customer_name"], product=pack.get("name", "the product"))
-                   + f"\nSpeak {i18n.lang(sess.get('language'))['name']}.",
+            system=APPRENTICE.format(expert=sess["customer_name"], product=pack.get("name", "the product"),
+                                     title=(sess.get("teach") or {}).get("title") or "a task")
+                   + _apprentice_context(sess) + f"\nSpeak {i18n.lang(sess.get('language'))['name']}.",
             messages=convo,
         ) as stream:
             async for text in stream.text_stream:
+                q = min((i for i in (text.find("?"), text.find("؟")) if i >= 0), default=-1)
+                if q >= 0:
+                    # One question at a time (seen live: "Okay, reminders to whom, though? Does it also add the
+                    # late fee itself?"): the line ends at its first question.
+                    yield text[:q + 1]
+                    break
                 yield text
             await state.add_usage(sid, (await stream.get_final_message()).usage)
     except anthropic.APIError:
