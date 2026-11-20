@@ -11,6 +11,8 @@ import InvoiceFlow from "./pages/InvoiceFlow";
 import OnCall from "./pages/OnCall";
 import Teach, { TeachStart } from "./pages/Teach";
 import Learning from "./pages/Learning";
+import Login from "./pages/Login";
+import Onboarding from "./pages/Onboarding";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
@@ -26,6 +28,8 @@ createRoot(document.getElementById("root")!).render(
         <Route path="/teach" element={<TeachStart />} />
         <Route path="/teach/:sid" element={<Teach />} />
         <Route path="/learning" element={<Learning />} />
+        <Route path="/login" element={<Login />} />
+        <Route path="/onboarding" element={<Onboarding />} />
       </Routes>
     </BrowserRouter>
   </StrictMode>

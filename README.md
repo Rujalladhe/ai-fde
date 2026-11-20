@@ -39,6 +39,27 @@ cd frontend && npm install
 6. Specialist view: open `/agent/<id>` in another browser and join. It shows the live screen, the transcript,
    and the steps.
 
+## Onboarding: the link you send people
+
+`/login`, then `/onboarding`. Anyone who opens the public link (not localhost and no team key) lands on the sign-in page.
+
+- **Sign in:** just a username and a password, or create an account with the same two fields. Test account:
+  **`demo` / `demo1234`** (shown on the page, with a "Use test account" button). Every sign-in to the test account gets
+  a fresh workspace, so two people trying the link never see each other's ticket.
+- **Five steps:** Product (Agora Console, InvoiceFlow, Murf, or "Add your own SaaS"), Docs (PDF/Markdown/text upload or
+  pasted text, into the product's knowledge base the AI searches), Connect (a GitHub repo, checked live; the AI's code
+  search in their calls uses it, plus what the workspace already has: voice, Claude, Slack, Jira, email), Ticket (read
+  before the call), Sessions.
+- **Sessions:** each section is its own meeting. **Product demo** (Agora Outbound Campaigns) or **Solve my ticket**.
+  "Your meeting is ready" says what to open and share, then **Join meeting** opens the meeting's "Ready to join?" lobby
+  and the call goes on as usual. The list shows each session's state (Ready, In progress, Ended, Completed) to rejoin
+  or read the report; "Back to onboarding" is on the meeting's "You left" screen.
+- **Public link safety:** a signed-in visitor reaches only the onboarding, their own calls and what the meeting page
+  reads; the admin, other customers' calls, demo reset, on-call and teach mode still need the team key.
+  Code: `backend/app/accounts.py`, `frontend/src/pages/Login.tsx`, `frontend/src/pages/Onboarding.tsx`.
+
+Share it: `scripts/tunnel_frontend.sh` prints the public link (FRONTEND_PUBLIC_URL); send that link.
+
 ## Stage demo: the Hindi voice bot (Agora + Murf)
 
 The main stage story, written up in [DEMO.md](DEMO.md) (script, checklist, reset, Q&A). PizzaCo's Hindi voice bot is

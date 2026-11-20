@@ -1,3 +1,5 @@
+import { withKey } from "./api";
+
 /** Grab frames from the shared screen and send them to the backend (OCR + vision) the moment the screen changes.
  *  Checks every 250 ms on a 64x36 thumbnail (cheap). A real change uploads a frame (one at a time); tiny changes
  *  (the mouse moving) only send a small "motion" number, so the AI can tell a customer who is searching around. */
@@ -42,7 +44,7 @@ export function startFrameCapture(track: MediaStreamTrack, sid: string, everyMs 
       if (Date.now() - lastMotion > 2000) {
         lastMotion = Date.now();
         const score = motionAcc; motionAcc = 0;
-        fetch(`/api/sessions/${sid}/motion`, { method: "POST", headers: { "Content-Type": "application/json" },
+        fetch(withKey(`/api/sessions/${sid}/motion`), { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ score }) }).catch(() => {});
       }
       if (diff < 15) last = px;
@@ -63,7 +65,7 @@ export function startFrameCapture(track: MediaStreamTrack, sid: string, everyMs 
       const fd = new FormData();
       fd.append("file", blob, "frame.jpg");
       fd.append("captured_at", String(capturedAt));
-      await fetch(`/api/sessions/${sid}/frame`, { method: "POST", body: fd });
+      await fetch(withKey(`/api/sessions/${sid}/frame`), { method: "POST", body: fd });   // through the public link too
       lastSent = Date.now();
     } catch {} finally { busy = false; }
   };

@@ -530,8 +530,8 @@ async def expert_answer(qid: str, body: AnswerIn):
 @router.websocket("/ws/sessions/{sid}")
 async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""):
     """client=page (meet/agent pages) or client=extension (the pointer extension)."""
-    from ..publicaccess import allowed
-    if not allowed(websocket.headers, websocket.url.path, key):
+    from ..publicaccess import allowed_async
+    if not await allowed_async(websocket.headers, websocket.url.path, key, websocket.query_params.get("auth")):
         await websocket.close(code=4403)
         return
     kind = "extension" if client == "extension" else "page"

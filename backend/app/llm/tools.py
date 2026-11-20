@@ -205,7 +205,7 @@ async def run_tool(sid: str, name: str, args: dict) -> dict:
 
     if name == "search_product_code":
         pack = await get_db().packs.find_one({"_id": sess["pack_id"]}) or {}
-        repo = pack.get("github_repo", "")
+        repo = sess.get("github_repo") or pack.get("github_repo", "")     # the repo they connected in onboarding
         code = await github.search_code(args.get("query", ""), repo)
         issues = await github.search_issues(args.get("query", ""), repo)
         return {"code": code, "issues": issues}

@@ -9,10 +9,25 @@ export function teamKey(): string {
   }
 }
 
-/** Add the team key to URLs the browser fetches by itself (images, websockets). */
+/** Signed in on the public link (pages/Login.tsx): the token opens the onboarding and the visitor's own calls. */
+export type AuthUser = { username: string; workspace: string; test: boolean };
+export function authToken(): string {
+  try { return localStorage.getItem("ia.auth") || ""; } catch { return ""; }
+}
+export function authUser(): AuthUser | null {
+  try { return JSON.parse(localStorage.getItem("ia.user") || "null"); } catch { return null; }
+}
+export function setAuth(token: string, user: AuthUser) {
+  try { localStorage.setItem("ia.auth", token); localStorage.setItem("ia.user", JSON.stringify(user)); } catch {}
+}
+export function clearAuth() {
+  try { localStorage.removeItem("ia.auth"); localStorage.removeItem("ia.user"); } catch {}
+}
+
+/** Add the team key (and the sign-in) to URLs the browser fetches by itself (images, websockets). */
 export function withKey(url: string): string {
-  const k = teamKey();
-  return k ? `${url}${url.includes("?") ? "&" : "?"}key=${encodeURIComponent(k)}` : url;
+  const params = [["key", teamKey()], ["auth", authToken()]].filter(([, v]) => v);
+  return params.reduce((u, [k, v]) => `${u}${u.includes("?") ? "&" : "?"}${k}=${encodeURIComponent(v)}`, url);
 }
 
 export function wsUrl(path: string): string {
@@ -23,11 +38,13 @@ export function wsUrl(path: string): string {
 export async function api<T = any>(path: string, opts: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...rest } = opts;
   const key = teamKey();
+  const auth = authToken();
   const res = await fetch(path, {
     ...rest,
     headers: {
       ...(json !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(key ? { "X-Team-Key": key } : {}),
+      ...(auth ? { "X-Auth-Token": auth } : {}),
       ...((rest.headers as Record<string, string>) || {}),
     },
     body: json !== undefined ? JSON.stringify(json) : rest.body,

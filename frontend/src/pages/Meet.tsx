@@ -1,7 +1,7 @@
 import { CSSProperties, FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { IAgoraRTCRemoteUser, IRemoteAudioTrack, IRemoteVideoTrack } from "agora-rtc-sdk-ng";
-import { api, Line, Pack, withKey } from "../lib/api";
+import { api, authToken, Line, Pack, withKey } from "../lib/api";
 import { Call, joinCall, leaveCall, startScreen, stopScreen } from "../lib/agora";
 import { startFrameCapture } from "../lib/frames";
 import { useSession } from "../lib/useSession";
@@ -643,6 +643,7 @@ export default function Meet() {
             <div className="gm-left-actions">
               <button className="gm-outline" onClick={join} disabled={joining}>{joining ? "Rejoining…" : "Rejoin"}</button>
               {session.report && <button className="gm-join" onClick={() => setShowReport(true)}>View report</button>}
+              {authToken() && <button className="gm-outline" onClick={() => { location.href = "/onboarding"; }}>Back to onboarding</button>}
             </div>
             {error && <p className="gm-lobby-error" role="alert">{error}</p>}
           </main>

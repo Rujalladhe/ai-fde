@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import vectors
+from . import accounts, vectors
 from .config import get_settings
 from .db import ensure_indexes, get_db
 from .invoiceflow.routes import router as invoiceflow_router
@@ -21,6 +21,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await ensure_indexes()
+    await accounts.ensure()      # sign-in: the token secret and the test account
     if not await get_db().packs.find_one({"_id": "invoiceflow"}):
         await seed()
     else:
@@ -36,9 +37,11 @@ app.add_middleware(CORSMiddleware, allow_origins=[get_settings().frontend_base_u
 
 @app.middleware("http")
 async def tunnel_guard(request, call_next):
-    """Public tunnels: Agora may reach /llm; team phones (On-call page) need the team key. Local is open."""
-    from .publicaccess import allowed
-    if not allowed(request.headers, request.url.path, request.query_params.get("key")):
+    """Public tunnels: Agora may reach /llm; team phones (On-call page) need the team key; signed-in visitors reach
+    their onboarding and their own calls. Local is open."""
+    from .publicaccess import allowed_async
+    if not await allowed_async(request.headers, request.url.path, request.query_params.get("key"),
+                               request.query_params.get("auth"), request.method):
         from fastapi.responses import JSONResponse
         return JSONResponse({"detail": "not found"}, status_code=404)
     return await call_next(request)
@@ -50,6 +53,7 @@ app.include_router(assist_router)
 app.include_router(packs_router)
 app.include_router(invoiceflow_router)
 app.include_router(learn_router)
+app.include_router(accounts.router)
 
 
 @app.get("/health")

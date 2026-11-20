@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, Guide, Pack } from "../lib/api";
+import { api, authToken, Guide, Pack, teamKey } from "../lib/api";
 import { useLanguages } from "../components/LangPicker";
 
 type Status = { integrations: Record<string, boolean>; public_base_url: string; model: string };
 
 /** Realistic tickets for the demo products (the AI reads them back at the start of the call). */
-const SAMPLE_TICKETS: Record<string, string> = {
+export const SAMPLE_TICKETS: Record<string, string> = {
   "agora-console": "Subject: Our Hindi voice bot sounds American\n\nHi team, we built a Hindi pizza-ordering voice bot on Agora " +
     "with a Murf voice. Our customers in India say it doesn't understand them when they speak Hindi, and it talks with an " +
     "American accent. Please help, we launch next week!\n\nPriya, PizzaCo",
@@ -28,8 +28,11 @@ export default function Home() {
   const [created, setCreated] = useState<{ _id: string; account_id: string | null } | null>(null);
   const [error, setError] = useState("");
   const nav = useNavigate();
+  // The public link (anyone but the team on this machine): the front door is the sign-in and the onboarding.
+  const visitor = !["localhost", "127.0.0.1"].includes(location.hostname) && !teamKey();
 
   useEffect(() => {
+    if (visitor) { nav(authToken() ? "/onboarding" : "/login", { replace: true }); return; }
     api<Pack[]>("/api/packs").then(setPacks);
     api<Status>("/api/status").then(setStatus);
     api("/api/learning/stats").then(setLearned).catch(() => {});
@@ -52,6 +55,7 @@ export default function Home() {
     setError("Demo reset: InvoiceFlow's bug is planted again.");
   }
 
+  if (visitor) return null;
   const productLink = (acct: string | null) => pack?.product_url?.startsWith("/") ? `${pack.product_url}?acct=${acct || "acme"}` : pack?.product_url;
 
   return (
@@ -62,6 +66,7 @@ export default function Home() {
           One engine, any SaaS: everything product-specific is a pack.</p>
         <nav className="row">
           <Link to="/admin" className="btn">Admin: product packs</Link>
+          <Link to="/login" className="btn" target="_blank">👋 Customer onboarding (sign-in)</Link>
           <Link to="/teach" className="btn">🎓 Teach the AI a task</Link>
           <Link to="/learning" className="btn">🧠 What the AI learned{learned ? ` (${learned.lessons_applied + learned.guides_learned})` : ""}</Link>
           <Link to="/app?acct=acme" className="btn" target="_blank">Open InvoiceFlow (demo product)</Link>
