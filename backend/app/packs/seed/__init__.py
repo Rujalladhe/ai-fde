@@ -2,6 +2,7 @@ from ...db import get_db
 from ...invoiceflow import service as invoiceflow
 from .. import docs
 from .content import ALL
+from .knowledge import sync, sync_all  # noqa: F401  (sync_all: app startup)
 
 
 async def seed(reset_invoiceflow: bool = True) -> dict:
@@ -11,8 +12,11 @@ async def seed(reset_invoiceflow: bool = True) -> dict:
         pid = pack["_id"]
         await db.packs.replace_one({"_id": pid}, {**pack, "docs": []}, upsert=True)
         await db.doc_chunks.delete_many({"pack_id": pid})
+        docs.forget(pid)
         for title, text in bundle["docs"]:
             await docs.add_document(pid, title, text.strip())
+        if bundle.get("kb"):
+            await sync(pid, bundle["kb"])          # the Agora + Murf knowledge base files (seed/kb/)
         await db.guides.delete_many({"pack_id": pid})
         await db.guides.insert_many([dict(g) for g in bundle["guides"]])
     if reset_invoiceflow:

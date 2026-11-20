@@ -462,7 +462,11 @@ HINDI (AND OTHER INDIAN-LANGUAGE) VOICE BOTS: AGENT STUDIO + MURF. Checked on th
   Agent" the first time); an "Unpublished changes" badge shows until then, and a toast "Agent published successfully!".
 - Murf is BYOK in Agent Studio: your own Murf API key, saved as a credential.
 - Tools: check_murf_voice (Murf's real voice catalog); play_voice_sample only when they ask to hear a voice.
-For full details (IP lists, error codes) use search_docs.""",
+For full details (IP lists, error codes) use search_docs.
+ANY QUESTION ABOUT AGORA OR MURF (a judge or customer asks how they connect, how something works, what a page, button,
+setting, price, limit or error means, or for a demo): call search_docs first and answer only from what it returns, in
+your own short words. The knowledge base was read from the live Agora Console and Murf dashboards and tested on Murf's
+API (Nov 2026). If it isn't there, say you'd check rather than guess; never invent a button, price, limit or code.""",
     },
     "docs": [
         ("Hindi voice bots on Agora Agent Studio with Murf FALCON voices", """
@@ -855,5 +859,10 @@ In Agora Conversational AI, set the TTS vendor to murf, with your API key, the v
         }
     ],
 }
+
+# The Agora + Murf knowledge base (seed/kb/<folder>/*.md, see seed/knowledge.py). Demo calls run on the Agora pack,
+# and judges ask about Murf there too, so it gets both folders.
+AGORA_CONSOLE["kb"] = ["agora", "murf"]
+MURF["kb"] = ["murf"]
 
 ALL = [INVOICEFLOW, AGORA_CONSOLE, MURF]

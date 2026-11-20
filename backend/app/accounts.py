@@ -341,6 +341,7 @@ async def delete_doc(doc_id: str, x_auth_token: str | None = Header(None)):
         raise HTTPException(404, "You can only remove documents you added.")
     db = get_db()
     await db.doc_chunks.delete_many({"pack_id": mine["pack_id"], "doc_id": doc_id})
+    docs.forget(mine["pack_id"])
     await db.packs.update_one({"_id": mine["pack_id"]}, {"$pull": {"docs": {"id": doc_id}}})
     await db.onboarding.update_one({"_id": claims["w"]}, {"$pull": {"docs": {"id": doc_id}}})
     return await _out(await _state(claims))

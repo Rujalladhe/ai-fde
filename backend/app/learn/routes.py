@@ -178,6 +178,7 @@ async def _publish_knowledge(sess: dict, g: dict) -> None:
     db = get_db()
     doc_id = f"teach-{sess['_id']}"
     await db.doc_chunks.delete_many({"doc_id": doc_id})
+    docs.forget(sess["pack_id"])
     await db.packs.update_one({"_id": sess["pack_id"]}, {"$pull": {"docs": {"id": doc_id}}})
     facts = g.get("knowledge") or []
     if not facts:

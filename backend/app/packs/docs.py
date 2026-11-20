@@ -2,6 +2,7 @@
 import io
 import re
 import secrets
+import time
 from collections import Counter
 
 from pypdf import PdfReader
@@ -24,6 +25,7 @@ def extract_text(filename: str, data: bytes) -> str:
 
 
 def chunk(text: str, size: int = 900) -> list[str]:
+    """Paragraphs joined up to `size` characters; size=0 keeps every paragraph its own chunk."""
     paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     out, cur = [], ""
     for p in paras:
@@ -36,9 +38,10 @@ def chunk(text: str, size: int = 900) -> list[str]:
     return out
 
 
-async def add_document(pack_id: str, title: str, text: str, doc_id: str | None = None) -> int:
+async def add_document(pack_id: str, title: str, text: str, doc_id: str | None = None, size: int = 900) -> int:
     doc_id = doc_id or secrets.token_hex(4)
-    chunks = chunk(text)
+    forget(pack_id)
+    chunks = chunk(text, size)
     if chunks:
         await get_db().doc_chunks.insert_many(
             [{"pack_id": pack_id, "doc_id": doc_id, "title": title, "text": c, "n": i} for i, c in enumerate(chunks)]
@@ -51,14 +54,39 @@ def _terms(s: str) -> list[str]:
     return [w for w in re.findall(r"[a-z0-9@.\-]+", s.lower()) if w not in STOP and len(w) > 1]
 
 
+# A pack's chunks with their word counts and embedding texts, kept in memory: retrieval runs on every customer turn,
+# and with the Agora + Murf knowledge base (~360 chunks) reading and counting them each time cost ~100 ms (measured
+# 2026-11-20). Dropped on every write here (forget); a delete made elsewhere shows within SNAP_S anyway.
+SNAP_S = 30
+_snap: dict[str, tuple[float, list[dict], list[Counter], list[str]]] = {}
+
+
+def forget(pack_id: str | None = None) -> None:
+    if pack_id is None:
+        _snap.clear()
+    else:
+        _snap.pop(pack_id, None)
+
+
+async def _pack_chunks(pack_id: str) -> tuple[list[dict], list[Counter], list[str]]:
+    hit = _snap.get(pack_id)
+    if hit and time.monotonic() - hit[0] < SNAP_S:
+        return hit[1], hit[2], hit[3]
+    chunks = await get_db().doc_chunks.find({"pack_id": pack_id}, {"title": 1, "text": 1}).to_list(5000)
+    counts = [Counter(_terms(c["title"] + " " + c["text"])) for c in chunks]
+    texts = [vectors.doc_text(c["text"], c["title"]) for c in chunks]
+    _snap[pack_id] = (time.monotonic(), chunks, counts, texts)
+    return chunks, counts, texts
+
+
 async def search(pack_id: str, query: str, k: int = 3) -> list[dict]:
     """Keyword + meaning (app/vectors.py). Without the embedding model it is keyword-only, as before."""
     q = Counter(_terms(query))
     if not q and not query.strip():
         return []
-    chunks = await get_db().doc_chunks.find({"pack_id": pack_id}, {"title": 1, "text": 1}).to_list(2000)
-    kw = [sum(min(Counter(_terms(c["title"] + " " + c["text"]))[t], 3) for t in q) for c in chunks]
-    sims = await vectors.similarities(query, [vectors.doc_text(c["text"], c["title"]) for c in chunks])
+    chunks, counts, texts = await _pack_chunks(pack_id)
+    kw = [sum(min(n[t], 3) for t in q) for n in counts]
+    sims = await vectors.similarities(query, texts)
     if sims is None:
         scored = sorted(((s, c) for s, c in zip(kw, chunks) if s), key=lambda x: -x[0])
         return [{"title": c["title"], "text": c["text"]} for _, c in scored[:k]]
@@ -77,11 +105,11 @@ async def relevant(pack_id: str, query: str, k: int = 2) -> list[dict]:
     q = Counter(_terms(query))
     if not q:
         return []
-    chunks = await get_db().doc_chunks.find({"pack_id": pack_id}, {"title": 1, "text": 1}).to_list(2000)
+    chunks, counts, texts = await _pack_chunks(pack_id)
     if not chunks:
         return []
-    kw = [sum(min(Counter(_terms(c["title"] + " " + c["text"]))[t], 3) for t in q) for c in chunks]
-    sims = await vectors.similarities(query, [vectors.doc_text(c["text"], c["title"]) for c in chunks])
+    kw = [sum(min(n[t], 3) for t in q) for n in counts]
+    sims = await vectors.similarities(query, texts)
     if sims is None:
         good = [i for i in range(len(chunks)) if kw[i] >= 4]
         good.sort(key=lambda i: -kw[i])

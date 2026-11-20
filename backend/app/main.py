@@ -11,7 +11,7 @@ from .invoiceflow.routes import router as invoiceflow_router
 from .learn.routes import router as learn_router
 from .llm.endpoint import router as llm_router
 from .packs.routes import router as packs_router
-from .packs.seed import ensure_guides, seed
+from .packs.seed import ensure_guides, seed, sync_all
 from .session.assist import router as assist_router
 from .session.routes import router as session_router
 
@@ -26,6 +26,7 @@ async def lifespan(app: FastAPI):
         await seed()
     else:
         await ensure_guides()   # new seed guides (and the product demos' latest script) without wiping learned ones
+        await sync_all()        # the Agora + Murf knowledge base (packs/seed/kb/*.md), only files that changed
     vectors.start()     # meaning search: loads the model in the background; keyword search until it's ready
     yield
 
