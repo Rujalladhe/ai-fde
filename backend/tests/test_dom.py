@@ -1,4 +1,6 @@
 """Reading the product page directly (extension snapshots), verified against the shared screen."""
+import asyncio
+
 from app.session import observer, state
 from app.vision import dom, ocr
 
@@ -74,4 +76,10 @@ async def test_observer_uses_exact_scroll_and_greyed_out(monkeypatch):
     frame = await ocr.latest_frame(sid)
     observer.mem(sid).last_remark = 0
     await observer.on_frame(sid, frame)
+    # The snapshot above already ran the observer in the background (dom.on_snapshot -> watcher.on_frame): whichever
+    # call gets there first makes the remark, and the other skips it. Wait for it instead of racing it.
+    for _ in range(40):
+        if any("further down the page" in t for t in said):
+            break
+        await asyncio.sleep(0.025)
     assert any("further down the page" in t for t in said)
