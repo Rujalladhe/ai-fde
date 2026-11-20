@@ -101,6 +101,11 @@ def reset(account_id: str = ACCOUNT) -> None:
     _seen.pop(account_id, None)
 
 
+def new_call(account_id: str = ACCOUNT) -> None:
+    """A new help call: forget what earlier calls' screens showed, so 'already done' means seen in THIS call."""
+    reset(account_id)
+
+
 def asr_is_hindi(code: str | None) -> bool:
     return (code or "").lower().startswith("hi")
 

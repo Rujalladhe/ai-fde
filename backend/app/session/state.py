@@ -71,6 +71,13 @@ async def create_session(pack_id: str, customer_name: str, guide_id: str | None,
                                 "last_outcome": last.get("outcome"), "note": last.get("note", ""),
                                 "language": mem.get("language")}
             doc["language"] = doc["language"] or mem.get("language")
+        # A new call starts from what THIS call's screen shows. Seen live (b1ec54af): the product connector still
+        # remembered an earlier call's screen ("voice is Hindi", "published"), so the guide skipped two steps and said
+        # "It works!" while their screen said "Unpublished changes".
+        from ..llm.tools import CONNECTORS  # local import: avoid cycle
+        conn = CONNECTORS.get(pack_id)
+        if conn is not None and hasattr(conn, "new_call") and account_id:
+            conn.new_call(account_id)
     doc["language"] = doc["language"] or "en"
     await db.sessions.insert_one(doc)
     return doc

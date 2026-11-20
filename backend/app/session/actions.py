@@ -21,7 +21,7 @@ from ..vision import redact
 from ..ws import fire, hub
 
 log = logging.getLogger("actions")
-KEEP = 60                   # events per session in memory
+KEEP = 150                  # events per session in memory (the whole call: "earlier in this call" in the prompt)
 TTL_S = 24 * 3600           # MongoDB copy expires after a day
 DEDUPE_S = 0.3
 TYPING_MERGE_S = 20         # typing in the same field again within this time replaces the earlier entry
@@ -38,6 +38,8 @@ class _Mem:
         self.last_at = 0.0                    # last real action (not a page load)
         self.busy_since = 0.0                 # their hand is on the mouse / keyboard since (0 = not now)
         self.idle_at = 0.0                    # when it last left
+        self.page_said: set[str] = set()      # page messages already kept ("Agent published successfully!")
+        self.page_texts: set[str] = set()     # the texts on the last screen (a message counts only when it's new)
 
 
 _mem: dict[str, _Mem] = {}
@@ -303,6 +305,40 @@ def timeline(sid: str, n: int = 14, window_s: float = 120) -> list[str]:
     now = time.time()
     recent = [e for e in mem(sid).events if now - e["ts"] <= window_s][-n:]
     return [f"{_ago(now - e['ts'])}: {e['text']}" for e in recent]
+
+
+MEMORY_KINDS = REAL + ("page", "said")
+
+
+def earlier(sid: str, n: int = 10, before_s: float = 120) -> list[str]:
+    """What they did earlier in this call, before the recent timeline (at most n entries, oldest first): the AI
+    remembers that they re-published 5 minutes ago and what the page said then (Rujal, b1ec54af: "it should know
+    what the customer did before")."""
+    now = time.time()
+    old = [e for e in mem(sid).events if now - e["ts"] > before_s and e["kind"] in MEMORY_KINDS][-n:]
+    return [f"{_ago(now - e['ts'])}: {e['text']}" for e in old]
+
+
+# A short message a page shows after something worked ("Agent published successfully! Version: v1.0.5", "Changes
+# saved"). Kept in the timeline so the AI later knows how it went, instead of guessing.
+_PAGE_SAID = re.compile(r"\b(success(ful(ly)?)?|saved|published|created|updated|deleted|removed|sent|added|copied|"
+                        r"uploaded|imported|verified|enabled|disabled|completed)\b", re.I)
+PAGE_SAID_AFTER_S = 4.0     # only right after something they did: a message, not text that's always on the page
+
+
+async def page_said(sid: str, items: list[dict]) -> None:
+    """Called with the exact text of their page (extension snapshot) whenever it changes."""
+    m = mem(sid)
+    texts = {_norm(it.get("text", "")): _clean(it.get("text"), 120) for it in items or [] if it.get("text")}
+    before, m.page_texts = m.page_texts, set(texts)
+    if time.time() - m.last_at > PAGE_SAID_AFTER_S:
+        return
+    for key, text in texts.items():
+        if not key or key in before or key in m.page_said or not (2 <= len(text.split()) <= 14) \
+                or not _PAGE_SAID.search(text):
+            continue
+        m.page_said.add(key)
+        await record(sid, "said", f"the page said '{text}'", real=False)
 
 
 def tabs_line(sid: str) -> str:

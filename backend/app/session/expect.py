@@ -44,6 +44,30 @@ PAUSE_GAP_S = 5.0                   # at most one pause check this often, and MA
 MAX_PAUSE_CHECKS = 3
 SEARCHING_MS = 2500                 # mouse moving this long without doing anything: they're looking for it
 _SHARE = re.compile(r"\b(share|present)\b|screen ?shar|स्क्रीन|शेयर", re.I)
+# The AI is working with the customer: guiding them, or the fix is done and they asked for more ("is it published?",
+# "how do I make a campaign?"). Rujal, b1ec54af: after "It works!" every click it asked for got no reaction and 48 s
+# of silence got nothing, because all of this ran only while "guiding".
+LIVE = ("guiding", "done")
+_BYE = re.compile(r"\b(bye|goodbye|thank(s| you)|that'?s all|nothing (else|more)|no more|done for (today|now)|"
+                  r"dhanyavaad|dhanyawad|shukriya|alvida)\b|धन्यवाद|शुक्रिया|अलविदा", re.I)
+_AI_BYE = re.compile(r"\b(bye|goodbye|have a (great|good|nice) (day|evening)|take care)\b|अलविदा", re.I)
+
+
+def _says_bye(text: str) -> bool:
+    """"Okay, thanks, bye." / "That's all." (not "Thank you. How do I make a campaign?")"""
+    return bool(_BYE.search(text)) and "?" not in text and len(text.split()) <= 10
+
+
+def going_on(sess: dict, tr: list[dict]) -> bool:
+    """The fix is done: did they carry on (spoke since it finished), without saying goodbye? Only then does the AI take
+    the lead after a silence (never after "thanks, bye")."""
+    if sess.get("mode") != "done":
+        return True
+    last_c = next((l for l in reversed(tr) if l["role"] == "customer"), None)
+    if not last_c or last_c["ts"] <= (sess.get("finished_at") or 0):
+        return False
+    last_ai = next((l for l in reversed(tr) if l["role"] == "ai"), None)
+    return not _says_bye(last_c["text"]) and not (last_ai and _AI_BYE.search(last_ai["text"]))
 
 
 @dataclass
@@ -422,7 +446,7 @@ async def _on_done(sid: str, e: Expect, ev: dict) -> None:
             await _hide(sid)
         fire(keyframes.capture(sid, "done", describe(e)))
         sess = await state.get_session(sid)
-        if not sess or sess.get("mode") != "guiding" or state.listening(sess) or not sess.get("agent_id"):
+        if not sess or sess.get("mode") not in LIVE or state.listening(sess) or not sess.get("agent_id"):
             return
         if e.source == "step":
             # Tab-level steps are proven by the tab itself; clicks and screens by the guide's own checks.
@@ -529,7 +553,7 @@ async def keep_going(sid: str, since: float, what: str, wait: float = KEEP_GOING
             await asyncio.sleep(wait)
         for _ in range(12):                         # wait (up to ~6 s) for talking / a busy hand / a follow-up
             sess = await state.get_session(sid)
-            if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess) \
+            if not sess or sess.get("mode") not in LIVE or not sess.get("agent_id") or state.listening(sess) \
                     or sess.get("phase") == "confirm" or not sess.get("screen_shared"):
                 return
             tr = sess.get("transcript") or []
@@ -668,7 +692,7 @@ async def tick(sid: str) -> None:
         return
     try:
         sess = await state.get_session(sid)
-        if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):
+        if not sess or sess.get("mode") not in LIVE or not sess.get("agent_id") or state.listening(sess):
             return
         if not sess.get("screen_shared"):
             return
@@ -893,13 +917,15 @@ async def drive(sid: str) -> None:
     response, so it never nags; an instruction being waited for has its own help ladder (tick)."""
     try:
         sess = await state.get_session(sid)
-        if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess) \
+        if not sess or sess.get("mode") not in LIVE or not sess.get("agent_id") or state.listening(sess) \
                 or sess.get("kind") == "teach":
             return
         from . import talk, voice, watcher  # local import: avoid cycle
         if sid in watcher._busy:
             return
         tr = sess.get("transcript") or []
+        if not going_on(sess, tr):
+            return                                  # the fix is done and they haven't asked for more (or said bye)
         last_ai = next((l for l in reversed(tr) if l["role"] == "ai"), None)
         last_customer = next((l["ts"] for l in reversed(tr) if l["role"] == "customer"), 0.0)
         if not last_ai or last_customer > last_ai["ts"]:
@@ -965,7 +991,7 @@ async def on_pause(sid: str, busy_ms: int) -> None:
         return
     try:
         sess = await state.get_session(sid)
-        if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess) \
+        if not sess or sess.get("mode") not in LIVE or not sess.get("agent_id") or state.listening(sess) \
                 or not sess.get("screen_shared") or sess.get("phase") == "confirm":
             return
         from . import talk, voice, watcher  # local import: avoid cycle

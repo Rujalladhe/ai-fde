@@ -144,6 +144,19 @@ def _reddish(jpeg: bytes, box: list[int]) -> bool:
         return False
 
 
+_LABEL_NOUN = re.compile(r"\b(errors?|failures?)\b", re.I)
+_STATE = re.compile(r"(failed|notverified|expired|declined|denied|rejected|couldnot|couldn'?t|cannot|unable|invalid|"
+                    r"missing|notfound|notdelivered)", re.I)
+
+
+def _label(t: str) -> bool:
+    """A field name or heading with an error word in it ("Failure message", "Error rate", "Error logs"), not a
+    message: a few words, no sentence, and nothing that failed. Seen live (b1ec54af): Agora's agent page has a
+    "Failure message" setting, and the AI kept saying the screen showed a "Failure message" error."""
+    return len(t.split()) <= 3 and not re.search(r"[.:!]", t) and bool(_LABEL_NOUN.search(t)) and \
+        not _STATE.search(re.sub(r"\s+", "", t))
+
+
 def find_errors(frame: dict) -> list[str]:
     """Error messages visible on screen: an error word in red, or a strong error word in a sentence."""
     out = []
@@ -152,9 +165,13 @@ def find_errors(frame: dict) -> list[str]:
         glued = re.sub(r"\s+", "", t)
         if len(glued) < 14 or not _ERROR.search(glued):
             continue                      # a lone "Failed" label is not an error message
-        if _STRONG.search(glued) or it.get("red") or _reddish(frame["jpeg"], it["box"]):
-            if t not in out:
-                out.append(t)
+        if _label(t):
+            # "Failure message": a setting's name, not an error (unless it's shown in red)
+            ok = it.get("red") or _reddish(frame["jpeg"], it["box"])
+        else:
+            ok = _STRONG.search(glued) or it.get("red") or _reddish(frame["jpeg"], it["box"])
+        if ok and t not in out:
+            out.append(t)
     return out[:3]
 
 

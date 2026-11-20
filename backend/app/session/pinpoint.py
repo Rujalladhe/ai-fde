@@ -375,9 +375,10 @@ _hover_said: dict[str, str] = {}
 
 
 async def on_hover(sid: str, label: str) -> None:
-    """Like a person watching: "Yes, that one. Click it." (once per button)."""
+    """Like a person watching: "Yes, that one. Click it." (once per button). Also after the fix is done, when they
+    asked for more (b1ec54af: the mouse rested on "Create Outbound Campaign", the button pointed at, in silence)."""
     sess = await state.get_session(sid)
-    if not sess or sess.get("mode") != "guiding" or not sess.get("agent_id") or state.listening(sess):
+    if not sess or sess.get("mode") not in ("guiding", "done") or not sess.get("agent_id") or state.listening(sess):
         return
     from . import clips, talk  # local import: avoid cycle
     if _hover_said.get(sid) == _compact(label) or talk.get(sid).ai or talk.get(sid).customer:

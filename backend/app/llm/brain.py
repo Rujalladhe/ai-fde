@@ -174,6 +174,89 @@ async def _expert_still_talking(sid: str) -> bool:
     return t.customer and t.customer_start >= t0 - 0.3
 
 
+# ---------------- customer calls: let them finish, like a person ----------------
+# Rujal (b1ec54af): "it should speak when the customer is quiet for 3-4 seconds, like a human does". Agora's semantic
+# end-of-speech answered half sentences in ~1 s ("Yeah. So", "Okay. I will click the"). In 267 English lines from past
+# calls, 223 ended in "." or "?" and almost all of the other 44 were cut-off halves ("Okay. I got", "Am I on the",
+# "Like, I want"): the recognizer only closes a sentence it heard finish. So a line that stops mid-sentence waits for
+# ~3 s of quiet before the answer (and none if they go on); a finished sentence is still answered at once.
+_TRAIL_WORDS = {
+    "so", "and", "but", "or", "because", "cause", "the", "a", "an", "to", "of", "for", "with", "from", "by", "into",
+    "like", "um", "uh", "umm", "uhh", "er", "erm", "i", "i'm", "my", "your", "is", "are", "was", "were", "will",
+    "would", "can", "could", "should", "if", "also", "just", "actually", "basically", "then", "regarding",
+    # Hindi / Hinglish ("aur", "toh", "matlab": more is coming)
+    "aur", "toh", "ki", "ke", "ka", "matlab", "lekin", "kyunki", "ya", "jo", "phir", "fir",
+    "और", "तो", "कि", "के", "का", "की", "मतलब", "लेकिन", "क्योंकि", "या", "जो", "फिर",
+}
+_SHORT_ANSWER = re.compile(r"^\W*(yes|yeah|yep|no|nope|okay|ok|sure|done|haan|ha|nahi|ji|हाँ|हां|नहीं|जी)\W*$", re.I)
+
+
+def _trails_off(text: str, language: str | None = None) -> bool:
+    """Did they stop mid-sentence? (no full stop at the end, a joining word last, or a trailing comma / dots)"""
+    t = (text or "").strip()
+    if not t or _SHORT_ANSWER.match(t):
+        return False
+    if t.endswith(("...", "…", ",", "-", "—")):
+        return True
+    if t.endswith("?"):
+        return False
+    words = re.findall(r"[\w'’]+", t.lower())
+    if words and words[-1].replace("’", "'") in _TRAIL_WORDS:
+        return True
+    # No sentence end at all: only in English, whose recognizer reliably closes a finished sentence.
+    return i18n.is_english(language) and len(words) >= 2 and not re.search(r"[.!?।]$", t)
+
+
+async def _goes_on(sid: str) -> bool:
+    """They stopped mid-sentence: wait (reply_hold_s, on top of Agora's own end-of-speech wait: ~3 s of quiet in all)
+    before answering. True if they start talking again meanwhile: a new sound on their mic after the turn ended. A
+    sound that never stopped (a fan, a stuck mic level) doesn't count, so the answer is never held for ever."""
+    from ..session import talk  # local import: avoid cycle
+    hold = get_settings().reply_hold_s
+    t = talk.get(sid)
+    if hold <= 0 or not t.known:
+        return False                  # no meeting page signals (phone, typed chat): answer as usual
+    was = t.customer
+    deadline = time.time() + hold
+    while time.time() < deadline:
+        await asyncio.sleep(0.1)
+        if t.customer and not was:
+            return True
+        was = t.customer
+    return False
+
+
+HELD_WAIT_S = 6.0
+
+
+async def _answer_held(sid: str, since: float) -> None:
+    """A half sentence wasn't answered because they went on talking. Their next words normally come as a new turn and
+    get the answer (with the half before it). If none come (a noise, or nothing was recognised), answer what they said,
+    so the call never goes quiet."""
+    from ..session import talk, voice  # local import: avoid cycle
+    try:
+        await asyncio.sleep(HELD_WAIT_S)
+        for _ in range(16):                         # up to ~8 s more while someone is talking
+            sess = await state.get_session(sid)
+            if not sess or not sess.get("agent_id") or state.listening(sess):
+                return
+            tr = sess.get("transcript") or []
+            if any(line["ts"] > since for line in tr):
+                return                              # they said more (that turn answers it all), or the AI spoke
+            if talk.get(sid).customer or talk.ai_busy(sid, tr):
+                await asyncio.sleep(0.5)
+                continue
+            break
+        else:
+            return
+        await state.add_event(sid, "voice", "They stopped mid-sentence and said nothing more: the AI answers it")
+        note = ("[Event] They stopped mid-sentence a few seconds ago (their words are above) and haven't said more. "
+                "Answer what they said so far, or ask what they meant, in one short sentence.")
+        await voice.say_stream(sid, respond(sid, [{"role": "user", "content": note}], event=True), who="held")
+    except Exception:
+        log.exception("answering a half sentence failed")
+
+
 def fire_digest(sid: str) -> None:
     from ..learn import curious  # local import: avoid cycle
     from ..ws import fire
@@ -223,6 +306,19 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             talk.get(sid).background_at = time.time()
             messages = _append_note(messages, BACKGROUND_NOTE)
             plain_turn = False
+        elif _trails_off(user_text, sess.get("language")):
+            held_at = time.time()
+            if await _goes_on(sid):
+                # They paused mid-sentence and are talking again: nothing now. Their words are in the transcript and
+                # the next turn answers all of it (and if no more words come, _answer_held does).
+                await state.add_event(sid, "voice", f"✋ They paused mid-sentence (\"{user_text[-40:]}\") and went "
+                                                    "on: the AI lets them finish")
+                from ..ws import fire
+                fire(_answer_held(sid, time.time()))
+                return
+            if any(l["role"] == "ai" and l["ts"] > held_at
+                   for l in (await state.get_session(sid) or {}).get("transcript") or []):
+                return      # meanwhile the AI reacted ("Okay, I will click the" + the click: "Nice. Now ..."): one voice
         before = messages
         messages, asked_lang = await _language_turn(sid, sess, user_text, messages)
         if asked_lang or messages is not before:
@@ -548,6 +644,11 @@ async def _intent_turn(sid: str, sess: dict, intent: str, messages: list[dict]) 
 
 
 _SENT_END = re.compile(r"[.!?।](?=\s|$)")
+_SENT_SPLIT = re.compile(r"(?<=[.!?।])\s+")
+# "Let me check what it says." / "One moment." / "Main dekhta hoon.": a promise that more is coming this turn.
+_PROMISE = re.compile(r"\b(let me (check|look|see|find|verify|test|read)|one (moment|sec(ond)?)|give me a "
+                      r"(moment|sec(ond)?)|i'?ll (check|look)|checking)\b|"
+                      r"\b(dekh|check kar)(ta|ti) (hoon|hun|hu)\b|देखता|देखती|चेक कर", re.I)
 
 # One action per instruction (Rujal, 8e9b1b94: "Now open the Models tab, then the sliders icon on the Murf row."):
 # a sentence that joins two actions says only the first; the next comes once they've done it.
@@ -688,10 +789,18 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
                 results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": True, "content": str(e)[:300]})
         if spoken.strip() and all(b.name in FINAL_TOOLS for b in tool_uses):
             return     # it said the instruction and set what to watch for: nothing more to say, no second round
+        promised = bool(_PROMISE.search(_SENT_SPLIT.split(spoken.strip())[-1])) if spoken.strip() else False
+        if promised:
+            # "Let me check what it says." and then it looked: what it found is said too, past the length cap (seen
+            # live, b1ec54af 397 s: the check came back after the 2-sentence cap, nothing more was said, 48 s of quiet).
+            capped = False
+            max_sentences = max(max_sentences, len(_SENT_END.findall(spoken)) + 2)
         if spoken.strip():
             results.append({"type": "text", "text": f"[Already said aloud this turn: \"{spoken.strip()[-400:]}\" "
-                                                    "Carry on from there. Don't repeat any of it; if there's nothing "
-                                                    "new to say, say nothing.]"})
+                                                    "Carry on from there. Don't repeat any of it; "
+                                                    + ("you said you'd check: now say what you found, in one short "
+                                                       "sentence, and the next action.]" if promised else
+                                                       "if there's nothing new to say, say nothing.]")})
         convo.append({"role": "user", "content": results})
     yield "Sorry, give me a second."
 

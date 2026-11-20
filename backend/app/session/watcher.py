@@ -30,13 +30,27 @@ def start(sid: str) -> None:
         _loops[sid] = asyncio.get_running_loop().create_task(_nag_loop(sid))
 
 
+DONE_LEFT_S = 30           # the fix is done and the AI has been out of the call this long: the call is over
+
+
 async def _nag_loop(sid: str) -> None:
     await asyncio.sleep(8)   # let the greeting finish
     last_ask = 0.0
+    left_at = 0.0
     while True:
         sess = await state.get_session(sid)
-        if not sess or sess["mode"] == "done" or (sess["mode"] == "handoff" and sess.get("human_joined")):
+        if not sess or (sess["mode"] == "handoff" and sess.get("human_joined")):
             return
+        if sess["mode"] == "done":
+            # The fix is done but the call goes on while the AI is in it ("is it published?", "how do I make a
+            # campaign?"): keep watching (Rujal, b1ec54af: after "It works!" at 288 s this loop stopped, so clicks got
+            # no reaction and 48 s of silence got nothing). It ends once the AI has left the call.
+            if sess.get("agent_id"):
+                left_at = 0.0
+            elif not left_at:
+                left_at = time.time()
+            elif time.time() - left_at > DONE_LEFT_S:
+                return
         if time.time() - sess["created_at"] > 3 * 3600:
             return
         if not sess.get("agent_id") or state.listening(sess):
@@ -60,9 +74,10 @@ async def _nag_loop(sid: str) -> None:
             await state.update(sid, {"share_asks": n + 1})
             await voice.say(sid, SHARE_ASKS[min(n, len(SHARE_ASKS) - 1)])
             last_ask = time.time()
-        elif sess["mode"] == "guiding" and sess.get("screen_shared"):
+        elif sess["mode"] in ("guiding", "done") and sess.get("screen_shared"):
             await expect.tick(sid)                  # waiting for an instruction to be done: help a stuck customer
-            await observer.tick(sid)
+            if sess["mode"] == "guiding":
+                await observer.tick(sid)
         await expect.drive(sid)                     # quiet for a few seconds: the AI takes the lead
         await asyncio.sleep(2)
 
@@ -113,6 +128,9 @@ async def on_frame(sid: str, frame: dict) -> None:
         apps.left_app(sid)
         return                                      # nothing on our own page proves or shows anything
     frame = await without_our_lines(sid, frame)
+    if frame.get("changed") and frame.get("source") == "page":
+        from . import actions  # local import: avoid cycle
+        fire(actions.page_said(sid, frame["items"]))   # "Agent published successfully!": remembered for later
     if frame.get("changed"):
         sess = await state.get_session(sid)
         if sess:

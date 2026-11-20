@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     # stays quiet if the expert has started talking again (brain.respond).
     teach_end_of_speech_ms: int = 2000
     teach_reply_hold_s: float = 1.0
+    # Customer calls: a line that stops mid-sentence ("Yeah. So", "Okay. I will click the": no full stop, or ending on
+    # "so" / "the" / a comma) waits this long for more before the AI answers, and the AI says nothing if they go on
+    # (Rujal, b1ec54af: "it should speak when the customer is quiet for 3-4 seconds, like a human does"). With Agora's
+    # own end-of-speech wait that is ~3 s of quiet. A finished sentence ("." or "?") is still answered at once: in 267
+    # English lines from past calls, 223 ended in "." or "?" and almost all of the 44 others were cut-off halves. 0 = off.
+    reply_hold_s: float = 2.5
     # Agora join properties.geofence.area: GLOBAL | NORTH_AMERICA | EUROPE | ASIA | INDIA | JAPAN ("" = not sent).
     # Agora's per-turn "transport" was ~450 ms in our calls (median). Tested 2026-11-19 with INDIA: the join took 4.3 s
     # (1.6 s without) and Agora reported no TTS metrics for its lines, so it's off until heard on a real call.

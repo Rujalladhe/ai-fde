@@ -67,6 +67,16 @@ How you work:
 """
 
 
+async def _still_on_screen(sid: str, text: str) -> bool:
+    """Is this text on the screen the AI sees right now (not the meeting page)?"""
+    from ..vision import ocr
+    frame = await ocr.latest_frame(sid)
+    if not frame or frame.get("ours"):
+        return False
+    want = ocr._compact(text)
+    return bool(want) and want in ocr._compact(frame.get("text", ""))
+
+
 def _app_name(pack: dict, app_id: str) -> str:
     return next((a.get("name", app_id) for a in pack.get("apps") or [] if a["id"] == app_id), app_id)
 
@@ -118,7 +128,11 @@ async def build_parts(sid: str) -> tuple[str, str]:
     elif mode == "handoff":
         parts.append("A human specialist is being brought in. Keep the customer company briefly; don't start new steps.")
     elif mode == "done":
-        parts.append("The session is finished and the report is on their screen. Answer briefly and say goodbye.")
+        parts.append("The fix is done and checked; the report is ready. The call goes on: if they ask for anything "
+                     "else (is it really saved/published, another task, a question about their screen), help exactly as "
+                     "before: look at the screen text first, one action at a time, and call instruct for each action. "
+                     "If the screen disagrees with what was done earlier (e.g. 'Unpublished changes'), believe the "
+                     "screen. Say goodbye only when they say they're finished.")
 
     if not sess.get("screen_shared"):
         parts.append(f"SCREEN NOT SHARED (asked {sess.get('share_asks', 0)} times). Ask them to click 'Share screen' "
@@ -186,9 +200,16 @@ async def build_parts(sid: str) -> tuple[str, str]:
     tabs = actions.tabs_line(sid)
     if tabs:
         parts.append(f"OPEN TABS (from their browser): {tabs}")
+    earlier = actions.earlier(sid)
+    if earlier:
+        # Rujal, b1ec54af: "it should know what the customer did before". Two minutes of actions wasn't enough.
+        parts.append("EARLIER IN THIS CALL (what they did before that, oldest first):\n  " + "\n  ".join(earlier))
     recent = actions.timeline(sid, 8)
     if recent:
-        parts.append("RECENT ACTIONS (what the customer did, newest last):\n  " + "\n  ".join(recent))
+        parts.append("RECENT ACTIONS (what the customer did, newest last; these are facts from their browser: never "
+                     "ask them to do something listed here again, unless the screen asks for it again, like a confirm "
+                     "box with the same button. If the screen doesn't show its result yet, say you saw it and look "
+                     "again):\n  " + "\n  ".join(recent))
     waiting = expect.prompt_line(sid)
     if waiting:
         parts.append(waiting)
@@ -210,7 +231,9 @@ async def build_parts(sid: str) -> tuple[str, str]:
         parts.append(f"Greyed out (disabled) on their screen: {', '.join(st['disabled'])}")
     if st.get("empty_required"):
         parts.append(f"Required fields still empty: {', '.join(st['empty_required'])}")
-    if sess.get("screen_error"):
+    if sess.get("screen_error") and await _still_on_screen(sid, sess["screen_error"]):
+        # Only while it's still there (b1ec54af: "Failure message" stayed in every prompt for the whole call, and the
+        # AI kept talking about an error that wasn't on the screen).
         parts.append(f"Error seen on their screen: {sess['screen_error']}")
     if sess.get("offered_tour"):
         t = sess["offered_tour"]
