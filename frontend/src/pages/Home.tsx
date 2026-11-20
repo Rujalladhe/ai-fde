@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, authToken, Guide, Pack, teamKey } from "../lib/api";
+import { api, Guide, Pack, teamKey } from "../lib/api";
 import { useLanguages } from "../components/LangPicker";
+import Landing from "./Landing";
 
 type Status = { integrations: Record<string, boolean>; public_base_url: string; model: string };
 
@@ -28,11 +29,11 @@ export default function Home() {
   const [created, setCreated] = useState<{ _id: string; account_id: string | null } | null>(null);
   const [error, setError] = useState("");
   const nav = useNavigate();
-  // The public link (anyone but the team on this machine): the front door is the sign-in and the onboarding.
+  // The public link (anyone but the team on this machine): the front door is the landing page with its sign-in.
   const visitor = !["localhost", "127.0.0.1"].includes(location.hostname) && !teamKey();
 
   useEffect(() => {
-    if (visitor) { nav(authToken() ? "/onboarding" : "/login", { replace: true }); return; }
+    if (visitor) return;
     api<Pack[]>("/api/packs").then(setPacks);
     api<Status>("/api/status").then(setStatus);
     api("/api/learning/stats").then(setLearned).catch(() => {});
@@ -55,7 +56,7 @@ export default function Home() {
     setError("Demo reset: InvoiceFlow's bug is planted again.");
   }
 
-  if (visitor) return null;
+  if (visitor) return <Landing />;
   const productLink = (acct: string | null) => pack?.product_url?.startsWith("/") ? `${pack.product_url}?acct=${acct || "acme"}` : pack?.product_url;
 
   return (

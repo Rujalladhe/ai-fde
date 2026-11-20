@@ -13,6 +13,7 @@ import Teach, { TeachStart } from "./pages/Teach";
 import Learning from "./pages/Learning";
 import Login from "./pages/Login";
 import Onboarding from "./pages/Onboarding";
+import Landing from "./pages/Landing";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
@@ -30,6 +31,7 @@ createRoot(document.getElementById("root")!).render(
         <Route path="/learning" element={<Learning />} />
         <Route path="/login" element={<Login />} />
         <Route path="/onboarding" element={<Onboarding />} />
+        <Route path="/welcome" element={<Landing />} />
       </Routes>
     </BrowserRouter>
   </StrictMode>
