@@ -254,24 +254,38 @@ function Doubts({ sid, doubts }: { sid: string; doubts: Doubt[] }) {
 }
 
 /** Who is talking (the expert's mic, the AI's voice), for the server: the AI asks only in the expert's pauses,
- *  never over them (POST /talk, like the meeting page; without it the server can only guess from the transcript). */
+ *  never over them (POST /talk, like the meeting page; without it the server can only guess from the transcript).
+ *  The expert can always cut the AI off (Rujal, call 81181927: "when I talk, he should shut up"). Agora doesn't stop
+ *  the AI on sound (agent.interruption), so when their voice keeps going over the AI for BARGE_MS this page turns the
+ *  AI down at once and asks the server to stop it (voice.barge_in -> Agora's interrupt). Their voice must be clearly
+ *  louder than the AI's own sound leaking from the speakers into the mic. */
 function useTalkReporter(sid: string, call: { current: Call | null }, aiTrack: { current: IRemoteAudioTrack | null }, on: boolean) {
   useEffect(() => {
     if (!on) return;
     type Sp = { talking: boolean; loudSince: number; lastLoud: number; start: number };
     const me: Sp = { talking: false, loudSince: 0, lastLoud: 0, start: 0 };
     const ai: Sp = { talking: false, loudSince: 0, lastLoud: 0, start: 0 };
-    const send = (who: string, talking: boolean, ms = 0) =>
+    const BARGE_MS = 400;
+    let ducked = false, bargeAsked = false;
+    let echo = 0;          // how loud the AI sounds in the expert's mic while they're quiet (learned)
+    const send = (who: string, talking: boolean, ms = 0, extra: Record<string, unknown> = {}) =>
       fetch(`/api/sessions/${sid}/talk`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ who, talking, ms: Math.round(ms) }) }).catch(() => {});
+        body: JSON.stringify({ who, talking, ms: Math.round(ms), ...extra }) }).catch(() => {});
+    const volume = (v: number) => { try { aiTrack.current?.setVolume(v); } catch {} };
     const step = (who: string, sp: Sp, loud: boolean, minMs: number, now: number) => {
       if (loud) {
         if (!sp.loudSince) sp.loudSince = now;
         sp.lastLoud = now;
-        if (!sp.talking && now - sp.loudSince >= minMs) { sp.talking = true; sp.start = sp.loudSince; void send(who, true); }
+        if (!sp.talking && now - sp.loudSince >= minMs) {
+          sp.talking = true; sp.start = sp.loudSince;
+          void send(who, true, 0, who === "customer" && ai.talking ? { barge: true } : {});
+        }
       } else {
         sp.loudSince = 0;
-        if (sp.talking && now - sp.lastLoud > 700) { sp.talking = false; void send(who, false, sp.lastLoud - sp.start); }
+        if (sp.talking && now - sp.lastLoud > 700) {
+          sp.talking = false; void send(who, false, sp.lastLoud - sp.start);
+          if (who === "customer") bargeAsked = false;
+        }
       }
     };
     const t = window.setInterval(() => {
@@ -280,9 +294,18 @@ function useTalkReporter(sid: string, call: { current: Call | null }, aiTrack: {
       try { mine = call.current?.mic?.getVolumeLevel() ?? 0; } catch {}
       try { its = aiTrack.current?.getVolumeLevel() ?? 0; } catch {}
       step("ai", ai, its > 0.03, 150, now);
-      step("customer", me, mine > 0.05 && !ai.talking, 200, now);   // (its own voice through the speakers isn't them)
+      if (ai.talking && !me.talking && !ducked) echo = echo ? echo * 0.95 + mine * 0.05 : mine;
+      // While the AI talks, its voice can leak into the mic: only a voice well above that leak is the expert.
+      const need = ai.talking ? Math.max(0.08, echo * 2.5) : 0.05;
+      step("customer", me, mine > need, 200, now);
+      if (me.talking && ai.talking && !ducked) { ducked = true; volume(10); }
+      if (me.talking && ai.talking && !bargeAsked && me.lastLoud - me.start >= BARGE_MS) {
+        bargeAsked = true;
+        void send("customer", true, me.lastLoud - me.start, { barge: true, interrupt: true });
+      }
+      if (ducked && (!ai.talking || (!me.talking && now - me.lastLoud > 800))) { ducked = false; volume(100); }
     }, 50);
-    return () => { window.clearInterval(t); if (me.talking) void send("customer", false); };
+    return () => { window.clearInterval(t); volume(100); if (me.talking) void send("customer", false); };
   }, [sid, on]);   // eslint-disable-line react-hooks/exhaustive-deps
 }
 

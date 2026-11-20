@@ -158,13 +158,35 @@ def _said_again(sess: dict, text: str, within: float = 5.0) -> bool:
     return bool(last and time.time() - last["ts"] < within and norm(last["text"]) == norm(text))
 
 
+async def _expert_still_talking(sid: str) -> bool:
+    """Teach calls: Agora ends the turn after 2 s of silence (its maximum); wait the rest of the 3 s (Rujal: "if I'm
+    silent for 3 seconds, then it should only ask") and say nothing if the expert has started talking again."""
+    from ..session import talk  # local import: avoid cycle
+    hold = get_settings().teach_reply_hold_s
+    if hold <= 0:
+        return False
+    await asyncio.sleep(hold)
+    return talk.get(sid).customer
+
+
+def fire_digest(sid: str) -> None:
+    from ..learn import curious  # local import: avoid cycle
+    from ..ws import fire
+    fire(curious.digest(sid))
+
+
 async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncIterator[str]:
     """Yield spoken text chunks for one customer turn (or, with event=True, for a UI event like a click)."""
     sess = await state.get_session(sid)
     user_text = _last_user_text(messages)
     if sess.get("kind") == "teach":
+        if not event and not user_text.strip():
+            return                     # no words recognised: never talk over the expert about nothing
         if not event:
             await state.add_transcript(sid, "expert", user_text)
+            if await _expert_still_talking(sid):
+                fire_digest(sid)
+                return                 # they only paused: what they said stays in the transcript for the next reply
         out = []
         async for chunk in _apprentice(sid, sess, messages):
             out.append(chunk)
@@ -229,6 +251,19 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             asked, phrase = True, ""                  # "kahan hai?" / "dikh nahi raha": what we were just talking about
         if asked:                                     # also after the guide is done: anything on their screen
             label, on_screen = await pinpoint.resolve_label(sid, phrase)
+            from ..session import walk  # local import: avoid cycle
+            way = await walk.where_for_question(sid, label) if label else None
+            if way:
+                # It's on another page (Rujal, 3df285eb: "where is it?" -> "Okay, pointing at it now", with nothing
+                # to point at): say where they are and the click back, and point at that.
+                line = way["line"] if i18n.is_english(sess.get("language")) else \
+                    await i18n.translate(way["line"], sess.get("language"))
+                from ..ws import fire
+                fire(pinpoint.show_after_speaking(sid, way["label"], "asked"))
+                yield line
+                await state.add_transcript(sid, "ai", line)
+                await state.update(sid, {"focus_target": way["label"]}, publish=False)
+                return
             if label and on_screen:
                 line = await intents.line("pointing", sess.get("language"))     # a fixed line: no translation call
                 from ..ws import fire

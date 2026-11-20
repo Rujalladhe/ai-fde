@@ -66,7 +66,8 @@ async def start(sid: str, text: str | None = None) -> str:
     """Start the AI in the call, in the session's language. Returns the agent id."""
     sess = await state.get_session(sid)
     text = text or await greeting(sess)
-    agent_id = await agora.start_agent(sid, sess["channel"], sess["llm_secret"], text, sess.get("language") or "en")
+    agent_id = await agora.start_agent(sid, sess["channel"], sess["llm_secret"], text, sess.get("language") or "en",
+                                       sess.get("kind") or "")
     await state.update(sid, {"agent_id": agent_id})
     from ..db import get_db  # every agent this call had: Agora's per-turn latency is queried by agent id afterwards
     await get_db().sessions.update_one({"_id": sid}, {"$push": {"agent_ids": {"id": agent_id, "ts": state.now()}}})

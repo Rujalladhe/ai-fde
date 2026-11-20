@@ -27,7 +27,8 @@ def _auth_header(channel: str) -> dict:
     return {"Authorization": f'agora token="{build_token(channel, AGENT_UID)}"'}
 
 
-def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: str, language: str = "en") -> dict:
+def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: str, language: str = "en",
+                    kind: str = "") -> dict:
     s = get_settings()
     lang = i18n.lang(language)
     return {
@@ -39,7 +40,7 @@ def build_join_body(session_id: str, channel: str, llm_secret: str, greeting: st
             "remote_rtc_uids": [str(CUSTOMER_UID)],
             "idle_timeout": 120,
             **({"geofence": {"area": s.agora_geofence.upper()}} if s.agora_geofence else {}),
-            "turn_detection": turn_detection(language),
+            "turn_detection": turn_detection(language, kind),
             "interruption": interruption(),
             **speaker_lock(),
             "asr": {"language": i18n.asr_language(language), "vendor": "ares", "params": {}},
@@ -90,11 +91,13 @@ def speaker_lock() -> dict:
     return {"advanced_features": {"enable_sal": True}, "sal": {"sal_mode": "locking"}}
 
 
-def turn_detection(language: str = "en") -> dict:
-    """Agora join `turn_detection` (docs: api-ref/conversational-ai/join.md, checked 2026-11-18)."""
+def turn_detection(language: str = "en", kind: str = "") -> dict:
+    """Agora join `turn_detection` (docs: api-ref/conversational-ai/join.md, checked 2026-11-18).
+    Teach calls wait for a long pause (teach_end_of_speech_ms) before the AI answers, in any language."""
     s = get_settings()
     code = language or "en"
-    semantic = code in ("en", "en-IN", "zh")       # Agora's semantic end-of-speech: English and Chinese only
+    teach = kind == "teach"
+    semantic = code in ("en", "en-IN", "zh") and not teach   # Agora's semantic end-of-speech: English and Chinese only
     return {
         "mode": "default",
         "config": {
@@ -105,7 +108,8 @@ def turn_detection(language: str = "en") -> dict:
                 "prefix_padding_ms": 800}},
             "end_of_speech": ({"mode": "semantic", "semantic_config": {"silence_duration_ms": 320, "max_wait_ms": 3000}}
                               if semantic else
-                              {"mode": "vad", "vad_config": {"silence_duration_ms": s.end_of_speech_silence_ms}}),
+                              {"mode": "vad", "vad_config": {"silence_duration_ms":
+                                                    s.teach_end_of_speech_ms if teach else s.end_of_speech_silence_ms}}),
         },
     }
 
@@ -158,8 +162,9 @@ async def _post(path: str, channel: str, body: dict | None = None) -> dict:
     return r.json() if r.content else {}
 
 
-async def start_agent(session_id: str, channel: str, llm_secret: str, greeting: str, language: str = "en") -> str:
-    body = build_join_body(session_id, channel, llm_secret, greeting, language)
+async def start_agent(session_id: str, channel: str, llm_secret: str, greeting: str, language: str = "en",
+                      kind: str = "") -> str:
+    body = build_join_body(session_id, channel, llm_secret, greeting, language, kind)
     face = await avatar.join_config(session_id, channel)            # the AI's face, when it's on
     if face:
         try:

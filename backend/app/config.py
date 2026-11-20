@@ -48,6 +48,14 @@ class Settings(BaseSettings):
     # 500 (was 700, Agora's default is 640): the AI leads with yes/no questions, so answers are short; raise it if the
     # AI starts answering before people finish.
     end_of_speech_silence_ms: int = 500
+    # Teach calls: the expert narrates while doing the task and pauses mid-sentence ("So the phone numbers that we'll
+    # have... can you see my screen?"). Call 81181927: semantic end-of-speech (320 ms) answered every half-sentence
+    # and the AI talked over them. Rujal: "if I'm silent for 3 seconds, then it should only ask". So in teach calls
+    # the turn ends after 3 s of silence: Agora's VAD waits up to 2000 ms (its maximum: a join with 3000 was refused,
+    # 400 "must be less than or equal to 2000", checked 2026-11-20), then the server waits teach_reply_hold_s more and
+    # stays quiet if the expert has started talking again (brain.respond).
+    teach_end_of_speech_ms: int = 2000
+    teach_reply_hold_s: float = 1.0
     # Agora join properties.geofence.area: GLOBAL | NORTH_AMERICA | EUROPE | ASIA | INDIA | JAPAN ("" = not sent).
     # Agora's per-turn "transport" was ~450 ms in our calls (median). Tested 2026-11-19 with INDIA: the join took 4.3 s
     # (1.6 s without) and Agora reported no TTS metrics for its lines, so it's off until heard on a real call.

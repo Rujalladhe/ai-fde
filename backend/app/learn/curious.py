@@ -27,9 +27,10 @@ from ..ws import fire
 log = logging.getLogger("learn.curious")
 
 TICK_S = 1.5
-QUIET_S = 2.5               # nobody talking for this long before the AI asks (never over the expert)
+QUIET_S = 3.0               # nobody talking for this long before the AI asks (Rujal: silent 3 s, only then ask)
 CLICK_QUIET_S = 4.0         # ...and no click/typing for this long during the demo (they paused, not mid-flow)
-ANSWER_WAIT_S = 10.0        # after a question, give them this long to answer (or to show it) before the next one
+ANSWER_WAIT_S = 10.0        # a question asked this recently may still be being answered (unresolved())
+ROUND_REASK_S = 20.0        # after Finish: an unanswered question waits this long before the next one
 GAP_DEMO_S = 12.0           # at most one question per 12 s while they're still doing the task
 GAP_ROUND_S = 4.0           # after Finish: one after the other
 MAX_ASKS = 2                # a doubt the expert ignores is asked once more, then left
@@ -208,10 +209,14 @@ async def _loop(sid: str) -> None:
         await asyncio.sleep(TICK_S)
 
 
-def _waiting_on_ai_question(tr: list[dict], now: float) -> bool:
-    """The AI's last line was a question and nobody has answered yet (the apprentice's own follow-ups count too)."""
+def _waiting_on_ai_question(tr: list[dict], now: float, in_round: bool = False) -> bool:
+    """The AI's last line was a question and the expert hasn't said anything since. During the demo it waits for them
+    to speak, however long (call 81181927: with a 10 s limit it asked 24 questions in a row, one every 12 s, while the
+    expert was busy and then gone). After Finish, an ignored question waits ROUND_REASK_S before the next."""
     last = next((l for l in reversed(tr) if l["role"] in ("ai", "expert", "customer")), None)
-    return bool(last and last["role"] == "ai" and "?" in last["text"] and now - last["ts"] < ANSWER_WAIT_S)
+    if not (last and last["role"] == "ai" and "?" in last["text"]):
+        return False
+    return not in_round or now - last["ts"] < ROUND_REASK_S
 
 
 def pick(doubts: list[dict], in_round: bool, about_n: int | None) -> dict | None:
@@ -255,7 +260,7 @@ async def tick(sid: str, sess: dict) -> bool:
         return False                        # someone just said something (also when the page doesn't report talking)
     if not in_round and now - recorder.last_action_at(sid) < CLICK_QUIET_S:
         return False                        # they're mid-flow: don't break it
-    if _waiting_on_ai_question(tr, now):
+    if _waiting_on_ai_question(tr, now, in_round):
         return False
     doubts = _doubts(sess)
     d = pick(doubts, in_round, recorder.last_action_n(sid))

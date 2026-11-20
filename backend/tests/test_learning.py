@@ -180,7 +180,7 @@ async def test_smooth_call_skips_the_coach(monkeypatch):
 async def test_language_switch_rejoins_agent(monkeypatch):
     joined = []
 
-    async def fake_start(session_id, channel, secret, greeting, lang="en"):
+    async def fake_start(session_id, channel, secret, greeting, lang="en", kind=""):
         joined.append((lang, greeting))
         return "agent-2"
 
@@ -218,3 +218,42 @@ def test_speak_text_fits_agora_limit_and_noise_settings():
     assert td["start_of_speech"]["vad_config"]["speaking_interrupt_duration_ms"] >= 200   # a click can't stop the AI
     assert agora.speaker_lock() == {}                                    # speaker lock off by default (see config)
     assert agora.turn_detection("hi")["config"]["end_of_speech"]["mode"] == "vad"         # semantic is English/Chinese only
+
+
+def test_teach_call_waits_3s_of_silence_before_answering():
+    """Call 81181927: semantic end-of-speech (320 ms) answered every half-sentence of the expert."""
+    from app.agora import agent as agora
+    for lang in ("en", "hi"):
+        eos = agora.turn_detection(lang, "teach")["config"]["end_of_speech"]
+        assert eos == {"mode": "vad", "vad_config": {"silence_duration_ms": 2000}}
+        body = agora.build_join_body("s", "c", "x", "hi", lang, "teach")["properties"]
+        assert body["turn_detection"]["config"]["end_of_speech"]["vad_config"]["silence_duration_ms"] == 2000
+    assert agora.turn_detection("en", "help")["config"]["end_of_speech"]["mode"] == "semantic"   # customer calls unchanged
+
+
+def test_apprentice_never_chains_unanswered_questions():
+    """Call 81181927: the AI asked 24 questions, one every 12 s, while nobody answered."""
+    from app.learn import curious
+    now = 1000.0
+    asked = [{"role": "expert", "text": "Okay.", "ts": 900.0}, {"role": "ai", "text": "What is UDP here?", "ts": 910.0}]
+    assert curious._waiting_on_ai_question(asked, now)                       # demo: waits for them, however long
+    assert not curious._waiting_on_ai_question(asked, now, in_round=True)    # after Finish: next one after 20 s
+    assert curious._waiting_on_ai_question(asked, 920.0, in_round=True)
+    answered = asked + [{"role": "expert", "text": "It's the protocol.", "ts": 950.0}]
+    assert not curious._waiting_on_ai_question(answered, now)
+    assert curious.QUIET_S >= 3.0
+    from app.config import get_settings
+    assert get_settings().teach_end_of_speech_ms <= 2000 < get_settings().teach_end_of_speech_ms + \
+        get_settings().teach_reply_hold_s * 1000 + 1      # Agora's max is 2000; the server holds the rest of the 3 s
+
+
+async def test_apprentice_stays_quiet_when_the_expert_only_paused():
+    """Agora ends the turn after 2 s; if the expert is talking again 1 s later, the AI says nothing."""
+    from app.llm import brain
+    from app.session import talk
+    sid = (await state.create_session("invoiceflow", "Rujal", None, None, kind="teach",
+                                      teach={"status": "recording", "title": "x", "doubts": []}))["_id"]
+    talk.get(sid).customer = True
+    out = [c async for c in brain.respond(sid, [{"role": "user", "content": "So the phone numbers that we'll have"}])]
+    sess = await state.get_session(sid)
+    assert out == [] and [l["role"] for l in sess["transcript"]] == ["expert"]   # kept for the next reply
