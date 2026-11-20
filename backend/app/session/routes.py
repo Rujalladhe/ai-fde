@@ -15,7 +15,7 @@ from ..vision import dom, latency, ocr
 from ..ws import fire, hub
 from .. import i18n
 from ..learn import recorder
-from . import actions, escalation, expect, language, pinpoint, state, ticket, voice, watcher
+from . import actions, escalation, expect, language, pinpoint, spot, state, ticket, voice, watcher
 
 router = APIRouter(tags=["sessions"])
 log = logging.getLogger("sessions")
@@ -62,6 +62,9 @@ class TalkIn(BaseModel):
 
 class PointIn(BaseModel):
     target: str = ""
+    x: float | None = None    # the specialist tapped their screen: 0..1 across the shared screen...
+    y: float | None = None    # ...and 0..1 down (spot.py)
+    id: str = ""              # the tap, so its 'drawn' answer finds it
 
 
 async def _sess(sid: str) -> dict:
@@ -463,8 +466,11 @@ async def say(sid: str, body: SayIn):
 
 @router.post("/api/sessions/{sid}/point")
 async def point(sid: str, body: PointIn):
-    """Show the arrow: on the given text, or on the current step's button. Used by 'Test arrow' and the specialist."""
+    """Show the arrow: where the specialist tapped their screen (x, y), on the given text, or on the current step's
+    button. Used by 'Test arrow' and the specialist."""
     sess = await _sess(sid)
+    if body.x is not None and body.y is not None:
+        return await spot.point_at(sid, body.x, body.y, body.id)
     target = body.target.strip()
     if not target:
         step = state.current_step(sess, await state.get_guide(sess))
@@ -473,6 +479,14 @@ async def point(sid: str, body: PointIn):
     res = await point_at_core(sid, target, why="manual")
     return {"target": target, "circled": res.get("found", False),
             "pointer_connected": hub.count(sid, "extension") > 0}
+
+
+@router.post("/api/sessions/{sid}/unpoint")
+async def unpoint(sid: str):
+    """The specialist takes the pointer off the customer's screen."""
+    await _sess(sid)
+    await spot.clear(sid)
+    return {"ok": True}
 
 
 @router.post("/api/sessions/{sid}/test-call")
@@ -555,6 +569,8 @@ async def ws(sid: str, websocket: WebSocket, client: str = "page", key: str = ""
                     fire(_on_tab(sid, sess, msg))               # tab opened / closed / switched / new address
                 elif t == "tabs" and isinstance(msg.get("tabs"), list):
                     actions.on_tabs(sid, msg["tabs"])           # the open tabs, after every change
+                elif t == "spot_drawn":
+                    fire(spot.on_drawn(sid, msg))               # the specialist's tap is on their screen now
                 elif t == "clicked" and isinstance(msg.get("target"), str):
                     fire(_on_pointed_click(sid, msg["target"][:200]))
                 elif t == "customer_click" and isinstance(msg.get("label"), str):     # extension 0.7.x
@@ -608,6 +624,8 @@ async def _on_act(sid: str, msg: dict) -> None:
     ev = await actions.on_act(sid, msg)
     if not ev:
         return
+    if ev["type"] == "click" and msg.get("by") == "specialist":
+        return          # what the specialist circled: in the timeline, but theirs to judge (never the AI's "No, not that")
     from . import walk
     if ev["type"] == "click":
         if await walk.on_click(sid, ev["label"], ev["nav"], ev.get("role", ""), pointed=bool(msg.get("pointed"))):

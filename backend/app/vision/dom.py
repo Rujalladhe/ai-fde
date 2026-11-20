@@ -87,31 +87,134 @@ def _key(t: str) -> str:
     return ocr._compact(t)
 
 
+def _pairs(page_items: list[dict], screen_items: list[dict]) -> list[tuple[list, list]]:
+    """(screen box, page box) of the words both have (4+ letters, the first time the page has them)."""
+    dom = {}
+    for it in page_items:
+        k = _key(it["text"])
+        if len(k) >= 4:
+            dom.setdefault(k, it)
+    pairs = []
+    for it in screen_items:
+        k = _key(it["text"])
+        if len(k) >= 4 and k in dom:
+            pairs.append((it["box"], dom[k]["box"]))
+    return pairs
+
+
+def _fit(pairs: list[tuple[list, list]]) -> dict:
+    """Page CSS px -> screen pixels: screen = o + s * page (the medians shrug off a few wrong pairs)."""
+    sx = statistics.median(o[2] / d[2] for o, d in pairs if d[2] > 0)
+    sy = statistics.median(o[3] / d[3] for o, d in pairs if d[3] > 0)
+    ox = statistics.median(o[0] - sx * d[0] for o, d in pairs)
+    oy = statistics.median(o[1] - sy * d[1] for o, d in pairs)
+    return {"sx": sx, "sy": sy, "ox": ox, "oy": oy}
+
+
 def check_match(sid: str, frame: dict) -> bool:
     """Does the shared screen show the page we have a snapshot of? Also learns the page->screen mapping."""
     snap = _snap.get(sid)
     if not snap or time.time() - snap["ts"] > SNAP_MAX_AGE_S:
         return False
-    dom = {}
-    for it in snap["items"]:
-        k = _key(it["text"])
-        if len(k) >= 4:
-            dom.setdefault(k, it)
-    pairs = []
-    for it in frame["items"]:
-        k = _key(it["text"])
-        if len(k) >= 4 and k in dom:
-            pairs.append((it["box"], dom[k]["box"]))
+    pairs = _pairs(snap["items"], frame["items"])
     screen_words = {_key(i["text"]) for i in frame["items"] if len(_key(i["text"])) >= 4}
     if len(pairs) < 3 or len(pairs) < 0.35 * max(1, len(screen_words)):
         _link.pop(sid, None)                 # the shared screen is something else (another tab or app)
         return False
-    sx = statistics.median(o[2] / d[2] for o, d in pairs if d[2] > 0)
-    sy = statistics.median(o[3] / d[3] for o, d in pairs if d[3] > 0)
-    ox = statistics.median(o[0] - sx * d[0] for o, d in pairs)
-    oy = statistics.median(o[1] - sy * d[1] for o, d in pairs)
-    _link[sid] = {"until": time.time() + MATCH_TTL_S, "sx": sx, "sy": sy, "ox": ox, "oy": oy}
+    _link[sid] = {"until": time.time() + MATCH_TTL_S, **_fit(pairs)}
     return True
+
+
+def _unique_pairs(page_items: list[dict], screen_items: list[dict]) -> list[tuple[list, list]]:
+    """(screen box, page box) of the words that both have exactly once ('Published' on two rows can't place anything)."""
+    def once(items):
+        seen: dict[str, list] = {}
+        for it in items:
+            k = _key(it["text"])
+            if len(k) >= 4:
+                seen.setdefault(k, []).append(it["box"])
+        return {k: v[0] for k, v in seen.items() if len(v) == 1}
+    page, screen = once(page_items), once(screen_items)
+    return [(screen[k], page[k]) for k in screen if k in page][:60]
+
+
+def _fit_uniform(pairs: list[tuple[list, list]]) -> dict | None:
+    """screen = o + s * page, from the words' centres, with ONE scale for both directions (a picture of a screen is
+    never stretched). The scale is the median of the slopes between every two words (Theil-Sen), so a few misread
+    words don't move it. _fit's width and height ratios are too rough for pointing: OCR boxes hug the letters while
+    the page's text boxes are whole lines (20-40 % taller), which puts a tap far down a long page off by a button or
+    more. Only when most words agree (3+ within 14 px)."""
+    pts = [((o[0] + o[2] / 2, o[1] + o[3] / 2), (d[0] + d[2] / 2, d[1] + d[3] / 2)) for o, d in pairs]
+    slopes = []
+    for i in range(len(pts)):
+        for j in range(i + 1, len(pts)):
+            (a, p), (b, q) = pts[i], pts[j]
+            for k in (0, 1):
+                if abs(q[k] - p[k]) >= 24:
+                    slopes.append((b[k] - a[k]) / (q[k] - p[k]))
+    if len(pts) < 3 or len(slopes) < 2:
+        return None
+    s = statistics.median(slopes)
+    if not 0.2 < s < 5:
+        return None
+    ox = statistics.median(a[0] - s * p[0] for a, p in pts)
+    oy = statistics.median(a[1] - s * p[1] for a, p in pts)
+    good = sum(1 for a, p in pts if abs(ox + s * p[0] - a[0]) <= 14 and abs(oy + s * p[1] - a[1]) <= 14)
+    return {"sx": s, "sy": s, "ox": ox, "oy": oy} if good >= 3 and good >= 0.5 * len(pts) else None
+
+
+def page_point(sid: str, u: float, v: float, w: int, h: int, screen_items: list[dict]) -> dict | None:
+    """Where a spot of the shared screen is on their page. u, v: 0..1 across and down the screen image (w x h pixels,
+    whose OCR words are screen_items). {"x", "y"} in page CSS px (+ the page's size and address, and the mapping used);
+    {"outside": True} when the spot is off the page (the browser's own bars, another window, the desktop); None when
+    the page isn't known, isn't what they're looking at, or can't be placed on the picture surely enough (then the
+    words under the finger are pointed at instead: better no circle than one on the wrong button)."""
+    snap = _snap.get(sid)
+    if not snap or time.time() - snap["ts"] > SNAP_MAX_AGE_S or not snap.get("vw") or not snap.get("vh") or not w or not h:
+        return None
+    if not (confirmed(sid) or in_front(sid)):
+        return None
+    m = _fit_uniform(_unique_pairs(snap["items"], screen_items))
+    if not m and abs(w / h - snap["vw"] / snap["vh"]) < 0.02:
+        m = {"sx": w / snap["vw"], "sy": h / snap["vh"], "ox": 0.0, "oy": 0.0}   # a shared tab: the image IS the page
+    if not m:
+        return None
+    x, y = (u * w - m["ox"]) / m["sx"], (v * h - m["oy"]) / m["sy"]
+    if not (0 <= x < snap["vw"] and 0 <= y < snap["vh"]):
+        return {"outside": True}
+    return {"x": x, "y": y, "vw": snap["vw"], "vh": snap["vh"], "url": snap["url"], "map": m}
+
+
+_CLICKABLE = ("button", "a", "input", "select", "textarea", "tab", "menuitem", "link", "option", "switch", "checkbox",
+              "label")
+
+
+def nearest(items: list[dict], x: float, y: float, slop: float = 16) -> dict | None:
+    """The words at (x, y), or the nearest within `slop` px (a tap on a button's padding). Clickable things win a
+    tie; then the smallest."""
+    best = None
+    for it in items:
+        bx, by, bw, bh = it["box"]
+        d = ((max(bx - x, 0, x - (bx + bw))) ** 2 + (max(by - y, 0, y - (by + bh))) ** 2) ** 0.5
+        if d > slop:
+            continue
+        rank = (round(d / 4), 0 if it.get("kind") in _CLICKABLE else 1, bw * bh)
+        if best is None or rank < best[0]:
+            best = (rank, it)
+    return best[1] if best else None
+
+
+def item_at(sid: str, x: float, y: float, slop: float = 16) -> dict | None:
+    """The words on their page at (x, y) page px (see nearest)."""
+    snap = _snap.get(sid)
+    return nearest(snap["items"], x, y, slop) if snap else None
+
+
+def to_screen(m: dict, box: list[float], w: int, h: int) -> list[float]:
+    """A page box (CSS px) -> 0..1 of the screen image, with page_point's mapping."""
+    x, y, bw, bh = box
+    return [round((m["ox"] + m["sx"] * x) / w, 4), round((m["oy"] + m["sy"] * y) / h, 4),
+            round(m["sx"] * bw / w, 4), round(m["sy"] * bh / h, 4)]
 
 
 def _map(sid: str, box: list[int]) -> list[int]:

@@ -222,6 +222,7 @@
 
   let targetEl = null, targetLabel = "", fallbackBox = null, hideTimer = null, raf = null, refind = 0;
   let pointAction = "click", hovered = "", dimTimer = null;
+  let pointBy = "";                   // "specialist": a person in the call tapped this spot on their copy of the screen
   const IS_TOP = window === window.top;
   let pending = null;   // { target, box, until, timer }
   const SHOW_MS = 120000;             // an instruction stays drawn until it's done (or replaced), up to 2 minutes
@@ -283,9 +284,18 @@
     clearTimeout(hideTimer);
     if (pending) { clearInterval(pending.timer); pending = null; }
     pointAction = opts.action || "click";
+    pointBy = opts.by || "";
     bubbleTxt.textContent = opts.label || "";
     bubbleStep.textContent = opts.step || "";
     bubbleStep.style.display = opts.step ? "block" : "none";
+    if (opts.spot) {
+      // The specialist tapped this very spot on their copy of the screen: draw on whatever is there (a button, a
+      // link, an icon with no text, a field). Only the page itself can (frames would only guess from the words).
+      if (!IS_TOP) return hide();
+      const at = samePage(opts.url) ? atSpot(opts.spot) : null;
+      if (at) return drawSpot(at, opts);
+      if (!target) return hide();             // another page now: the words they tapped, if they're here
+    }
     const hit = findAny(target);
     if (hit) return draw(hit[0], hit[1], null, opts);
     hide();
@@ -302,6 +312,37 @@
         console.info("[ImplementAI] gave up on", JSON.stringify(p.target));
       }
     }, 500);
+  }
+
+  // ---- The specialist's tap: page coordinates (0..1 of this window) from their copy of the shared screen ----
+  const samePage = (url) => !url || location.href.split("#")[0] === String(url).split("#")[0];
+  // What's under the finger: the clickable thing there (button, link, icon, field), or the small thing itself
+  // (words, a picture); on a big empty area, just a circle on that spot.
+  function atSpot(spot) {
+    const x = spot[0] * innerWidth, y = spot[1] * innerHeight;
+    if (!(x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight)) return null;
+    let el = document.elementFromPoint(x, y);
+    while (el && el.shadowRoot) {                 // inside web components
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    const around = { box: [(x - 28) / innerWidth, (y - 28) / innerHeight, 56 / innerWidth, 56 / innerHeight] };
+    if (!el || el === document.documentElement || el === document.body || el.closest("#implementai-pointer-host")) return around;
+    const c = clickable(el);
+    const r = c.getBoundingClientRect();
+    if (c.tagName === "IFRAME" || r.width < 4 || r.height < 4) return around;
+    const a = r.width * r.height;
+    if (c.matches(INTERACTIVE) ? a <= innerWidth * innerHeight * 0.25 : a <= 40000) return { el: c };
+    return around;
+  }
+  function drawSpot(at, opts) {
+    const label = at.el ? clean(textOf(at.el)) : "";
+    draw(label, at.el || null, at.box || null, opts);
+    // Tell the specialist what is circled and where: their copy of the screen shows the same red box.
+    const r = at.el ? at.el.getBoundingClientRect() : rectOf();
+    if (r) chrome.runtime.sendMessage({ type: "spot_drawn", id: opts.id || "", label,
+      rect: [r.left / innerWidth, r.top / innerHeight, r.width / innerWidth, r.height / innerHeight] }).catch(() => {});
   }
 
   // Playwright's "stable" check: the target's box is the same over two animation frames (a popup sliding in, a smooth
@@ -558,10 +599,22 @@
     const path = e.composedPath();
     if (targetEl && path.includes(targetEl)) {
       const label = targetLabel;
-      if (domOn && !recording) act({ kind: "click", pointed: true, target: label, label: clean(textOf(targetEl)) || label, nav: true });
+      if (domOn && !recording) act({ kind: "click", pointed: true, target: label, label: clean(textOf(targetEl)) || label, nav: true,
+                                     ...(pointBy ? { by: pointBy } : {}) });
       else chrome.runtime.sendMessage({ type: "clicked", target: label }).catch(() => {});
       if (pointAction !== "typed") setTimeout(hide, 250);
       return;
+    }
+    if (!targetEl && fallbackBox && pointBy === "specialist") {
+      const r = rectOf();                         // a spot the specialist circled: a click in it is them doing it
+      if (r && e.clientX > r.left - 12 && e.clientX < r.right + 12 && e.clientY > r.top - 12 && e.clientY < r.bottom + 12) {
+        setTimeout(hide, 250);
+        const hit = path.find((n) => n instanceof Element && !n.closest?.("#implementai-pointer-host"));
+        const t = hit ? clickable(hit) : null;
+        if (domOn && !recording) act({ kind: "click", pointed: true, by: "specialist", nav: true,
+          label: t ? clean(t.getAttribute("aria-label") || t.innerText || t.title || t.value || "") : "" });
+        return;
+      }
     }
     if (!domOn || recording) return;
     const el = path.find((n) => n instanceof Element && !n.closest?.("#implementai-pointer-host"));
@@ -693,7 +746,8 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (ours()) { reply({ ok: false }); return; }      // our own pages and the floating call box: nothing drawn here
-    if (msg.type === "point") show(msg.target, msg.box, { label: msg.label, step: msg.step, action: msg.action });
+    if (msg.type === "point") show(msg.target, msg.box, { label: msg.label, step: msg.step, action: msg.action,
+                                                          spot: msg.spot, url: msg.url, id: msg.id, by: msg.by });
     if (msg.type === "clear") { if (pending) { clearInterval(pending.timer); pending = null; } hide(); }
     if (msg.type === "nudge") nudge(msg.level || 1);
     if (msg.type === "feedback") feedback(!!msg.ok);

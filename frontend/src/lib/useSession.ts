@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Action, AgentRun, api, Ev, Expectation, Guide, Keyframe, Line, PlayAudio, Session, TeachAction, wsUrl } from "./api";
+import { Action, AgentRun, api, Ev, Expectation, Guide, Keyframe, Line, PlayAudio, Session, Spot, TeachAction, wsUrl } from "./api";
 
 /** Live session state over WebSocket (state, transcript, events, frame ticks). */
 export function useSession(sid: string) {
@@ -16,6 +16,7 @@ export function useSession(sid: string) {
   const [tabs, setTabs] = useState("");
   const [expecting, setExpecting] = useState<Expectation | null>(null); // what the AI is waiting for
   const [keyframes, setKeyframes] = useState<Keyframe[]>([]);           // screen memory: the moments that mattered
+  const [spot, setSpot] = useState<Spot | null>(null);                  // the specialist's tap, drawn on their screen
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
@@ -50,6 +51,7 @@ export function useSession(sid: string) {
         else if (event === "expect") setExpecting(data as Expectation);
         else if (event === "feedback" && data.ok) setExpecting(null);
         else if (event === "keyframe") setKeyframes((k) => [...k.slice(-39), data as Keyframe]);
+        else if (event === "spot") setSpot(data as Spot);
       };
     };
     connect();
@@ -65,5 +67,5 @@ export function useSession(sid: string) {
 
   const runList = Object.values(runs).sort((a, b) => b.started_at - a.started_at);
   return { session, guide, frameTick, connected, pointerConnected, runs: runList, actions, latency, audio, acts, tabs, expecting,
-           keyframes };
+           keyframes, spot };
 }

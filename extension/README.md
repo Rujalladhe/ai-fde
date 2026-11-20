@@ -1,4 +1,4 @@
-# ImplementAI Pointer (Chrome extension) 0.9.0
+# ImplementAI Pointer (Chrome extension) 0.9.2
 
 The AI's eyes and pointer on the customer's real browser. Works on **any website**; the SaaS product changes nothing.
 
@@ -23,6 +23,15 @@ every instruction with `POINTER_ALWAYS=true`):
   while a button is held or the page is still changing), which is when the AI checks whether the step is done.
 
 ImplementAI's own pages (the meeting, the specialist view) are never read, pointed at or reported.
+
+**The specialist's tap** (0.9.2): on the specialist view (`/agent/<id>`, phone or laptop) the specialist pinches to
+zoom into the customer's screen and taps a button. The server works out where that is on the customer's page (the
+page's own words matched to the shared screen's words, one scale for both directions), and the extension draws the
+red circle and arrow on whatever is at that spot: a button, a link, a field, an icon with no text (on a big empty
+area, a circle on the spot). It says back what it circled, so the specialist's copy shows the same red box. Only on
+the page the tap was made on; on another page it looks for the tapped words instead. A tap on one of the customer's
+browser tabs turns that tab red. After updating, **reload ↻ the extension** in `chrome://extensions`; until then the
+old version still points by the tapped words, but not at icons without text.
 
 Install (developer mode):
 1. Open `chrome://extensions` and turn on **Developer mode**.

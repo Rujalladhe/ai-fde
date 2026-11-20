@@ -256,7 +256,8 @@ async def on_act(sid: str, msg: dict) -> dict | None:
     if kind == "click":
         role = _clean(msg.get("role"), 20)
         what = f"{role} " if role and role not in ("div", "span") else ""
-        await record(sid, "click", f"clicked {what}'{label}'{on}", {"label": label, "nav": bool(msg.get("nav")), "role": role})
+        await record(sid, "click", f"clicked {what}'{label}'{on}", {"label": label, "nav": bool(msg.get("nav")), "role": role,
+                                                                   **({"pointed": True} if msg.get("pointed") else {})})
         return {"type": "click", "label": label, "nav": bool(msg.get("nav")), "role": role}
     if kind == "typed":
         field = _clean(msg.get("field"), 60) or "a field"

@@ -233,6 +233,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     if (msg.act.pointed) lastPoint = null;   // done with that pointer; don't re-show it on tab switch
     return;
   }
+  if (msg.type === "spot_drawn") { send({ type: "spot_drawn", id: msg.id, label: msg.label, rect: msg.rect }); return; }
   if (msg.type === "customer_click") { send({ type: "customer_click", label: msg.label, nav: !!msg.nav, url: msg.url }); return; }
   if (msg.type === "clicked") { send({ type: "clicked", target: msg.target }); lastPoint = null; }
 });

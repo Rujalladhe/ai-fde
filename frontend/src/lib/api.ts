@@ -97,6 +97,8 @@ export type Session = {
 export type Action = { ts: number; kind: string; text: string; data?: any };
 /** A moment the AI kept from the customer's screen (an instruction, a popup, a pause, a step done...). */
 export type Keyframe = { id: string; ts: number; why: string; note: string };
+/** The customer's browser drew the specialist's tap: what it circled, and where (0..1 of the shared screen). */
+export type Spot = { id: string; shown: boolean; box: number[] | null; label: string; ts: number };
 /** What the AI is waiting for the customer to do right now. */
 export type Expectation = { kind: string; value: string; text: string; source: "ai" | "step"; ts: number };
 export type PlayAudio = { url: string; seconds: number; label: string; ts: number };
