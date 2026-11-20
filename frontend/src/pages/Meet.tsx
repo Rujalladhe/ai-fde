@@ -13,6 +13,8 @@ import { LangPicker } from "../components/LangPicker";
 import { AgentGraph } from "../components/AgentGraph";
 import { Icon, IconName } from "../components/meet/Icon";
 import { AiPerson } from "../components/meet/AiPerson";
+import { CopyCard } from "../components/FloatingHelper";
+import { current as copyNow, fromLine } from "../lib/copyable";
 import "../meet.css";
 
 type Panel = "info" | "people" | "chat" | "steps";
@@ -36,7 +38,7 @@ const clock = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minute: "
 
 export default function Meet() {
   const { sid = "" } = useParams();
-  const { session, guide, pointerConnected, runs, audio } = useSession(sid);
+  const { session, guide, pointerConnected, runs, audio, expecting } = useSession(sid);
   const call = useRef<Call | null>(null);
   const stopFrames = useRef<(() => void) | null>(null);
   const [joined, setJoined] = useState(false);
@@ -90,6 +92,15 @@ export default function Meet() {
   }, [sid]);
 
   useEffect(() => () => { stopFrames.current?.(); leaveCall(call.current); }, []);
+
+  // The call comes along when they go to the product's tab: Chrome opens the floating call box by itself when a page
+  // in a call (mic on) is switched away from. They can also open it with the Pop out button.
+  useEffect(() => {
+    if (!joined || !floating.supported) return;
+    const ms = navigator.mediaSession as any;
+    try { ms?.setActionHandler("enterpictureinpicture", () => { void floating.open().catch(() => {}); }); } catch { /* older Chrome */ }
+    return () => { try { ms?.setActionHandler("enterpictureinpicture", null); } catch { /* older Chrome */ } };
+  }, [joined]);
 
   // Like Meet's green room: the camera preview starts on arrival (it never leaves this device).
   useEffect(() => { void cam.start(); }, []);
@@ -418,6 +429,7 @@ export default function Meet() {
       const track = await startScreen(call.current, () => unshare());
       stopFrames.current = startFrameCapture(track.getMediaStreamTrack(), sid);
       setSharing(true);
+      void floating.open().catch(() => {});      // needs the click still fresh: if the picker took too long, it opens on tab switch
       await api(`/api/sessions/${sid}/screen`, { method: "POST", json: { shared: true } });
     } catch (e: any) {
       if (!String(e?.message).includes("Permission denied")) setError(`Screen share failed: ${e.message}`);
@@ -458,6 +470,7 @@ export default function Meet() {
     setSharing(false);
     setLeft(true);
     setHand(false);
+    floating.close();
     setAiSpeaking(false);
     setHumanIn(false);
     setFace(null);
@@ -650,6 +663,8 @@ export default function Meet() {
   );
   const layout = sharing ? "present" : others.length === 1 ? "solo" : "grid";
 
+  const lastAi = [...lines].reverse().find((l) => l.role === "ai");
+  const copy = copyNow(expecting, lastAi?.text);
   const notices: ReactNode[] = [];
   if (!sharing) notices.push(
     <Notice key="share" icon="present" action={{ label: "Present now", onClick: share }}>
@@ -659,6 +674,7 @@ export default function Meet() {
   if (bot) notices.push(
     <Notice key="bot" icon="people">{bot} is in the call. Say something to it in Hindi
       <span className="gm-dim"> (the assistant is listening quietly; say “theek hai” when you're done)</span></Notice>);
+  if (copy && !floating.win) notices.push(<CopyCard key={`copy-${copy.text}`} copy={copy} />);
   if (playing) notices.push(<Notice key="play" icon="sparkle">{playing}</Notice>);
   if (hl && hl.ts !== seenHighlight && panel !== "steps") notices.push(
     <Notice key="hl" icon="target" action={{ label: "Show", onClick: () => setPanel("steps") }}>
@@ -855,6 +871,14 @@ export default function Meet() {
               )}
             </div>
 
+            {floating.supported && (
+              <button className={`gm-btn gm-opt ${floating.win ? "is-on" : ""}`} aria-pressed={!!floating.win}
+                      onClick={() => (floating.win ? floating.close() : void floating.open().catch(() => {}))}
+                      aria-label="Pop out the call" data-tip={floating.win ? "Close the floating call" : "Pop out: keep the call on top of other tabs"}>
+                <Icon name="popout" />
+              </button>
+            )}
+
             <button className={`gm-btn gm-opt ${captions ? "is-on" : ""}`} aria-pressed={captions} onClick={() => setCaptions((c) => !c)}
                     aria-label="Captions" data-tip={captions ? "Turn off captions" : "Turn on captions"}>
               <Icon name="cc" />
@@ -899,7 +923,7 @@ export default function Meet() {
               {menu === "more" && (
                 <div className="gm-pop gm-menu" role="menu" aria-label="More options">
                   {floating.supported && !floating.win && (
-                    <MenuItem icon="pin" onClick={() => { setMenu(null); void floating.open(); }}>Keep steps on top</MenuItem>
+                    <MenuItem icon="popout" onClick={() => { setMenu(null); void floating.open().catch(() => {}); }}>Pop out the call (stays on top)</MenuItem>
                   )}
                   <MenuItem icon="target" onClick={testHighlight}>Test the on-screen highlight</MenuItem>
                   <MenuItem icon="hand" onClick={raiseHand}>Talk to a person</MenuItem>
@@ -928,7 +952,12 @@ export default function Meet() {
         {menu && <div className="gm-scrim" onClick={() => setMenu(null)} />}
       </div>
 
-      {floating.win && <FloatingHelper win={floating.win} session={session} guide={guide} />}
+      {floating.win && (
+        <FloatingHelper win={floating.win} session={session} guide={guide} assistant={assistant} me={me}
+                        aiLevel={aiLevel} aiSpeaking={aiSpeaking && aiHere} face={face}
+                        camStream={cam.stream} meSpeaking={meSpeaking} muted={muted} sharing={sharing} copy={copy}
+                        onMute={() => void toggleMute()} onStopShare={() => void unshare()} onLeave={() => void leave()} />
+      )}
       {reportModal}
     </>
   );
@@ -1060,6 +1089,7 @@ function ChatList({ lines, who }: { lines: Line[]; who: (role: string) => string
               </div>
             )}
             <p>{l.text}</p>
+            {l.role === "ai" && fromLine(l.text).map((t) => <CopyCard key={t} copy={{ text: t }} compact />)}
           </div>
         );
       })}

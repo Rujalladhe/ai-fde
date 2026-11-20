@@ -20,8 +20,12 @@ export function AiPerson({ level, speaking = false }: { level: RefObject<number>
   const clip = useRef<SVGPathElement>(null);
   const openMouth = useRef<SVGGElement>(null);
   const smile = useRef<SVGPathElement>(null);
+  const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // Animate on the window it's drawn in: in the floating call box that's the box, which keeps drawing while the
+    // meeting tab is in the background (a hidden tab gets no animation frames).
+    const w = root.current?.ownerDocument.defaultView ?? window;
     let raf = 0, open = 0, drawn = -1;
     const tick = () => {
       const target = Math.min(1, Math.max(0, ((level.current ?? 0) - 0.012) / 0.11));
@@ -35,14 +39,14 @@ export function AiPerson({ level, speaking = false }: { level: RefObject<number>
         openMouth.current?.setAttribute("opacity", talking ? "1" : "0");
         smile.current?.setAttribute("opacity", talking ? "0" : "1");
       }
-      raf = requestAnimationFrame(tick);
+      raf = w.requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    raf = w.requestAnimationFrame(tick);
+    return () => w.cancelAnimationFrame(raf);
   }, [level]);
 
   return (
-    <div className={`ai-cam ${speaking ? "is-speaking" : ""}`}>
+    <div ref={root} className={`ai-cam ${speaking ? "is-speaking" : ""}`}>
       <svg className="ai-figure" viewBox="0 0 200 220" aria-hidden="true" focusable="false">
         <defs>
           <clipPath id={`${uid}-mouth`}><path ref={clip} d={mouthPath(0)} /></clipPath>

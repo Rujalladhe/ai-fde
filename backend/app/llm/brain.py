@@ -755,7 +755,8 @@ async def plan_expect(sid: str, said: str) -> dict | None:
     system = ("A support engineer just told a customer to do something on their screen. Say what will happen once it's "
               "done, so software can notice it: click (value = the exact visible text of what they click), tab_closed "
               "/ tab_open (value = the tab's title or site, as in OPEN TABS), url (value = part of the new address), "
-              "text (value = words that appear on screen), typed (value = the field's label). target = the exact "
+              "text (value = words that appear on screen), typed (value = the field's label, and if the instruction says the "
+              "exact text to type: 'Label=exact text'). target = the exact "
               "visible text of what to circle on the page ('' for tabs). expect = none if it isn't an action on the "
               "screen (a question, sharing the screen, waiting, listening).")
     content = (f"Instruction: \"{said[:400]}\"\nOPEN TABS: {actions.tabs_line(sid) or '(unknown)'}\n"

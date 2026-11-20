@@ -403,3 +403,61 @@
   border-radius: 10px; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
 @keyframes gm-attn-bob { 0%, 100% { transform: translate(-50%, -8px); } 50% { transform: translate(-50%, 0); } }
 @media (prefers-reduced-motion: reduce) { .gm-btn.is-attn, .gm-attn { animation: none; } }
+
+/* ------------------------- the floating call box (Document Picture-in-Picture window) ------------------------- */
+.cb-body { margin: 0; background: #131314; color: #e3e3e3; color-scheme: dark; overflow: hidden;
+  font-family: "Google Sans", Roboto, system-ui, -apple-system, "Segoe UI", sans-serif; }
+/* fills the window exactly, whatever size they drag it to: the words scroll, the buttons always stay in view */
+.cb { display: flex; flex-direction: column; gap: 8px; padding: 10px; width: 100vw; height: 100vh; box-sizing: border-box; overflow: hidden; }
+.cb > * { flex: none; min-width: 0; }
+.cb-faces { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 8px; }
+.cb-tile { position: relative; overflow: hidden; border-radius: 12px; background: #2b2c2f; aspect-ratio: 4 / 3; isolation: isolate; }
+.cb-tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 3px solid transparent;
+  transition: border-color .15s; pointer-events: none; z-index: 4; }
+.cb-tile.is-speaking::after { border-color: #8ab4f8; }
+.cb-tile.is-self { align-self: end; }
+.cb-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+.cb-video.is-mirror { transform: scaleX(-1); }
+.cb-initial { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center; background: #1e8e3e; color: #fff; font-size: 20px; font-weight: 500; }
+.cb-name { position: absolute; left: 8px; bottom: 6px; right: 8px; z-index: 3; display: flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+.cb > .cb-say { flex: 1 1 auto; min-height: 44px; overflow-y: auto; background: #1e1f20; border-radius: 12px; padding: 10px 12px; }
+.cb-say p { margin: 0; font-size: 15px; line-height: 1.45; color: #fff; }
+.cb-say p.is-live { color: #fff; }
+.cb-say p.is-live::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%;
+  background: #8ab4f8; vertical-align: 1px; animation: cb-pulse 1s ease-in-out infinite; }
+@keyframes cb-pulse { 50% { opacity: .35; } }
+.cb-say .cb-you { margin-top: 6px; font-size: 13px; color: #c4c7c5; }
+.cb-dim { color: #c4c7c5 !important; }
+.cb-copy { box-sizing: border-box; min-width: 0; border: 1px solid #5f8df5; background: #0f2346; border-radius: 12px; padding: 10px 12px; animation: cb-in .25s ease-out; }
+@keyframes cb-in { from { transform: translateY(6px); opacity: 0; } }
+.cb-copy-head { font-size: 12px; color: #a8c7fa; margin-bottom: 6px; }
+.cb-copy-head b { color: #fff; font-weight: 600; }
+.cb-copy-row { display: flex; align-items: center; gap: 8px; }
+.cb-copy-row code { flex: 1; min-width: 0; padding: 7px 9px; border-radius: 8px; background: #131314; color: #fff;
+  font: 14px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; user-select: all; }
+.cb-copy-row button { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 12px; border: 0;
+  border-radius: 17px; background: #a8c7fa; color: #062e6f; font-size: 13px; font-weight: 600; cursor: pointer; }
+.cb-copy-row button:hover { background: #c2d7fb; }
+.cb-copy-row button.is-done { background: #6dd58c; color: #0a3818; }
+.cb-copy-hint { margin-top: 6px; font-size: 12px; color: #c4c7c5; }
+.cb-copy.is-compact { background: #0f2346; }
+.cb-step { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #c4c7c5; padding: 0 2px; }
+.cb-stepno { padding: 2px 8px; border-radius: 10px; background: #333537; color: #e3e3e3; font-size: 12px; flex: none; }
+.cb-bar { display: flex; justify-content: center; gap: 10px; padding-top: 4px; }
+.cb-btn { width: 44px; height: 40px; border: 0; border-radius: 20px; display: grid; place-items: center; background: #333537;
+  color: #e3e3e3; cursor: pointer; }
+.cb-btn:hover { background: #44474a; }
+.cb-btn.is-off { background: #dc362e; color: #fff; }
+.cb-leave { width: 56px; background: #dc362e; color: #fff; }
+.cb-leave:hover { background: #e5483f; }
+
+/* "Type this" in the meeting itself (notices) and in the chat */
+.gm-notices .cb-copy { max-width: 520px; pointer-events: auto; }
+.gm-chat .cb-copy { margin: 6px 0 2px; border-color: var(--gm-p-line); background: var(--gm-p-field); }
+.gm-chat .cb-copy-head { color: var(--gm-p-dim); }
+.gm-chat .cb-copy-head b { color: var(--gm-p-text); }
+.gm-chat .cb-copy-row code { background: var(--gm-p-bg); color: var(--gm-p-text); border: 1px solid var(--gm-p-line); }
+.gm-chat .cb-copy-row button { background: var(--gm-p-accent); color: var(--gm-p-bg); }
+.gm-chat .cb-copy-hint { color: var(--gm-p-dim); }

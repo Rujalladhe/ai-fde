@@ -46,7 +46,8 @@ SCHEMAS = [
         {"expect": {"type": "string", "enum": ["click", "tab_closed", "tab_open", "url", "text", "typed"]},
          "value": {"type": "string", "description": "click: the button's exact visible text; tab_closed / tab_open: "
                    "the tab's title or site as in OPEN TABS (e.g. 'Agent Analytics', 'Murf'); url: part of the "
-                   "address; text: the words that appear; typed: the field's label, optionally 'Label=expected value'"},
+                   "address; text: the words that appear; typed: the field's label=the exact text to type (e.g. "
+                   "'Voice ID=en-IN-aarav'): that text shows on their screen with a Copy button, so they paste it"},
          "target": {"type": "string", "description": "Exact visible text of what to circle on the page, if it differs "
                     "from value (e.g. the Save button for a text expectation). Leave empty for tab instructions."},
          "then_say": {"type": "string", "description": "Optional: the next short instruction to say the moment they've "
