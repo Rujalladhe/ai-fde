@@ -1,4 +1,4 @@
-import { RefObject, useEffect, useRef, useState } from "react";
+import { ReactNode, RefObject, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { IRemoteVideoTrack } from "agora-rtc-sdk-ng";
 import { Guide, Session } from "../lib/api";
@@ -16,7 +16,7 @@ export function useFloatingWindow() {
   const live = useRef<Window | null>(null);
   const supported = typeof window !== "undefined" && "documentPictureInPicture" in window;
 
-  async function open() {
+  async function open(title = "ImplementAI call") {
     if (!supported || live.current) return;
     // Small (Rujal, 8e9b1b94: "the box should be a little small, compact"): both faces, a few lines, the buttons.
     const pip: Window = await (window as any).documentPictureInPicture.requestWindow({ width: 300, height: 330 });
@@ -29,7 +29,7 @@ export function useFloatingWindow() {
         pip.document.head.appendChild(style);
       } catch { /* cross-origin sheet: skip */ }
     }
-    pip.document.title = "ImplementAI call";
+    pip.document.title = title;
     pip.document.body.className = "cb-body";
     pip.addEventListener("pagehide", () => { if (live.current === pip) live.current = null; setWin(null); });
     setWin(pip);
@@ -47,6 +47,8 @@ type Props = {
   camStream: MediaStream | null; meSpeaking: boolean; muted: boolean; sharing: boolean;
   copy: Copyable | null;
   onMute: () => void; onStopShare: () => void; onLeave: () => void;
+  /** Teach calls: the light look, and a status line ("Recording · 3 clicks") instead of the guide's step. */
+  theme?: "light"; status?: ReactNode; youLabel?: string; leaveLabel?: string;
 };
 
 export function FloatingHelper(p: Props) {
@@ -55,11 +57,14 @@ export function FloatingHelper(p: Props) {
   const lines = session.transcript;
   const lastAi = [...lines].reverse().find((l) => l.role === "ai");
   const last = lines[lines.length - 1];
-  const youLast = last && last.role === "customer" && (!lastAi || last.ts > lastAi.ts) ? last : null;
+  const youLast = last && (last.role === "customer" || last.role === "expert") && (!lastAi || last.ts > lastAi.ts) ? last : null;
   const total = guide?.steps.length || 0;
+  useEffect(() => {
+    win.document.body.classList.toggle("cb-light", p.theme === "light");
+  }, [win, p.theme]);
 
   return createPortal(
-    <div className="cb">
+    <div className={`cb ${p.theme === "light" ? "cb-light" : ""}`}>
       <div className="cb-faces">
         <div className={`cb-tile ${p.aiSpeaking ? "is-speaking" : ""}`}>
           {p.face ? <TrackVideo track={p.face} /> : <AiPerson level={p.aiLevel} speaking={p.aiSpeaking} />}
@@ -75,10 +80,12 @@ export function FloatingHelper(p: Props) {
       <div className="cb-say" aria-live="polite">
         {lastAi ? <p className={p.aiSpeaking ? "is-live" : ""}>{tail(lastAi.text)}</p>
           : <p className="cb-dim">{p.assistant} will talk to you here.</p>}
-        {youLast && <p className="cb-you"><b>You:</b> {tail(youLast.text, 120)}</p>}
+        {youLast && <p className="cb-you"><b>{p.youLabel || "You"}:</b> {tail(youLast.text, 120)}</p>}
       </div>
 
       {p.copy && <CopyCard key={p.copy.text} copy={p.copy} win={win} />}
+
+      {!p.copy && p.status && <div className="cb-step cb-status">{p.status}</div>}
 
       {!p.copy && (step || session.mode === "done") && (
         <div className="cb-step">
@@ -98,7 +105,7 @@ export function FloatingHelper(p: Props) {
             <Icon name="presentOff" size={20} />
           </button>
         )}
-        <button className="cb-btn cb-leave" onClick={p.onLeave} aria-label="Leave call" title="Leave call">
+        <button className="cb-btn cb-leave" onClick={p.onLeave} aria-label={p.leaveLabel || "Leave call"} title={p.leaveLabel || "Leave call"}>
           <Icon name="callEnd" size={20} />
         </button>
       </div>

@@ -978,7 +978,7 @@ function captionTail(text: string) {
   return "…" + cut.slice(cut.indexOf(" ") + 1);
 }
 
-function Logo() {
+export function Logo() {
   return (
     <div className="gm-logo">
       <span className="gm-logo-mark"><Icon name="sparkle" size={18} /></span>
@@ -987,7 +987,7 @@ function Logo() {
   );
 }
 
-function Avatar({ name, size = "lg" }: { name: string; size?: "sm" | "lg" }) {
+export function Avatar({ name, size = "lg" }: { name: string; size?: "sm" | "lg" }) {
   return <span className={`gm-avatar ${size}`} style={{ background: colorFor(name) }} aria-hidden="true">{initialOf(name)}</span>;
 }
 
@@ -1000,7 +1000,7 @@ function FaceVideo({ track }: { track: IRemoteVideoTrack }) {
   return <div ref={el} className="gm-video gm-face" aria-label="The AI engineer's face" />;
 }
 
-function SelfVideo({ stream }: { stream: MediaStream }) {
+export function SelfVideo({ stream }: { stream: MediaStream }) {
   const el = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     if (el.current && el.current.srcObject !== stream) el.current.srcObject = stream;
@@ -1008,7 +1008,7 @@ function SelfVideo({ stream }: { stream: MediaStream }) {
   return <video ref={el} className="gm-video is-mirror" autoPlay playsInline muted aria-label="Your camera" />;
 }
 
-function Tile({ name, tag, speaking, muted, className = "", children }: {
+export function Tile({ name, tag, speaking, muted, className = "", children }: {
   name: string; tag?: boolean; speaking?: boolean; muted?: boolean; className?: string; children: ReactNode;
 }) {
   return (
@@ -1024,11 +1024,11 @@ function Tile({ name, tag, speaking, muted, className = "", children }: {
   );
 }
 
-function Bars() {
+export function Bars() {
   return <span className="gm-bars" aria-hidden="true"><i /><i /><i /></span>;
 }
 
-function Notice({ icon, busy, action, children }: {
+export function Notice({ icon, busy, action, children }: {
   icon?: IconName; busy?: boolean; action?: { label: string; onClick: () => void }; children: ReactNode;
 }) {
   return (
@@ -1067,7 +1067,7 @@ function DeviceMenu({ title, items, current, onPick }: {
   );
 }
 
-function Person({ name, sub, face, muted, speaking }: {
+export function Person({ name, sub, face, muted, speaking }: {
   name: string; sub?: string; face: ReactNode; muted?: boolean; speaking?: boolean;
 }) {
   return (
@@ -1081,7 +1081,7 @@ function Person({ name, sub, face, muted, speaking }: {
   );
 }
 
-function ChatList({ lines, who }: { lines: Line[]; who: (role: string) => string }) {
+export function ChatList({ lines, who }: { lines: Line[]; who: (role: string) => string }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [lines.length]);
   if (!lines.length) return <div className="gm-empty">No messages yet. What you and the assistant say appears here.</div>;
