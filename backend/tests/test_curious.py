@@ -1,4 +1,5 @@
 """Teach mode: the apprentice asks until it has no doubts (learn/curious.py). No real tokens, no real voice."""
+import asyncio
 import time
 
 import httpx
@@ -308,3 +309,69 @@ async def test_a_sound_that_never_stops_is_not_the_expert(monkeypatch):
     talk.report(sid, "customer", False, ms=900)
     talk.report(sid, "customer", True)                            # now they really start talking over it
     assert await voice.barge_in(sid, 500) and interrupted
+
+
+def _stream_client(text, started=None):
+    """A fake Claude streaming `text` (chunks of a few words); records when it was asked."""
+    from types import SimpleNamespace
+
+    class Stream:
+        async def __aenter__(self):
+            if started is not None:
+                started.append(time.time())
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        @property
+        async def text_stream(self):
+            words = text.split(" ")
+            for i in range(0, len(words), 3):
+                yield " ".join(words[i:i + 3]) + (" " if i + 3 < len(words) else "")
+
+        async def get_final_message(self):
+            return SimpleNamespace(usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+    return lambda: SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: Stream()))
+
+
+async def test_an_answer_gets_a_short_ok_not_another_question(monkeypatch):
+    """Rujal: 'the question is asked, the person answers it, and then: okay, that's good, that's fine. Then the
+    person continues.' (call 21ed3827: every reply asked another long question)."""
+    from app.config import get_settings
+    sid = await _teach()
+    monkeypatch.setattr(get_settings(), "anthropic_api_key", "test")
+    monkeypatch.setattr(get_settings(), "teach_reply_hold_s", 0.0)
+    monkeypatch.setattr(curious, "digest", lambda s: _noop())
+    await state.add_transcript(sid, "ai", "What's Launch immediately for?")
+    monkeypatch.setattr(brain, "_client", _stream_client("Okay, so it starts calling right away. And what about the schedule?"))
+    out = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": "It starts calling right away."}])])
+    assert out == "Okay, so it starts calling right away."                   # the question is dropped
+    await state.add_transcript(sid, "ai", "Which field is the phone number?")
+    monkeypatch.setattr(brain, "_client", _stream_client("Is it the Recipients CSV?"))
+    out = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": "The CSV has the numbers."}])])
+    assert out in brain.ACKS                                                  # only a question came back: a plain ok
+
+
+async def test_the_reply_is_written_while_waiting_for_2s_of_quiet(monkeypatch):
+    """Agora ends the turn after 1 s of quiet; the reply is written during the 1 s hold and said at 2 s, not after."""
+    from app.config import get_settings
+    sid = await _teach()
+    monkeypatch.setattr(get_settings(), "anthropic_api_key", "test")
+    monkeypatch.setattr(get_settings(), "teach_reply_hold_s", 0.6)
+    monkeypatch.setattr(curious, "digest", lambda s: _noop())
+    started = []
+    monkeypatch.setattr(brain, "_client", _stream_client("Okay, that's clear.", started))
+    t0 = time.time()
+    replying_seen = []
+
+    async def watch():
+        await asyncio.sleep(0.2)
+        replying_seen.append(sid in curious.replying)
+    w = asyncio.create_task(watch())
+    out = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": "This is the campaign page."}])])
+    await w
+    assert out == "Okay, that's clear."
+    assert started and started[0] - t0 < 0.2                                 # Claude was asked at once, not after the hold
+    assert 0.55 < time.time() - t0 < 1.2                                      # said when the hold ended
+    assert replying_seen == [True] and sid not in curious.replying           # the questions loop stays quiet meanwhile

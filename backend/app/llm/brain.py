@@ -7,6 +7,7 @@ import asyncio
 import base64
 import io
 import logging
+import random
 import re
 import time
 from collections.abc import AsyncIterator
@@ -270,18 +271,35 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
     if sess.get("kind") == "teach":
         if not event and not user_text.strip():
             return                     # no words recognised: never talk over the expert about nothing
+        from ..learn import curious  # local import: avoid cycle
+        answering = "" if event else _answering(sess)
         if not event:
             await state.add_transcript(sid, "expert", user_text)
-            if await _expert_still_talking(sid):
+        # Write the reply now, while waiting to be sure they've stopped (Rujal: "when the person stops for 2 seconds,
+        # then the AI should ask"): Agora ends the turn after 1 s of quiet, the reply is ready at 2 s and said then.
+        chunks: asyncio.Queue = asyncio.Queue()
+
+        async def write():
+            try:
+                async for c in _apprentice(sid, sess, messages, answering):
+                    await chunks.put(c)
+            finally:
+                await chunks.put(None)
+        writing = asyncio.create_task(write())
+        curious.replying.add(sid)
+        try:
+            if not event and await _expert_still_talking(sid):
+                writing.cancel()
                 fire_digest(sid)
                 return                 # they only paused: what they said stays in the transcript for the next reply
-        out = []
-        async for chunk in _apprentice(sid, sess, messages):
-            out.append(chunk)
-            yield chunk
-        await state.add_transcript(sid, "ai", "".join(out))
+            out = []
+            while (c := await chunks.get()) is not None:
+                out.append(c)
+                yield c
+            await state.add_transcript(sid, "ai", "".join(out))
+        finally:
+            curious.replying.discard(sid)
         if not event:
-            from ..learn import curious  # local import: avoid cycle
             from ..ws import fire
             fire(curious.digest(sid))         # did that answer one of its questions? anything new it doesn't get?
         return
@@ -808,17 +826,34 @@ async def _claude(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[s
 # ---------------- Teach mode: the AI is an apprentice watching an expert ----------------
 
 APPRENTICE = """You are an AI apprentice on a call with {expert}, an expert who is onboarding you on {product}: they
-share their screen, show you "{title}" and talk you through it. Afterwards you will guide customers through it ALONE
-and answer their questions, so you want to understand every screen, option and term, and WHY. You are LEARNING, not
-guiding. Reply in at most 20 spoken words, plain, no markdown:
-- They answered your question and it's clear: react briefly in their terms ("Got it, so Compact fits more rows.").
-  Vary how you start ("Hmm, nice.", "Oh, okay.", "Makes sense.", "Got it."); never the same opener twice in a row.
-- The answer was vague, partial, or raised a new doubt: ask ONE short follow-up about the same thing.
-- They asked you something: answer it.
-- They're narrating what they do: a short acknowledgement ("Okay, Settings then Email."), or ONE short question
-  about something on screen you don't understand yet.
-- No screen shared yet and they've answered: ask them to share their screen when they're ready.
-Never more than one question per reply. Never give instructions."""
+share their screen, show you "{title}" and talk you through it. Afterwards you will guide customers through it ALONE,
+so you want to understand every screen, option and term, and WHY. You are LEARNING, not guiding. Talk like a curious
+new colleague in a relaxed conversation: short, warm, natural, plain spoken words, no markdown.
+- They showed or explained something and paused: if something on screen or in what they said isn't clear to you, ask
+  ONE short question about it, the whole reply at most 15 words ("Okay. What does the AI agent field pick?"). If it's
+  all clear, a short reaction ("Okay, that's clear.") and let them go on.
+- They asked you something: answer it in one short sentence.
+- No screen shared yet, and they've answered: ask them to share their screen when they're ready.
+Never more than one question. Never give instructions. Vary how you start; never the same opener twice in a row."""
+
+ACKS = ["Okay, got it.", "Okay, that's good.", "Nice, that makes sense.", "Okay, that's clear.", "Got it, thanks."]
+_last_ack: dict[str, str] = {}
+
+
+def _answering(sess: dict) -> str:
+    """The question the AI asked last, if the expert is answering it now (Rujal: "the question is asked, the person
+    answers it, and then: okay, that's good, that's fine. Then the person continues.")."""
+    tr = sess.get("transcript") or []
+    last_ai = next((l for l in reversed(tr) if l["role"] == "ai"), None)
+    if last_ai and "?" in last_ai["text"] and time.time() - last_ai["ts"] < 90:
+        return last_ai["text"]
+    return ""
+
+
+def _ack(sid: str) -> str:
+    choice = random.choice([a for a in ACKS if a != _last_ack.get(sid)])
+    _last_ack[sid] = choice
+    return choice
 
 
 def _apprentice_context(sess: dict) -> str:
@@ -837,10 +872,27 @@ def _apprentice_context(sess: dict) -> str:
     return out
 
 
-async def _apprentice(sid: str, sess: dict, messages: list[dict]) -> AsyncIterator[str]:
+async def _apprentice(sid: str, sess: dict, messages: list[dict], answering: str = "") -> AsyncIterator[str]:
     if not get_settings().anthropic_api_key:
-        yield "Got it."
+        yield _ack(sid) if answering else "Got it."
         return
+    if answering:
+        # They're answering its question: a short acknowledgement, no new question; they carry on (the next question
+        # comes at their next pause).
+        text = ""
+        async for c in _apprentice_say(sid, sess, messages, "\n\nTHEY'RE ANSWERING YOUR QUESTION: \"" + answering[-200:]
+                                       + "\" Reply with ONLY a short, warm acknowledgement that shows you understood "
+                                         "(2-8 words, e.g. \"Okay, that's good.\", \"Got it, so it calls them.\", "
+                                         "\"Nice, makes sense.\"). No question: they'll carry on."):
+            text += c
+        sentences = [x for x in re.split(r"(?<=[.!?।])\s+", text.strip()) if x and "?" not in x and "؟" not in x]
+        yield (sentences[0].strip() if sentences else "") or _ack(sid)     # one short ok, then they carry on
+        return
+    async for c in _apprentice_say(sid, sess, messages, ""):
+        yield c
+
+
+async def _apprentice_say(sid: str, sess: dict, messages: list[dict], extra: str) -> AsyncIterator[str]:
     pack = await get_db().packs.find_one({"_id": sess["pack_id"]}) or {}
     # Our transcript, not Agora's last 6 messages: the questions and answers so far stay in view.
     convo = await _with_screen(sid, await _history_from_transcript(sid, messages), sess.get("screen_shared"))
@@ -849,7 +901,7 @@ async def _apprentice(sid: str, sess: dict, messages: list[dict]) -> AsyncIterat
             model=get_settings().claude_model, max_tokens=300, output_config={"effort": "low"},
             system=APPRENTICE.format(expert=sess["customer_name"], product=pack.get("name", "the product"),
                                      title=(sess.get("teach") or {}).get("title") or "a task")
-                   + _apprentice_context(sess) + f"\nSpeak {i18n.lang(sess.get('language'))['name']}.",
+                   + _apprentice_context(sess) + extra + f"\nSpeak {i18n.lang(sess.get('language'))['name']}.",
             messages=convo,
         ) as stream:
             async for text in stream.text_stream:

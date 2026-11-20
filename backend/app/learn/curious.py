@@ -26,12 +26,13 @@ from ..ws import fire
 
 log = logging.getLogger("learn.curious")
 
-TICK_S = 1.5
-QUIET_S = 3.0               # nobody talking for this long before the AI asks (Rujal: silent 3 s, only then ask)
-CLICK_QUIET_S = 4.0         # ...and no click/typing for this long during the demo (they paused, not mid-flow)
+TICK_S = 0.5
+QUIET_S = 2.0               # nobody talking for this long before the AI asks (Rujal: "when the person stops for 2 s")
+CLICK_QUIET_S = 2.0         # ...and no click/typing for this long during the demo (they paused, not mid-flow)
 ANSWER_WAIT_S = 10.0        # a question asked this recently may still be being answered (unresolved())
 ROUND_REASK_S = 20.0        # after Finish: an unanswered question waits this long before the next one
-GAP_DEMO_S = 12.0           # at most one question per 12 s while they're still doing the task
+GAP_DEMO_S = 5.0            # never two questions back to back (Q -> answer -> "okay, that's good" -> next pause)
+IGNORED_S = 15.0            # an unanswered question, then they went on clicking: the next one may come after this
 GAP_ROUND_S = 4.0           # after Finish: one after the other
 MAX_ASKS = 2                # a doubt the expert ignores is asked once more, then left
 MAX_FOLLOWUPS = 2           # follow-ups per doubt: never an endless "and what about..."
@@ -51,6 +52,7 @@ _digesting: set[str] = set()          # what they just said is being read: it ma
 _digest_again: set[str] = set()
 _digested: dict[str, float] = {}      # sid -> ts of the last transcript line already digested
 _looking: set[str] = set()            # a screen is being looked at
+replying: set[str] = set()            # brain.respond is writing / saying a reply to the expert right now
 _screens: dict[str, set[str]] = {}    # sid -> page titles already looked at
 _last_lead: dict[str, str] = {}
 
@@ -209,14 +211,17 @@ async def _loop(sid: str) -> None:
         await asyncio.sleep(TICK_S)
 
 
-def _waiting_on_ai_question(tr: list[dict], now: float, in_round: bool = False) -> bool:
+def _waiting_on_ai_question(tr: list[dict], now: float, in_round: bool = False, acted_at: float = 0.0) -> bool:
     """The AI's last line was a question and the expert hasn't said anything since. During the demo it waits for them
-    to speak, however long (call 81181927: with a 10 s limit it asked 24 questions in a row, one every 12 s, while the
-    expert was busy and then gone). After Finish, an ignored question waits ROUND_REASK_S before the next."""
+    to answer (call 81181927: with a 10 s limit it asked 24 questions in a row, one every 12 s, while the expert was
+    busy and then gone), unless they went on with the task since (clicked after it) and IGNORED_S has passed: then
+    they're there, and at their next pause the next question may come. After Finish: ROUND_REASK_S."""
     last = next((l for l in reversed(tr) if l["role"] in ("ai", "expert", "customer")), None)
     if not (last and last["role"] == "ai" and "?" in last["text"]):
         return False
-    return not in_round or now - last["ts"] < ROUND_REASK_S
+    if in_round:
+        return now - last["ts"] < ROUND_REASK_S
+    return not (acted_at > last["ts"] and now - last["ts"] >= IGNORED_S)
 
 
 def pick(doubts: list[dict], in_round: bool, about_n: int | None) -> dict | None:
@@ -250,8 +255,8 @@ async def tick(sid: str, sess: dict) -> bool:
     from . import recorder
     teach = sess.get("teach") or {}
     in_round = teach.get("status") == "questions"
-    if not sess.get("agent_id") or state.listening(sess) or sid in _digesting:
-        return False
+    if not sess.get("agent_id") or state.listening(sess) or sid in _digesting or sid in replying:
+        return False                        # (a reply to what they just said is on its way: that's the moment's line)
     tr = sess.get("transcript") or []
     now = time.time()
     if (not talk.quiet(sid, tr, gap=QUIET_S) and not talk.stuck(sid)) or talk.ai_busy(sid, tr):
@@ -260,7 +265,7 @@ async def tick(sid: str, sess: dict) -> bool:
         return False                        # someone just said something (also when the page doesn't report talking)
     if not in_round and now - recorder.last_action_at(sid) < CLICK_QUIET_S:
         return False                        # they're mid-flow: don't break it
-    if _waiting_on_ai_question(tr, now, in_round):
+    if _waiting_on_ai_question(tr, now, in_round, recorder.last_action_at(sid)):
         return False
     doubts = _doubts(sess)
     d = pick(doubts, in_round, recorder.last_action_n(sid))
@@ -331,7 +336,7 @@ async def write_guide(sid: str) -> None:
 # ---------------- looking at a new screen: what don't I understand here? ----------------
 
 class NewDoubt(BaseModel):
-    q: str = Field(description="The question as you'd say it aloud, in English, at most 20 words, ONE question, "
+    q: str = Field(description="The question as you'd say it aloud, in English, at most 12 words, ONE question, "
                                "self-contained: name the thing by its visible label (it may be asked minutes later)")
     kind: Literal["explain", "show"] = Field(description="explain: what something is / what it's for / when to use "
                                                         "it / why. show: ask them to open something so you can see it")
@@ -350,7 +355,7 @@ You just saw a new screen. List what you still DON'T understand here and need to
 first). Skip anything already answered (WHAT YOU'VE LEARNED), already in your open questions, obvious from the screen,
 or in the product knowledge. Use kind "show" only when a button or menu on this screen clearly leads to options that
 matter for this task and you haven't seen them ("Can you open Advanced settings? I'd like to see what's there.").
-Short, spoken, plain words, one question each, name the thing by its visible label. No questions is a good answer
+At most 12 words each, spoken, plain words, one question each, name the thing by its visible label. No questions is a good answer
 when everything is clear."""
 
 
@@ -414,7 +419,7 @@ async def on_screen(sid: str, before: dict | None, after: dict | None, action: d
 class Answer(BaseModel):
     id: str = Field(description="The id of the open question this settles, e.g. 'a1b2c3'")
     answer: str = Field(description="The answer in the expert's words, one sentence, in English")
-    follow_up: str = Field("", description="ONE short follow-up question if the answer was vague or partial; else "
+    follow_up: str = Field("", description="ONE short follow-up question (at most 12 words) if the answer was vague or partial; else "
                                            "empty. Self-contained: name the thing ('Which layout, Compact or "
                                            "Comfortable, suits long invoices?'), since it may be asked later")
 

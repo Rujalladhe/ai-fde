@@ -220,14 +220,15 @@ def test_speak_text_fits_agora_limit_and_noise_settings():
     assert agora.turn_detection("hi")["config"]["end_of_speech"]["mode"] == "vad"         # semantic is English/Chinese only
 
 
-def test_teach_call_waits_3s_of_silence_before_answering():
-    """Call 81181927: semantic end-of-speech (320 ms) answered every half-sentence of the expert."""
+def test_teach_call_answers_after_2s_of_silence():
+    """Call 81181927: semantic end-of-speech (320 ms) answered every half-sentence of the expert. Call 21ed3827: 3 s
+    (Agora 2 s + a 1 s hold, then the reply was written) made the AI speak 4-5 s after them. Rujal: 2 s."""
     from app.agora import agent as agora
     for lang in ("en", "hi"):
         eos = agora.turn_detection(lang, "teach")["config"]["end_of_speech"]
-        assert eos == {"mode": "vad", "vad_config": {"silence_duration_ms": 2000}}
+        assert eos == {"mode": "vad", "vad_config": {"silence_duration_ms": 1000}}
         body = agora.build_join_body("s", "c", "x", "hi", lang, "teach")["properties"]
-        assert body["turn_detection"]["config"]["end_of_speech"]["vad_config"]["silence_duration_ms"] == 2000
+        assert body["turn_detection"]["config"]["end_of_speech"]["vad_config"]["silence_duration_ms"] == 1000
     assert agora.turn_detection("en", "help")["config"]["end_of_speech"]["mode"] == "semantic"   # customer calls unchanged
 
 
@@ -241,10 +242,11 @@ def test_apprentice_never_chains_unanswered_questions():
     assert curious._waiting_on_ai_question(asked, 920.0, in_round=True)
     answered = asked + [{"role": "expert", "text": "It's the protocol.", "ts": 950.0}]
     assert not curious._waiting_on_ai_question(answered, now)
-    assert curious.QUIET_S >= 3.0
+    assert curious._waiting_on_ai_question(asked, 920.0, acted_at=915.0)       # went on clicking, but only 10 s ago
+    assert not curious._waiting_on_ai_question(asked, 930.0, acted_at=915.0)  # 20 s and they're busy: next pause
+    assert curious.QUIET_S == 2.0 and curious.CLICK_QUIET_S == 2.0
     from app.config import get_settings
-    assert get_settings().teach_end_of_speech_ms <= 2000 < get_settings().teach_end_of_speech_ms + \
-        get_settings().teach_reply_hold_s * 1000 + 1      # Agora's max is 2000; the server holds the rest of the 3 s
+    assert get_settings().teach_end_of_speech_ms + get_settings().teach_reply_hold_s * 1000 == 2000   # 2 s of quiet
 
 
 async def test_apprentice_stays_quiet_when_the_expert_only_paused():

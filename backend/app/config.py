@@ -50,11 +50,11 @@ class Settings(BaseSettings):
     end_of_speech_silence_ms: int = 500
     # Teach calls: the expert narrates while doing the task and pauses mid-sentence ("So the phone numbers that we'll
     # have... can you see my screen?"). Call 81181927: semantic end-of-speech (320 ms) answered every half-sentence
-    # and the AI talked over them. Rujal: "if I'm silent for 3 seconds, then it should only ask". So in teach calls
-    # the turn ends after 3 s of silence: Agora's VAD waits up to 2000 ms (its maximum: a join with 3000 was refused,
-    # 400 "must be less than or equal to 2000", checked 2026-11-20), then the server waits teach_reply_hold_s more and
-    # stays quiet if the expert has started talking again (brain.respond).
-    teach_end_of_speech_ms: int = 2000
+    # and the AI talked over them. Then 3 s of silence was too slow (call 21ed3827: the AI spoke 4-5 s after the expert
+    # stopped). Rujal: "when the person stops for 2 seconds, then the AI should ask". So Agora's VAD ends the turn after
+    # 1 s of silence, the server writes the reply meanwhile and holds it until 2 s; it says nothing if the expert has
+    # started talking again (brain.respond). (Agora's VAD maximum is 2000 ms: 3000 was refused with a 400.)
+    teach_end_of_speech_ms: int = 1000
     teach_reply_hold_s: float = 1.0
     # Customer calls: a line that stops mid-sentence ("Yeah. So", "Okay. I will click the": no full stop, or ending on
     # "so" / "the" / a comma) waits this long for more before the AI answers, and the AI says nothing if they go on
