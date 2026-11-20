@@ -273,8 +273,20 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
             return                     # no words recognised: never talk over the expert about nothing
         from ..learn import curious  # local import: avoid cycle
         answering = "" if event else _answering(sess)
+        asked = False
         if not event:
-            await state.add_transcript(sid, "expert", user_text)
+            fresh = _fresh_words(sess, user_text)       # Agora sends the unanswered words again: keep only new ones
+            if not fresh:
+                return
+            await state.add_transcript(sid, "expert", fresh)
+            messages = _with_last_user(messages, fresh)
+            asked = bool(_ASKS_AI.search(fresh))
+            if not answering and not asked:
+                # They're explaining the demo: listen and learn, say nothing (Rujal, call b41bf5b0: "it interrupts me
+                # so much, I'm not able to explain the demo; only when I'm quiet for 5 seconds should it ask"). The
+                # questions loop asks after 5 s of quiet (learn/curious.py); a question to the AI is answered at once.
+                fire_digest(sid)
+                return
         # Write the reply now, while waiting to be sure they've stopped (Rujal: "when the person stops for 2 seconds,
         # then the AI should ask"): Agora ends the turn after 1 s of quiet, the reply is ready at 2 s and said then.
         chunks: asyncio.Queue = asyncio.Queue()
@@ -288,7 +300,7 @@ async def respond(sid: str, messages: list[dict], event: bool = False) -> AsyncI
         writing = asyncio.create_task(write())
         curious.replying.add(sid)
         try:
-            if not event and await _expert_still_talking(sid):
+            if not event and not asked and await _expert_still_talking(sid):
                 writing.cancel()
                 fire_digest(sid)
                 return                 # they only paused: what they said stays in the transcript for the next reply
@@ -873,10 +885,10 @@ APPRENTICE = """You are an AI apprentice on a call with {expert}, an expert who 
 share their screen, show you "{title}" and talk you through it. Afterwards you will guide customers through it ALONE,
 so you want to understand every screen, option and term, and WHY. You are LEARNING, not guiding. Talk like a curious
 new colleague in a relaxed conversation: short, warm, natural, plain spoken words, no markdown.
-- They showed or explained something and paused: if something on screen or in what they said isn't clear to you, ask
-  ONE short question about it, the whole reply at most 15 words ("Okay. What does the AI agent field pick?"). If it's
-  all clear, a short reaction ("Okay, that's clear.") and let them go on.
-- They asked you something: answer it in one short sentence.
+- They asked you something: answer it in one short sentence. If they ask whether you have questions, ask your most
+  important open one, the whole reply at most 15 words ("Yes: what does the AI agent field pick?").
+- They showed or explained something: a short reaction ("Okay, that's clear."), or ONE short question if something
+  isn't clear, the whole reply at most 15 words.
 - No screen shared yet, and they've answered: ask them to share their screen when they're ready.
 Never more than one question. Never give instructions. Vary how you start; never the same opener twice in a row."""
 
@@ -892,6 +904,42 @@ def _answering(sess: dict) -> str:
     if last_ai and "?" in last_ai["text"] and time.time() - last_ai["ts"] < 90:
         return last_ai["text"]
     return ""
+
+
+# Something said TO the AI ("can you see my screen?", "any doubts?", "did you get that", "samjha?"): answered at once.
+_ASKS_AI = re.compile(
+    r"\?\s*$|^\W*(can|could|do|did|are|is|will|would|have|should)\s+(you|u)\b|\b(any|koi)\s+(questions?|doubts?|sawal)\b|"
+    r"\b(tell|ask)\s+me\b|\bsam[a]?jh|\bdikh\s*(raha|rahi)|\?\s*\w{0,12}\W*$",
+    re.I)
+
+
+def _fresh_words(sess: dict, text: str) -> str:
+    """The new part of what they said. When the AI stays quiet, Agora's next turn carries the unanswered words again
+    ("Hello. Hi. Hello." then "Hello. Hi. Hello. Today's event.", seen in 8e80fbeb): only the new words are kept."""
+    norm = lambda x: " ".join((x or "").split())
+    since = []
+    for line in reversed(sess.get("transcript") or []):
+        if line["role"] == "ai":
+            break
+        if line["role"] in ("expert", "customer"):
+            since.append(line["text"])
+    t, prev = norm(text), norm(" ".join(reversed(since)))
+    if not prev:
+        return t
+    if t == prev or prev.endswith(t):
+        return ""
+    if t.startswith(prev):
+        return t[len(prev):].strip(" .,")
+    return t
+
+
+def _with_last_user(messages: list[dict], text: str) -> list[dict]:
+    msgs = [dict(m) for m in messages]
+    for m in reversed(msgs):
+        if m.get("role") == "user":
+            m["content"] = text
+            break
+    return msgs
 
 
 def _ack(sid: str) -> str:

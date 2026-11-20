@@ -27,11 +27,11 @@ from ..ws import fire
 log = logging.getLogger("learn.curious")
 
 TICK_S = 0.5
-QUIET_S = 2.0               # nobody talking for this long before the AI asks (Rujal: "when the person stops for 2 s")
-CLICK_QUIET_S = 2.0         # ...and no click/typing for this long during the demo (they paused, not mid-flow)
+QUIET_S = 5.0               # nobody talking for this long before the AI asks (Rujal, b41bf5b0: "only when I'm quiet
+CLICK_QUIET_S = 5.0         # for 5 seconds"), and no click/typing for this long (they paused, not mid-flow)
 ANSWER_WAIT_S = 10.0        # a question asked this recently may still be being answered (unresolved())
 ROUND_REASK_S = 20.0        # after Finish: an unanswered question waits this long before the next one
-GAP_DEMO_S = 5.0            # never two questions back to back (Q -> answer -> "okay, that's good" -> next pause)
+GAP_DEMO_S = 20.0           # during the demo at most one question per 20 s: they're explaining (b41bf5b0: six in 2 min)
 IGNORED_S = 15.0            # an unanswered question, then they went on clicking: the next one may come after this
 GAP_ROUND_S = 4.0           # after Finish: one after the other
 MAX_ASKS = 2                # a doubt the expert ignores is asked once more, then left
@@ -228,6 +228,7 @@ def pick(doubts: list[dict], in_round: bool, about_n: int | None) -> dict | None
     """What to ask next: about the screen they're on first, then 'show me' (a few, during the demo), then the rest."""
     cands = [d for d in doubts if pending(d)]
     if not in_round:
+        cands = [d for d in cands if not d.get("follow_of")]   # follow-ups wait for the end: let them explain
         shown = sum(1 for d in doubts if d["kind"] == "show" and d.get("asks", 0) > 0)
         if shown >= MAX_SHOW_DEMO:
             cands = [d for d in cands if d["kind"] != "show"]

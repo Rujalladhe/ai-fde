@@ -109,7 +109,7 @@ async def test_asks_only_in_the_experts_pauses(monkeypatch):
     assert next(d for d in ds if "Compact" in d["q"])["status"] == "asked"
     voice._claims.pop(sid, None)
     assert not await curious.tick(sid, await state.get_session(sid))   # one question per 12 s during the demo
-    await _set_doubts(sid, lambda ds: [d.update(asked_ts=time.time() - 13) for d in ds if d["status"] == "asked"])
+    await _set_doubts(sid, lambda ds: [d.update(asked_ts=time.time() - 21) for d in ds if d["status"] == "asked"])
     assert await curious.tick(sid, await state.get_session(sid))
     assert "Change the table layout" in said[-1]
 
@@ -273,7 +273,7 @@ async def test_the_apprentice_asks_one_question_at_a_time(monkeypatch):
         async def get_final_message(self):
             return SimpleNamespace(usage=SimpleNamespace(input_tokens=1, output_tokens=1))
     monkeypatch.setattr(brain, "_client", lambda: SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: Stream())))
-    out = [c async for c in brain.respond(sid, [{"role": "user", "content": "that's just for reminders"}])]
+    out = [c async for c in brain.respond(sid, [{"role": "user", "content": "Any questions about the reminders?"}])]
     assert "".join(out) == "Okay, reminders to whom, though?"
     tr = (await state.get_session(sid))["transcript"]
     assert tr[-1] == {**tr[-1], "role": "ai", "text": "Okay, reminders to whom, though?"}
@@ -369,9 +369,49 @@ async def test_the_reply_is_written_while_waiting_for_2s_of_quiet(monkeypatch):
         await asyncio.sleep(0.2)
         replying_seen.append(sid in curious.replying)
     w = asyncio.create_task(watch())
-    out = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": "This is the campaign page."}])])
+    await state.add_transcript(sid, "ai", "What's this page for?")
+    out = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": "It's where you make a campaign."}])])
     await w
     assert out == "Okay, that's clear."
     assert started and started[0] - t0 < 0.2                                 # Claude was asked at once, not after the hold
     assert 0.55 < time.time() - t0 < 1.2                                      # said when the hold ended
     assert replying_seen == [True] and sid not in curious.replying           # the questions loop stays quiet meanwhile
+
+
+async def test_while_they_explain_the_ai_listens_and_says_nothing(monkeypatch):
+    """Call b41bf5b0: 'it interrupts me so much, I'm not able to explain the demo' (half sentences got replies:
+    'So, in a campaign, you can just' -> 'Okay, so the phone number comes from the Phone Numbers list.')."""
+    from app.config import get_settings
+    sid = await _teach()
+    monkeypatch.setattr(get_settings(), "anthropic_api_key", "test")
+    digests = []
+    monkeypatch.setattr(curious, "digest", lambda s: digests.append(s) or _noop())
+    asked = []
+    monkeypatch.setattr(brain, "_client", lambda: asked.append(1))
+    await state.add_transcript(sid, "ai", "Okay, follow-ups make sense.")
+    for text in ["So, in a campaign, you can just", "So, in a campaign, you can just pick the agent."]:
+        out = [c async for c in brain.respond(sid, [{"role": "user", "content": text}])]
+        assert out == []
+    lines = [l["text"] for l in (await state.get_session(sid))["transcript"] if l["role"] == "expert"]
+    assert lines == ["So, in a campaign, you can just", "pick the agent"]        # Agora's re-sent words kept once
+    assert not asked and len(digests) == 2                                        # no Claude reply; still learning
+
+
+async def test_a_question_to_the_ai_is_answered_at_once(monkeypatch):
+    from app.config import get_settings
+    sid = await _teach()
+    monkeypatch.setattr(get_settings(), "anthropic_api_key", "test")
+    monkeypatch.setattr(get_settings(), "teach_reply_hold_s", 1.0)
+    monkeypatch.setattr(curious, "digest", lambda s: _noop())
+    monkeypatch.setattr(brain, "_client", _stream_client("Yes, I can see the campaign list."))
+    t0 = time.time()
+    out = "".join([c async for c in brain.respond(sid, [{"role": "user", "content": "Can you see my screen now?"}])])
+    assert out == "Yes, I can see the campaign list." and time.time() - t0 < 0.5      # no 1 s hold for a question
+
+
+def test_follow_ups_wait_for_the_end_of_the_demo():
+    root = curious._new("What is Compact for?")
+    follow = curious._new("Does Compact change the font size?", follow_of=root["id"])
+    root["status"] = "answered"
+    assert curious.pick([root, follow], in_round=False, about_n=None) is None
+    assert curious.pick([root, follow], in_round=True, about_n=None)["id"] == follow["id"]

@@ -244,7 +244,7 @@ def test_apprentice_never_chains_unanswered_questions():
     assert not curious._waiting_on_ai_question(answered, now)
     assert curious._waiting_on_ai_question(asked, 920.0, acted_at=915.0)       # went on clicking, but only 10 s ago
     assert not curious._waiting_on_ai_question(asked, 930.0, acted_at=915.0)  # 20 s and they're busy: next pause
-    assert curious.QUIET_S == 2.0 and curious.CLICK_QUIET_S == 2.0
+    assert curious.QUIET_S == 5.0 and curious.CLICK_QUIET_S == 5.0       # b41bf5b0: "only when I'm quiet for 5 s"
     from app.config import get_settings
     assert get_settings().teach_end_of_speech_ms + get_settings().teach_reply_hold_s * 1000 == 2000   # 2 s of quiet
 
