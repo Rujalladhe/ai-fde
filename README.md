@@ -16,7 +16,7 @@ Or start each part yourself:
 
 ```bash
 docker compose up -d                                   # MongoDB
-./scripts/tunnel.sh                                    # public URL for Agora -> writes PUBLIC_BASE_URL
+./scripts/tunnel.sh                                    # public URL for Agora -> writes PUBLIC_BASE_URL; keep it running
 cd backend && .venv/bin/uvicorn app.main:app --port 8000 --reload --reload-dir app
 cd frontend && npx vite
 ```
@@ -59,6 +59,9 @@ cd frontend && npm install
   Code: `backend/app/accounts.py`, `frontend/src/pages/Login.tsx`, `frontend/src/pages/Onboarding.tsx`.
 
 Share it: `scripts/tunnel_frontend.sh` prints the public link (FRONTEND_PUBLIC_URL); send that link.
+Both tunnel scripts keep their tunnel up: when the Mac's network drops long enough for Cloudflare to delete the address,
+they start a new tunnel and write the new URL to .env, and the backend uses it without a restart (`scripts/tunnel_keep.sh`).
+A new app link means phones need the new On-call link (Admin, or `/api/oncall/link`).
 
 ## Stage demo: the Hindi voice bot (Agora + Murf)
 

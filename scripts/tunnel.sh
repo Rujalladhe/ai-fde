@@ -1,21 +1,13 @@
 #!/usr/bin/env bash
 # Start a Cloudflare quick tunnel to the backend and write its URL into .env as PUBLIC_BASE_URL.
-# Agora's cloud calls our LLM endpoint through this URL. Restart the backend afterwards.
+# Agora's cloud calls our LLM endpoint through this URL. Keep this running: when the Mac's network drops long enough
+# for Cloudflare to delete the address, it starts a new tunnel and writes the new URL (scripts/tunnel_keep.sh); the
+# backend picks it up by itself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-LOG=$(mktemp -t tunnel)
-cloudflared tunnel --no-autoupdate --url http://localhost:8000 >"$LOG" 2>&1 &
-PID=$!
-for _ in $(seq 1 30); do
-  URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOG" | head -1 || true)
-  [ -n "$URL" ] && break
-  sleep 1
-done
-if [ -z "${URL:-}" ]; then echo "Tunnel did not start; log: $LOG"; kill $PID; exit 1; fi
-if grep -q '^PUBLIC_BASE_URL=' .env; then
-  sed -i '' -E "s#^PUBLIC_BASE_URL=.*#PUBLIC_BASE_URL=$URL#" .env
-else
-  echo "PUBLIC_BASE_URL=$URL" >> .env
-fi
+PORT=8000 KEY=PUBLIC_BASE_URL NAME=tunnel PING=/llm/ping
+. scripts/tunnel_keep.sh
+start || exit 1
+write_env
 echo "Tunnel: $URL (pid $PID). Written to .env. Keep this running."
-wait $PID
+keep

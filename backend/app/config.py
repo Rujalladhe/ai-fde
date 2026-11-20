@@ -1,13 +1,17 @@
+import os
+import time
 from functools import lru_cache
 from pathlib import Path
 
+from dotenv import dotenv_values
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE = ROOT / ".env"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
     agora_app_id: str = ""
     agora_app_certificate: str = ""
@@ -162,5 +166,40 @@ class Settings(BaseSettings):
 
 
 @lru_cache
-def get_settings() -> Settings:
+def _settings() -> Settings:
     return Settings()
+
+
+# A quick tunnel's address changes each time it starts, and the tunnel scripts start a new one by themselves when the
+# old address is gone (scripts/tunnel_keep.sh). They write it to .env: read it again here, so new calls and links use
+# it without restarting the backend.
+_PUBLIC = (("PUBLIC_BASE_URL", "public_base_url"), ("FRONTEND_PUBLIC_URL", "frontend_public_url"))
+ENV_CHECK_S = 2.0
+_env = {"mtime": None, "checked": 0.0}
+
+
+def _public_urls(s: Settings) -> None:
+    now = time.monotonic()
+    if now - _env["checked"] < ENV_CHECK_S:
+        return
+    _env["checked"] = now
+    try:
+        mtime = ENV_FILE.stat().st_mtime
+    except OSError:
+        return
+    if mtime == _env["mtime"]:
+        return
+    first, _env["mtime"] = _env["mtime"] is None, mtime
+    if first:
+        return                          # Settings() has just read this same file
+    values = dotenv_values(ENV_FILE)
+    for key, attr in _PUBLIC:
+        url = (values.get(key) or "").strip()
+        if url and key not in os.environ and url != getattr(s, attr):
+            setattr(s, attr, url)
+
+
+def get_settings() -> Settings:
+    s = _settings()
+    _public_urls(s)
+    return s

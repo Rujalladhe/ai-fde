@@ -162,7 +162,7 @@ async def agent_start(sid: str, face: bool | None = None):
         sess = await _reopen(sid, sess)
     if not await _tunnel_ok():
         msg = ("Voice is offline: Agora can't reach this server through PUBLIC_BASE_URL (the public tunnel is down). "
-               "Run scripts/tunnel.sh, then restart the backend.")
+               "Run scripts/tunnel.sh; the backend picks up the new address by itself.")
         await state.add_event(sid, "error", msg)
         raise HTTPException(503, msg)
     try:
@@ -194,14 +194,44 @@ async def _reopen(sid: str, sess: dict) -> dict:
 
 
 async def _tunnel_ok() -> bool:
-    """Agora calls our brain at PUBLIC_BASE_URL. A dead tunnel means a deaf AI, so check before joining."""
-    import httpx
+    """Agora calls our brain at PUBLIC_BASE_URL. A dead tunnel means a deaf AI, so check before joining.
+    The Mac's own DNS sometimes can't find a trycloudflare name that Agora (on public DNS) reaches fine: then ask
+    Cloudflare's DNS for the address and ping that, instead of calling a working tunnel dead."""
     url = get_settings().public_base_url.rstrip("/") + "/llm/ping"
+    ok = await _ping(url)
+    if ok is not None:
+        return ok
+    host = url.split("/")[2]
+    ip = await _public_dns(host)
+    return bool(ip) and bool(await _ping(url, ip))
+
+
+async def _ping(url: str, ip: str | None = None) -> bool | None:
+    """200 from the URL (through `ip` when given); None when it couldn't connect at all."""
+    import httpx
+    host = url.split("/")[2]
     try:
         async with httpx.AsyncClient(timeout=6) as c:
-            return (await c.get(url)).status_code == 200
+            if ip:
+                r = await c.get(url.replace(host, ip, 1), headers={"Host": host}, extensions={"sni_hostname": host})
+            else:
+                r = await c.get(url)
+        return r.status_code == 200
+    except httpx.ConnectError:
+        return None
     except httpx.HTTPError:
         return False
+
+
+async def _public_dns(host: str) -> str | None:
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            r = await c.get("https://cloudflare-dns.com/dns-query", params={"name": host, "type": "A"},
+                            headers={"accept": "application/dns-json"})
+        return next((a["data"] for a in r.json().get("Answer") or [] if a.get("type") == 1), None)
+    except (httpx.HTTPError, ValueError, KeyError):
+        return None
 
 
 @router.get("/api/languages")
