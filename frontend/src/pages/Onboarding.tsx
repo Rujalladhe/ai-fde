@@ -354,6 +354,48 @@ const TOOLS: { key: string; name: string; what: string; icon: IconName }[] = [
   { key: "email", name: "Email", what: "Sends you the call's report", icon: "send" },
 ];
 
+/** UI-only connectors (no backend): Grafana, Sentry, Microsoft Teams. State is kept in this browser. */
+const FAKE_TOOLS = [
+  { key: "grafana", name: "Grafana", what: "Dashboards and alerts, so the AI can see what's red", color: "#F46800", mark: "G" },
+  { key: "sentry", name: "Sentry", what: "Recent errors and crashes for the product", color: "#362D59", mark: "S" },
+  { key: "teams", name: "Microsoft Teams", what: "Post call summaries and hand-offs to a channel", color: "#5059C9", mark: "T" },
+];
+
+function FakeConnectors() {
+  const read = (): Record<string, boolean> => { try { return JSON.parse(localStorage.getItem("ob-fake-connectors") || "{}"); } catch { return {}; } };
+  const [on, setOn] = useState<Record<string, boolean>>(read);
+  const [busy, setBusy] = useState("");
+  const write = (v: Record<string, boolean>) => { setOn(v); try { localStorage.setItem("ob-fake-connectors", JSON.stringify(v)); } catch {} };
+  function toggle(k: string) {
+    if (on[k]) { write({ ...on, [k]: false }); return; }
+    setBusy(k);
+    setTimeout(() => { setBusy(""); write({ ...read(), [k]: true }); }, 1200);
+  }
+  return (
+    <>
+      <div className="ob-section-head"><h3>Connect more tools</h3></div>
+      <ul className="ob-tools">
+        {FAKE_TOOLS.map((t) => (
+          <li key={t.key}>
+            <span className="ob-tool-icon" style={{ background: t.color, color: "#fff", fontWeight: 700, borderRadius: 6 }}>{t.mark}</span>
+            <span className="ob-list-main"><b>{t.name}</b><small>{t.what}</small></span>
+            {on[t.key] ? (
+              <>
+                <span className="ob-status is-on"><Icon name="check" size={14} />Connected</span>
+                <button className="ob-btn ob-text ob-danger" onClick={() => toggle(t.key)}>Disconnect</button>
+              </>
+            ) : (
+              <button className="ob-btn ob-dark" disabled={busy === t.key} onClick={() => toggle(t.key)}>
+                {busy === t.key ? <span className="ob-spinner" /> : null}Connect
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 function StepConnect({ st, setSt, product, back, next }: { st: State; setSt: (s: State) => void; product: Product; back: () => void; next: () => void }) {
   const [repo, setRepo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -400,6 +442,8 @@ function StepConnect({ st, setSt, product, back, next }: { st: State; setSt: (s:
           </div>
         )}
       </div>
+
+      <FakeConnectors />
 
       <div className="ob-section-head"><h3>Already set up in your workspace</h3></div>
       <ul className="ob-tools">
