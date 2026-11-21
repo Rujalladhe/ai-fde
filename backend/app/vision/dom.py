@@ -23,8 +23,9 @@ _snap: dict[str, dict] = {}       # sid -> latest redacted snapshot
 _link: dict[str, dict] = {}       # sid -> {"until", "sx", "sy", "ox", "oy"} page CSS px -> screen pixels
 
 
-def _items(snap: dict) -> tuple[list[dict], list[dict]]:
-    """(visible items, off-screen items), redacted, in page CSS pixels, with their states."""
+def _items(snap: dict) -> tuple[list[dict], list[dict], str]:
+    """(visible items, off-screen items, keys page name or ''), redacted, in page CSS pixels, with their states.
+    Items whose text was hidden are marked "secret": their spot is blurred on the screen image too (see merge)."""
     raw = []
     for it in (snap.get("items") or [])[:800]:
         if not isinstance(it, dict) or not isinstance(it.get("t"), str) or not isinstance(it.get("b"), list):
@@ -35,29 +36,34 @@ def _items(snap: dict) -> tuple[list[dict], list[dict]]:
             if it.get(src) is not None:
                 item[dst] = it[src]
         raw.append(item)
-    red, _ = redact.redact(raw)
+    page = redact.keys_page(str(snap.get("url", "")), "\n".join(i["text"] for i in raw))
+    red, _ = redact.redact(raw, strict=bool(page))
     for a, b in zip(raw, red):           # redact() copies items; keep the states
         b.update({k: v for k, v in a.items() if k not in ("text", "box")})
-    return [i for i in red if not i.get("offscreen")], [i for i in red if i.get("offscreen")]
+        if b["text"] != a["text"]:
+            b["secret"] = True
+    return [i for i in red if not i.get("offscreen")], [i for i in red if i.get("offscreen")], page
 
 
 async def on_snapshot(sid: str, snap: dict) -> None:
     """A page snapshot arrived from the extension."""
     try:
-        visible, off = _items(snap)
+        visible, off, page = _items(snap)
     except Exception:
         log.exception("bad snapshot")
         return
     _snap[sid] = {"ts": time.time(), "url": str(snap.get("url", ""))[:300], "title": str(snap.get("title", ""))[:200],
-                  "items": visible, "offscreen": off, "vw": _num(snap.get("vw")), "vh": _num(snap.get("vh"))}
+                  "items": visible, "offscreen": off, "vw": _num(snap.get("vw")), "vh": _num(snap.get("vh")),
+                  "keys_page": page}
     if not confirmed(sid) and not in_front(sid):
         return
     prev = await ocr.latest_frame(sid)
     if not prev:
         return                                          # (nothing shared yet: never guide blind)
-    frame = _as_frame(sid, prev, [])
+    frame = await ocr.blur_more(sid, _as_frame(sid, prev, []))
     frame["changed"] = frame["text"] != prev.get("text")
     ocr.put_latest(sid, frame)
+    ocr.keep_masked(sid, frame)
     if frame["changed"]:
         from ..session import watcher  # local import: avoid cycle
         await watcher.on_frame(sid, frame)
@@ -228,12 +234,18 @@ def _map(sid: str, box: list[int]) -> list[int]:
 def _as_frame(sid: str, screen: dict, ocr_items: list[dict]) -> dict:
     """The screen image with the page's exact text and states (plus any OCR text the page doesn't have, e.g. images)."""
     items = [{**i, "box": _map(sid, i["box"])} for i in _snap[sid]["items"]]
+    # The page's secrets, blurred on the image too (ocr.blur_more): only where the page is placed on the image surely.
+    blur = [i["box"] for i in items if i.get("secret")] if _link.get(sid) else []
     known = {_key(i["text"]) for i in items}
     items += [i for i in ocr_items if _key(i["text"]) not in known]
     items.sort(key=lambda i: (i["box"][1] // 12, i["box"][0]))
-    return {"jpeg": screen["jpeg"], "items": items, "text": ocr.ocr_text(items), "w": screen["w"], "h": screen["h"],
-            "ts": time.time(), "changed": True, "hidden": screen.get("hidden", 0), "engine": "page",
-            "source": "page", "url": _snap[sid]["url"]}
+    frame = {"jpeg": screen["jpeg"], "items": items, "text": ocr.ocr_text(items), "w": screen["w"], "h": screen["h"],
+             "ts": time.time(), "changed": True, "hidden": max(screen.get("hidden", 0), len(blur)), "engine": "page",
+             "source": "page", "url": _snap[sid]["url"],
+             "keys_page": screen.get("keys_page") or _snap[sid].get("keys_page") or ""}
+    if blur:
+        frame["blur"] = blur
+    return frame
 
 
 def merge(sid: str, frame: dict, prev: dict | None) -> dict:

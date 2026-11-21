@@ -46,6 +46,8 @@ type Props = {
   aiLevel: RefObject<number>; aiSpeaking: boolean; face: IRemoteVideoTrack | null;
   camStream: MediaStream | null; meSpeaking: boolean; muted: boolean; sharing: boolean;
   copy: Copyable | null;
+  /** "What the AI sees" (MaskedPeek) while the screen has secrets on it: shown in place of the faces. */
+  peek?: ReactNode;
   onMute: () => void; onStopShare: () => void; onLeave: () => void;
   /** Teach calls: the light look, and a status line ("Recording · 3 clicks") instead of the guide's step. */
   theme?: "light"; status?: ReactNode; youLabel?: string; leaveLabel?: string;
@@ -65,7 +67,7 @@ export function FloatingHelper(p: Props) {
 
   return createPortal(
     <div className={`cb ${p.theme === "light" ? "cb-light" : ""}`}>
-      <div className="cb-faces">
+      {p.peek || <div className="cb-faces">
         <div className={`cb-tile ${p.aiSpeaking ? "is-speaking" : ""}`}>
           {p.face ? <TrackVideo track={p.face} /> : <AiPerson level={p.aiLevel} speaking={p.aiSpeaking} />}
           <span className="cb-name">{p.assistant}</span>
@@ -75,7 +77,7 @@ export function FloatingHelper(p: Props) {
             : <span className="cb-initial">{(p.me.trim()[0] || "?").toUpperCase()}</span>}
           <span className="cb-name">You{p.muted && <Icon name="micOff" size={12} />}</span>
         </div>
-      </div>
+      </div>}
 
       <div className="cb-say" aria-live="polite">
         {lastAi ? <p className={p.aiSpeaking ? "is-live" : ""}>{tail(lastAi.text)}</p>

@@ -74,19 +74,31 @@ def ocr_text(items: list[dict]) -> str:
 _latest: dict[str, dict] = {}
 
 
+def _tab_url(sid: str) -> str:
+    """The address of the tab in front of them. The extension reports it as soon as they switch or click, so it is
+    known before the first frame of a new page arrives."""
+    try:
+        from ..session import actions  # local import: avoid cycle
+        return (actions.active_tab(sid) or {}).get("url") or ""
+    except Exception:
+        return ""
+
+
 async def store_frame(sid: str, jpeg: bytes) -> dict:
-    """OCR + privacy masking. Everything downstream (Claude, reports, tickets, teach screenshots) sees only this."""
+    """OCR + privacy masking. Everything downstream (Claude, reports, tickets, teach screenshots) sees only this.
+    On a keys page (redact.keys_page) every key-looking value is hidden, also a key the OCR read in pieces."""
     from . import redact  # local import: keeps OCR importable on its own
     jpeg, w, h = await asyncio.to_thread(_normalize, jpeg)
     items, engine = await recognize(jpeg)
-    items, boxes = redact.redact(items)
+    page = redact.keys_page(_tab_url(sid), ocr_text(items))
+    items, boxes = redact.redact(items, strict=bool(page))
     if boxes:
         jpeg = await asyncio.to_thread(redact.blur, jpeg, boxes)
     text = ocr_text(items)
     prev = _latest.get(sid)
     changed = prev is None or prev["text"] != text
     frame = {"jpeg": jpeg, "items": items, "text": text, "w": w, "h": h, "ts": time.time(), "changed": changed,
-             "hidden": len(boxes), "engine": engine, "source": "screen"}
+             "hidden": len(boxes), "keys_page": page, "engine": engine, "source": "screen"}
     _latest[sid] = frame
     await get_db().frames.update_one(
         {"_id": sid},
@@ -99,6 +111,31 @@ async def store_frame(sid: str, jpeg: bytes) -> dict:
 def put_latest(sid: str, frame: dict) -> None:
     """Replace what the AI currently 'sees' (used when the page's exact text replaces OCR)."""
     _latest[sid] = frame
+
+
+async def blur_more(sid: str, frame: dict) -> dict:
+    """Blur what the page's own text found secret but the OCR didn't (frame["blur"]: screen-image boxes, from
+    dom.merge), before the frame is used. Saved too, so frame.jpg never shows it."""
+    from . import redact
+    boxes = frame.pop("blur", None)
+    if boxes:
+        frame["jpeg"] = await asyncio.to_thread(redact.blur, frame["jpeg"], boxes)
+        await get_db().frames.update_one({"_id": sid}, {"$set": {"jpeg": Binary(frame["jpeg"])}})
+    return frame
+
+
+# The latest frame that had something hidden: the meeting page shows it small, "what the AI sees" (masked.jpg).
+_masked: dict[str, dict] = {}
+
+
+def keep_masked(sid: str, frame: dict) -> None:
+    if frame.get("hidden"):
+        _masked[sid] = {"jpeg": frame["jpeg"], "ts": frame["ts"], "hidden": frame["hidden"],
+                        "page": frame.get("keys_page") or ""}
+
+
+def masked_frame(sid: str) -> dict | None:
+    return _masked.get(sid)
 
 
 async def latest_frame(sid: str) -> dict | None:

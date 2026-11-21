@@ -398,17 +398,23 @@ async def frame(sid: str, file: UploadFile = File(...), captured_at: float = For
     prev = ocr._latest.get(sid)
     f = await ocr.store_frame(sid, data)
     f = dom.merge(sid, f, prev)              # the shared screen shows the extension's page: use its exact text
+    f = await ocr.blur_more(sid, f)          # ...and blur the page's secrets the OCR missed, before anyone uses it
     ocr.put_latest(sid, f)
+    ocr.keep_masked(sid, f)
     if f["changed"]:
         if f["hidden"] and f["hidden"] != _hidden_said.get(sid):
-            await state.add_event(sid, "privacy", f"🔒 Hid {f['hidden']} secret(s) on screen (blurred before anyone sees it)")
+            where = f" ({f['keys_page']})" if f.get("keys_page") else ""
+            await state.add_event(sid, "privacy",
+                                  f"🔒 Hid {f['hidden']} secret(s) on screen{where} (blurred before anyone sees it)")
         _hidden_said[sid] = f["hidden"]
         await watcher.on_frame(sid, f)
     lat = latency.record(sid, captured_at)
     if f["changed"]:
+        # hidden / keys_page: the meeting page shows the blurred frame small while it has secrets (masked.jpg)
         await hub.publish(sid, "frame", {"ts": f["ts"], "words": len(f["items"]), "latency_ms": lat,
+                                         "hidden": f["hidden"], "keys_page": f.get("keys_page") or "",
                                          "latency": {**latency.summary(sid), "engine": f.get("engine")}})
-    return {"changed": f["changed"], "words": len(f["items"]), "latency_ms": lat}
+    return {"changed": f["changed"], "words": len(f["items"]), "latency_ms": lat, "hidden": f["hidden"]}
 
 
 @router.post("/api/sessions/{sid}/motion")
@@ -450,6 +456,15 @@ async def frame_jpg(sid: str):
     if not f:
         raise HTTPException(404)
     return Response(f["jpeg"], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/sessions/{sid}/masked.jpg")
+async def masked_jpg(sid: str):
+    """The latest frame that had secrets on it, as the AI got it (blurred). In memory only."""
+    m = ocr.masked_frame(sid)
+    if not m:
+        raise HTTPException(404)
+    return Response(m["jpeg"], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/sessions/{sid}/ocr")

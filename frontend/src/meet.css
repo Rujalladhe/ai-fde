@@ -465,3 +465,18 @@
 .gm-chat .cb-copy-row code { background: var(--gm-p-bg); color: var(--gm-p-text); border: 1px solid var(--gm-p-line); }
 .gm-chat .cb-copy-row button { background: var(--gm-p-accent); color: var(--gm-p-bg); }
 .gm-chat .cb-copy-hint { color: var(--gm-p-dim); }
+
+/* "What the AI sees": the shared screen with its secrets blurred, small, top left (MaskedPeek) */
+.mk-peek { position: absolute; top: 14px; left: 14px; z-index: 7; width: clamp(200px, 20vw, 280px); margin: 0; padding: 6px;
+  border-radius: 12px; background: rgba(32,33,36,.94); box-shadow: 0 6px 24px rgba(0,0,0,.45); color: #e3e3e3;
+  animation: mk-in .25s ease-out; }
+.mk-head { display: flex; align-items: center; gap: 6px; padding: 2px 4px 6px; font-size: 12px; font-weight: 600; color: #a8c7fa; }
+.mk-peek img { display: block; width: 100%; height: auto; border-radius: 8px; background: #000; }
+.mk-peek figcaption { padding: 6px 4px 2px; font-size: 12px; line-height: 1.35; color: #c4c7c5; }
+.mk-peek figcaption b { color: #fff; font-weight: 600; }
+.mk-peek.is-compact { position: static; width: auto; padding: 0; background: none; box-shadow: none; animation: none; }
+.mk-peek.is-compact .mk-head { padding: 0 2px 4px; font-size: 11px; }
+.mk-peek.is-compact img { max-height: 150px; object-fit: contain; }
+.mk-peek.is-compact figcaption { padding: 4px 2px 0; font-size: 11px; }
+@keyframes mk-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .mk-peek { animation: none; } }

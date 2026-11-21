@@ -83,3 +83,19 @@ async def test_observer_uses_exact_scroll_and_greyed_out(monkeypatch):
             break
         await asyncio.sleep(0.025)
     assert any("further down the page" in t for t in said)
+
+
+async def test_page_secret_the_ocr_missed_is_blurred_on_the_image():
+    """The page's API key field is hidden in the page text; the screen image gets that spot blurred too (before, only
+    what the OCR itself found was blurred)."""
+    sid = await _session()
+    page = SETTINGS_PAGE[:5] + [{"t": "sk-test-FAKEFAKEFAKEFAKE1234", "b": [30, 200, 200, 14], "k": "input",
+                                 "f": "API key", "v": 1}]
+    await dom.on_snapshot(sid, _snap(page))
+    f = await ocr.store_frame(sid, screen(["Workspace settings", "General    Email", "billing@acme-invoices.com",
+                                           "Save changes"]))
+    before = f["jpeg"]
+    merged = dom.merge(sid, f, None)
+    assert merged.get("blur") and merged["hidden"] >= 1
+    merged = await ocr.blur_more(sid, merged)
+    assert "blur" not in merged and merged["jpeg"] != before

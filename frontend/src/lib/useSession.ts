@@ -17,6 +17,10 @@ export function useSession(sid: string) {
   const [expecting, setExpecting] = useState<Expectation | null>(null); // what the AI is waiting for
   const [keyframes, setKeyframes] = useState<Keyframe[]>([]);           // screen memory: the moments that mattered
   const [spot, setSpot] = useState<Spot | null>(null);                  // the specialist's tap, drawn on their screen
+  // The screen has secrets on it right now (blurred before the AI got it): the meeting page shows that frame small.
+  // It goes 4 s after the screen has none left (one more frame with a secret keeps it).
+  const [masked, setMasked] = useState<Masked | null>(null);
+  const maskedOff = useRef(0);
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
@@ -39,7 +43,16 @@ export function useSession(sid: string) {
         else if (event === "transcript")
           setSession((s) => (s ? { ...s, transcript: [...s.transcript, data as Line] } : s));
         else if (event === "event") setSession((s) => (s ? { ...s, events: [...s.events, data as Ev] } : s));
-        else if (event === "frame") { setFrameTick(data.ts); if (data.latency) setLatency(data.latency); }
+        else if (event === "frame") {
+          setFrameTick(data.ts);
+          if (data.latency) setLatency(data.latency);
+          if (data.hidden > 0) {
+            window.clearTimeout(maskedOff.current); maskedOff.current = 0;
+            setMasked({ ts: data.ts, hidden: data.hidden, page: data.keys_page || "" });
+          } else if (data.hidden === 0 && !maskedOff.current) {
+            maskedOff.current = window.setTimeout(() => { maskedOff.current = 0; setMasked(null); }, 4000);
+          }
+        }
         else if (event === "pointer") setPointerConnected(!!data.connected);
         else if (event === "agent_run") setRuns((r) => ({ ...r, [data._id]: data as AgentRun }));
         else if (event === "play_audio") setAudio(data as PlayAudio);
@@ -55,7 +68,7 @@ export function useSession(sid: string) {
       };
     };
     connect();
-    return () => { stop = true; wsRef.current?.close(); };
+    return () => { stop = true; wsRef.current?.close(); window.clearTimeout(maskedOff.current); maskedOff.current = 0; };
   }, [sid]);
 
   useEffect(() => {
@@ -67,5 +80,8 @@ export function useSession(sid: string) {
 
   const runList = Object.values(runs).sort((a, b) => b.started_at - a.started_at);
   return { session, guide, frameTick, connected, pointerConnected, runs: runList, actions, latency, audio, acts, tabs, expecting,
-           keyframes, spot };
+           keyframes, spot, masked };
 }
+
+/** The latest frame with secrets on it (GET /api/sessions/<id>/masked.jpg is that frame, blurred). */
+export type Masked = { ts: number; hidden: number; page: string };

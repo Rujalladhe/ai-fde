@@ -15,6 +15,7 @@ import { AgentGraph } from "../components/AgentGraph";
 import { Icon, IconName } from "../components/meet/Icon";
 import { AiPerson } from "../components/meet/AiPerson";
 import { CopyCard } from "../components/FloatingHelper";
+import { MaskedPeek } from "../components/MaskedPeek";
 import { current as copyNow, fromLine } from "../lib/copyable";
 import "../meet.css";
 
@@ -39,7 +40,7 @@ const clock = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minute: "
 
 export default function Meet() {
   const { sid = "" } = useParams();
-  const { session, guide, pointerConnected, runs, audio, expecting } = useSession(sid);
+  const { session, guide, pointerConnected, runs, audio, expecting, masked } = useSession(sid);
   const call = useRef<Call | null>(null);
   const stopFrames = useRef<(() => void) | null>(null);
   const [joined, setJoined] = useState(false);
@@ -738,6 +739,8 @@ export default function Meet() {
 
             {notices.length > 0 && <div className="gm-notices">{notices}</div>}
 
+            {sharing && masked && <MaskedPeek sid={sid} masked={masked} />}
+
             {captions && captionAt > 0 && last && (
               <div className={`gm-captions ${layout === "solo" ? "beside-pip" : ""}`}>
                 <span className="gm-cap-face">
@@ -977,6 +980,7 @@ export default function Meet() {
         <FloatingHelper win={floating.win} session={session} guide={guide} assistant={assistant} me={me}
                         aiLevel={aiLevel} aiSpeaking={aiSpeaking && aiHere} face={face}
                         camStream={cam.stream} meSpeaking={meSpeaking} muted={muted} sharing={sharing} copy={copy}
+                        peek={sharing && masked ? <MaskedPeek sid={sid} masked={masked} compact /> : null}
                         onMute={() => void toggleMute()} onStopShare={() => void unshare()} onLeave={() => void leave()} />
       )}
       {reportModal}
