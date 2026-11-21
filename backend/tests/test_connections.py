@@ -154,3 +154,16 @@ async def test_other_workspaces_cant_see_or_use_a_connection(monkeypatch):
     other = await state.create_session("invoiceflow", "Eve", None, "acme")
     await get_db().sessions.update_one({"_id": other["_id"]}, {"$set": {"owner": "someone-else"}})
     assert await connections.config("jira", other["_id"]) is None
+
+
+async def test_a_redirect_or_a_page_that_isnt_the_api_is_refused_not_a_crash(monkeypatch):
+    fake_tools(monkeypatch, lambda q: httpx.Response(302, headers={"location": "https://id.atlassian.com/login"}), [])
+    with pytest.raises(connections.Refused, match="answered 302"):
+        await connections.connect("acme-2", "jira", JIRA, "dana")
+    fake_tools(monkeypatch, lambda q: httpx.Response(200, text="<html>login</html>"), [])
+    with pytest.raises(connections.Refused, match="didn't answer like Jira's API"):
+        await connections.connect("acme-2", "jira", JIRA, "dana")
+    fake_tools(monkeypatch, lambda q: httpx.Response(530), [])
+    with pytest.raises(connections.Refused, match="no Grafana stack"):
+        await connections.connect("acme-2", "grafana", {"url": "nope.grafana.net", "token": "t", "loki_uid": "u"}, "dana")
+    assert await get_db().connections.count_documents({"workspace": "acme-2", "tool": {"$in": ["jira", "grafana"]}}) == 0

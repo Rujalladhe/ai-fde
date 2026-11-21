@@ -107,6 +107,14 @@ def _host(url: str) -> str:
     return urlparse(url).hostname or url
 
 
+def _json(r: httpx.Response, tool: str):
+    """The answer's JSON, or Refused (a login page, a redirect, an error page: not the tool's API)."""
+    try:
+        return r.json()
+    except ValueError:
+        raise Refused(f"That address didn't answer like {tool}'s API ({r.status_code}). Check it.")
+
+
 async def _get(c: httpx.AsyncClient, url: str, **kw) -> httpx.Response:
     try:
         return await c.get(url, **kw)
@@ -120,12 +128,12 @@ async def _check_jira(v: dict) -> dict:
         me = await _get(c, f"{base}/rest/api/3/myself")
         if me.status_code in (401, 403):
             raise Refused("Jira didn't accept that email and API token.")
-        if me.status_code >= 400:
+        if me.status_code != 200:
             raise Refused(f"Jira answered {me.status_code} at {_host(base)}. Check the site address.")
         pr = await _get(c, f"{base}/rest/api/3/project/{key}")
         if pr.status_code == 404:
             raise Refused(f"There's no project {key} on {_host(base)}, or this account can't see it.")
-        if pr.status_code >= 400:
+        if pr.status_code != 200:
             raise Refused(f"Jira answered {pr.status_code} for project {key}.")
         open_n = None
         try:
@@ -133,9 +141,9 @@ async def _check_jira(v: dict) -> dict:
                              json={"jql": f'project = "{key}" AND statusCategory != Done'})
             if r.status_code == 200:
                 open_n = r.json().get("count")
-        except httpx.HTTPError:
-            pass
-    name, who = pr.json().get("name") or key, me.json().get("displayName") or v["email"]
+        except (httpx.HTTPError, ValueError, AttributeError):
+            pass                                        # the count is a nice extra, never a reason to refuse
+    name, who = _json(pr, "Jira").get("name") or key, _json(me, "Jira").get("displayName") or v["email"]
     extra = f" · {open_n} open" if isinstance(open_n, int) else ""
     return {"label": f"{name} ({key}) · as {who}{extra}",
             "details": {"site": _host(base), "project": name, "key": key, "user": who, "open_issues": open_n}}
@@ -152,14 +160,15 @@ async def _check_sentry(v: dict) -> dict:
             raise Refused("That token can't read this project: it needs the project:read and event:read scopes.")
         if r.status_code == 404:
             raise Refused(f"Sentry has no project {org}/{project} on {_host(api)}. Check both names (and the region).")
-        if r.status_code >= 400:
+        if r.status_code != 200:
             raise Refused(f"Sentry answered {r.status_code}.")
-        p = r.json()
+        p = _json(r, "Sentry")
         n = None
         i = await _get(c, f"{api}/api/0/projects/{org}/{project}/issues/",
                        params={"query": "is:unresolved", "statsPeriod": "14d", "limit": 100})
-        if i.status_code == 200 and isinstance(i.json(), list):
-            n = len(i.json())
+        issues = _json(i, "Sentry") if i.status_code == 200 else None
+        if isinstance(issues, list):
+            n = len(issues)
     count = "" if n is None else f" · {'100+' if n >= 100 else n} unresolved in 14 days"
     return {"label": f"{p.get('name') or project} ({org}){count}",
             "details": {"org": org, "project": p.get("name") or project, "platform": p.get("platform"),
@@ -174,9 +183,11 @@ async def _check_grafana(v: dict) -> dict:
         raise Refused("Grafana didn't accept that service account token (it needs the Viewer role).")
     if r.status_code == 404:
         raise Refused(f"Grafana at {_host(url)} has no data source with the UID {uid}.")
-    if r.status_code >= 400:
+    if r.status_code in (502, 503, 530):
+        raise Refused(f"There's no Grafana stack at {_host(url)}, or it isn't reachable. Check the address.")
+    if r.status_code != 200:
         raise Refused(f"Grafana answered {r.status_code}.")
-    ds = r.json()
+    ds = _json(r, "Grafana")
     if ds.get("type") != "loki":
         raise Refused(f"That data source is {ds.get('type') or 'not Loki'}: pick your Loki (logs) data source.")
     return {"label": f"{ds.get('name') or uid} (Loki logs) on {_host(url)}",

@@ -433,12 +433,16 @@ function MyTools({ st, setSt }: { st: State; setSt: (s: State) => void }) {
                 </>
               ) : !isOpen && <button className="ob-btn ob-dark" onClick={() => start(t.key)}>Connect</button>}
               {isOpen && (
-                <form className="ob-tool-form" onSubmit={(e) => { e.preventDefault(); connect(t.key); }}>
+                <form className="ob-tool-form" autoComplete="off" onSubmit={(e) => { e.preventDefault(); connect(t.key); }}>
                   {t.fields.map((f) => (
                     <label key={f.key} className="ob-field">
                       <span>{f.label}{f.optional && <i> (optional)</i>}</span>
+                      {/* new-password + the managers' ignore flags: Chrome otherwise fills a saved login into these
+                          (seen: the email and API token boxes got someone's saved site password) */}
                       <input type={f.secret ? "password" : "text"} value={values[f.key] || ""} placeholder={f.placeholder}
-                             required={!f.optional} autoComplete="off" spellCheck={false} autoCapitalize="none"
+                             name={`${t.key}-${f.key}`} required={!f.optional} spellCheck={false} autoCapitalize="none"
+                             autoComplete={f.secret ? "new-password" : "off"} data-1p-ignore="" data-lpignore="true"
+                             data-form-type="other"
                              onChange={(e) => setValues({ ...values, [f.key]: e.target.value })} />
                     </label>
                   ))}
