@@ -151,12 +151,18 @@ export default function Teach() {
   async function join() {
     setError(""); setJoining(true); setEnded(false);
     try {
-      call.current = await joinCall(sid, "customer", onUser);
+      call.current = await joinCall(sid, "customer", onUser, { onAiSilent: aiSilent });
       if (muted) await call.current.mic?.setEnabled(false);
       setJoined(true);
       await api(`/api/sessions/${sid}/agent/start`, { method: "POST" })
         .catch((e) => setError(`The AI could not join (recording still works): ${e.message}`));
     } catch (e: any) { setError(e.message || String(e)); } finally { setJoining(false); }
+  }
+  // The AI joined but no sound came from it (lib/agora.ts): the server swaps in a new one with the same first words.
+  function aiSilent() {
+    api<{ skipped?: string }>(`/api/sessions/${sid}/agent/silent`, { method: "POST" })
+      .then((r) => { if (r.skipped === "gave up") setError("The AI's voice isn't coming through. Leave and join again."); })
+      .catch(() => {});
   }
   async function share() {
     if (!call.current) return;

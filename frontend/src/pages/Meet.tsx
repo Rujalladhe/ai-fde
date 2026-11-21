@@ -2,7 +2,7 @@ import { CSSProperties, FormEvent, ReactNode, useEffect, useRef, useState } from
 import { useParams } from "react-router-dom";
 import { IAgoraRTCRemoteUser, IRemoteAudioTrack, IRemoteVideoTrack } from "agora-rtc-sdk-ng";
 import { api, authToken, Line, Pack, withKey } from "../lib/api";
-import { Call, joinCall, leaveCall, startScreen, stopScreen } from "../lib/agora";
+import { AI_SILENT_MS, Call, joinCall, leaveCall, startScreen, stopScreen } from "../lib/agora";
 import { startFrameCapture } from "../lib/frames";
 import { useSession } from "../lib/useSession";
 import { useCamera } from "../lib/useCamera";
@@ -415,12 +415,13 @@ export default function Meet() {
     setAiFailed(false);
     setJoining(true);
     try {
-      call.current = await joinCall(sid, "customer", onUser);
+      const withFace = !!faceInfo?.available && faceWanted;
+      // The face takes longer to start than the plain voice, so it gets more time before the AI counts as silent.
+      call.current = await joinCall(sid, "customer", onUser, { onAiSilent: aiSilent, aiSilentMs: withFace ? 12000 : AI_SILENT_MS });
       if (muted) await call.current.mic?.setEnabled(false).catch(() => {});
       setJoined(true);
       setLeft(false);
       if (camWanted.current && !cam.on && !cam.starting) void cam.start();
-      const withFace = !!faceInfo?.available && faceWanted;
       await api(`/api/sessions/${sid}/agent/start?face=${withFace}`, { method: "POST" }).catch((e) => {
         setAiFailed(true);
         setError(`The assistant could not join: ${e.message}`);
@@ -430,6 +431,16 @@ export default function Meet() {
     } finally {
       setJoining(false);
     }
+  }
+
+  // The AI joined but no sound came from it (lib/agora.ts): the server swaps in a new one with the same first words.
+  function aiSilent() {
+    api<{ agent_id?: string; skipped?: string }>(`/api/sessions/${sid}/agent/silent`, { method: "POST" })
+      .then((r) => {
+        if (r.agent_id) setInfo("Connecting the assistant's voice…");
+        else if (r.skipped === "gave up") setError("The assistant's voice isn't coming through. Leave and join again.");
+      })
+      .catch(() => {});
   }
 
   async function share() {

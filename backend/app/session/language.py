@@ -70,20 +70,74 @@ async def greeting(sess: dict) -> str:
     return await i18n.translate(text, sess.get("language"))
 
 
-async def start(sid: str, text: str | None = None) -> str:
-    """Start the AI in the call, in the session's language. Returns the agent id."""
+async def start(sid: str, text: str | None = None, replaces: str | None = None) -> str:
+    """Start the AI in the call, in the session's language. Returns the agent id.
+    replaces: the agent nobody heard (replace_silent): the new one says the same words, which are already in the
+    transcript."""
     sess = await state.get_session(sid)
     text = text or await greeting(sess)
     agent_id = await agora.start_agent(sid, sess["channel"], sess["llm_secret"], text, sess.get("language") or "en",
                                        sess.get("kind") or "")
     await state.update(sid, {"agent_id": agent_id})
     from ..db import get_db  # every agent this call had: Agora's per-turn latency is queried by agent id afterwards
-    await get_db().sessions.update_one({"_id": sid}, {"$push": {"agent_ids": {"id": agent_id, "ts": state.now()}}})
-    await state.add_transcript(sid, "ai", text)
+    entry = {"id": agent_id, "ts": state.now(), "first": text, **({"replaces": replaces} if replaces else {})}
+    await get_db().sessions.update_one({"_id": sid}, {"$push": {"agent_ids": entry}})
+    if not replaces:
+        await state.add_transcript(sid, "ai", text)
     from . import clips  # local import: avoid cycle
     if sess.get("kind") != "teach" and clips.enabled():
         fire(clips.prepare(sid))          # "Yes, that's it!" in this voice and language, for instant reactions
     return agent_id
+
+
+SILENT_S = 4.0       # the meeting page waits this long for the AI's first sound (frontend lib/agora.ts AI_SILENT_MS)
+MAX_SWAPS = 2        # new agents in 2 minutes that nobody heard either: then it isn't a stuck agent, stop trying
+
+
+async def replace_silent(sid: str) -> dict:
+    """The meeting page says the AI joined the call but no sound came from it. Since 2026-11-20 about 1 in 4 new Agora
+    agents came up deaf and mute: Agora's own turns show the greeting with no audio at all (0 ms played, no TTS first
+    byte) and the customer's lines stuck in recognition for ~4 s with no answer, for as long as the customer waited
+    (2.6-21 s, 11 calls; nothing on our side touched the agent meanwhile). Murf answered at once when asked directly
+    (HTTP and WebSocket, 84-315 ms), and the next agent, when the customer left and joined again, spoke at once
+    (7 of 7). So we do that for them: the silent agent leaves and a new one says the same first words."""
+    sess = await state.get_session(sid)
+    old = (sess or {}).get("agent_id")
+    if not old:
+        return {"skipped": "no AI in the call"}
+    if sid in _switching:
+        return {"skipped": "busy"}
+    joined = next((a for a in reversed(sess.get("agent_ids") or []) if a.get("id") == old), None)
+    if not joined:
+        return {"skipped": "unknown agent"}
+    from . import talk  # local import: avoid cycle
+    if talk.get(sid).ai or talk.get(sid).ai_start >= joined["ts"] - 0.5:
+        return {"skipped": "heard"}                  # the page's own voice meter reported the AI talking
+    if state.now() - joined["ts"] < SILENT_S - 1:
+        return {"skipped": "too early"}
+    swaps = [a for a in sess.get("agent_ids") or [] if a.get("replaces") and state.now() - a["ts"] < 120]
+    if len(swaps) >= MAX_SWAPS:
+        await state.add_event(sid, "error", f"The AI's voice still isn't coming through after {len(swaps)} new agents "
+                                            "(check the Murf key and credits, and Agora's status). Leave and join again.")
+        return {"skipped": "gave up"}
+    text = joined.get("first") or next((line["text"] for line in reversed(sess.get("transcript") or [])
+                                        if line["role"] == "ai"), "") or None
+    _switching.add(sid)
+    try:
+        await state.add_event(sid, "agent", f"No voice from the AI {SILENT_S:.0f} s after it joined (Agora's agent came "
+                                            "up silent): a new one takes its place and says the same first words")
+        try:
+            await agora.stop_agent(old, sess["channel"])
+        except agora.AgoraError as e:
+            log.warning("leave of the silent agent failed: %s", e)
+        await state.update(sid, {"agent_id": None})
+        new = await start(sid, text, replaces=old)
+        return {"agent_id": new, "replaced": old}
+    except agora.AgoraError as e:
+        await state.add_event(sid, "error", f"Replacing the silent AI failed: {str(e)[:200]}")
+        return {"skipped": "error", "error": str(e)[:200]}
+    finally:
+        _switching.discard(sid)
 
 
 async def switch(sid: str, code: str, delay_s: float = 0) -> dict:

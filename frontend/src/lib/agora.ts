@@ -11,10 +11,16 @@ export type Call = {
   mic: IMicrophoneAudioTrack | null;
   screen: ILocalVideoTrack | null;
   info: JoinInfo;
+  stopWatching?: () => void;
 };
 
+/** How long the AI may be in the call without a sound before we say so. Its first words normally start 0.02-0.3 s
+ *  after it joins (Agora's own turns, 44 calls; 1.6 s at worst), plus ~0.5 s to get here. */
+export const AI_SILENT_MS = 4000;
+
 export async function joinCall(sid: string, role: "customer" | "human",
-  onUser: (u: IAgoraRTCRemoteUser, kind: "audio" | "video", joined: boolean) => void): Promise<Call> {
+  onUser: (u: IAgoraRTCRemoteUser, kind: "audio" | "video", joined: boolean) => void,
+  opts: { onAiSilent?: () => void; aiSilentMs?: number } = {}): Promise<Call> {
   let mic: IMicrophoneAudioTrack;
   try {
     mic = await AgoraRTC.createMicrophoneAudioTrack({ AEC: true, ANS: true, AGC: true });
@@ -30,6 +36,24 @@ export async function joinCall(sid: string, role: "customer" | "human",
     if (ai.face) { ai.voice?.stop(); if (!ai.face.isPlaying) ai.face.play(); }
     else if (ai.voice && !ai.voice.isPlaying) ai.voice.play();
   };
+  // The AI's first words. Since 2026-11-20 about 1 in 4 new Agora agents came up deaf and mute: in the call, but the
+  // greeting never made a sound and the customer's words got no answer, until they left and joined again (the next
+  // agent spoke at once). So when the AI joins and nothing comes from it (voice or face) within aiSilentMs, the
+  // page says so and the server swaps in a new agent with the same first words (agent/silent).
+  let watch = 0;
+  const stopWatching = () => { window.clearInterval(watch); watch = 0; };
+  const watchFirstWords = () => {
+    if (!opts.onAiSilent) return;
+    stopWatching();
+    const since = Date.now();
+    watch = window.setInterval(() => {
+      let level = 0;
+      try { level = Math.max(ai.voice?.getVolumeLevel() ?? 0, ai.face?.getVolumeLevel() ?? 0); } catch {}
+      if (level > 0.03) { stopWatching(); return; }
+      if (Date.now() - since >= (opts.aiSilentMs ?? AI_SILENT_MS)) { stopWatching(); opts.onAiSilent?.(); }
+    }, 100);
+  };
+  client.on("user-joined", (user) => { if (user.uid === info.agent_uid) watchFirstWords(); });
   client.on("user-published", async (user, kind) => {
     if (kind !== "audio" && kind !== "video") return;
     await client.subscribe(user, kind);
@@ -48,13 +72,13 @@ export async function joinCall(sid: string, role: "customer" | "human",
   });
   client.on("user-left", (user) => {          // left the call entirely (e.g. the face's session ended)
     if (user.uid === info.avatar_uid) { ai.face = null; routeAi(); }
-    if (user.uid === info.agent_uid) ai.voice = null;
+    if (user.uid === info.agent_uid) { ai.voice = null; stopWatching(); }
     onUser(user, "audio", false);
     onUser(user, "video", false);
   });
   await client.join(info.app_id, info.channel, info.token, info.uid);
   await client.publish(mic);
-  return { client, mic, screen: null, info };
+  return { client, mic, screen: null, info, stopWatching };
 }
 
 export async function startScreen(call: Call, onEnded: () => void): Promise<ILocalVideoTrack> {
@@ -80,6 +104,7 @@ export async function stopScreen(call: Call) {
 
 export async function leaveCall(call: Call | null) {
   if (!call) return;
+  call.stopWatching?.();
   call.screen?.close();
   call.mic?.close();
   await call.client.leave().catch(() => {});

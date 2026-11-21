@@ -270,6 +270,14 @@ async def agent_stop(sid: str):
     return {"ok": True}
 
 
+@router.post("/api/sessions/{sid}/agent/silent")
+async def agent_silent(sid: str):
+    """The meeting page: the AI joined the call but no sound came from it (frontend lib/agora.ts). A new agent takes
+    its place and says the same first words, like the customer leaving and joining again (language.replace_silent)."""
+    await _sess(sid)
+    return await language.replace_silent(sid)
+
+
 @router.post("/api/sessions/{sid}/agent/resume")
 async def agent_resume(sid: str):
     """Human hands the customer back to the AI."""
