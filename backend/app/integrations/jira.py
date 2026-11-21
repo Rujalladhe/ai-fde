@@ -2,6 +2,7 @@
 import httpx
 
 from ..config import get_settings
+from . import connections
 from .common import not_connected
 
 
@@ -12,21 +13,25 @@ def _adf(text: str) -> dict:
 
 
 async def create_issue(summary: str, description: str, assignee_email: str = "",
-                       screenshot: bytes | None = None) -> dict:
+                       screenshot: bytes | None = None, sid: str | None = None) -> dict:
+    """sid: the call, so its workspace's own Jira is used when it connected one (connections.config)."""
     s = get_settings()
-    payload = {"summary": summary, "description": description, "assignee": assignee_email or s.jira_assignee_email}
-    if not s.integrations()["jira"]:
+    cfg = await connections.config("jira", sid)
+    if cfg and cfg["source"] == "server":
+        assignee_email = assignee_email or s.jira_assignee_email
+    payload = {"summary": summary, "description": description, "assignee": assignee_email}
+    if not cfg:
         return not_connected("jira", payload)
-    base = s.jira_base_url.rstrip("/")
-    auth = (s.jira_email, s.jira_api_token)
+    base = cfg["base_url"].rstrip("/")
+    auth = (cfg["email"], cfg["api_token"])
     async with httpx.AsyncClient(timeout=20, auth=auth) as c:
         fields = {
-            "project": {"key": s.jira_project_key},
+            "project": {"key": cfg["project_key"]},
             "summary": summary[:250],
             "description": _adf(description),
             "issuetype": {"name": "Task"},
         }
-        email = assignee_email or s.jira_assignee_email
+        email = assignee_email
         if email:
             r = await c.get(f"{base}/rest/api/3/user/search", params={"query": email})
             if r.status_code == 200 and r.json():
@@ -60,14 +65,14 @@ def jql_for(text: str, project: str) -> str:
     return f'project = "{project}" AND text ~ "{words}" ORDER BY updated DESC'
 
 
-async def search_issues(text: str, limit: int = 5) -> dict:
+async def search_issues(text: str, limit: int = 5, sid: str | None = None) -> dict:
     """Past tickets about this problem, with status, resolution and the last comments (how it was solved)."""
-    s = get_settings()
-    jql = jql_for(text, s.jira_project_key or "PROJECT")
-    if not s.integrations()["jira"]:
+    cfg = await connections.config("jira", sid)
+    jql = jql_for(text, (cfg or {}).get("project_key") or "PROJECT")
+    if not cfg:
         return not_connected("jira", {"jql": jql})
-    base = s.jira_base_url.rstrip("/")
-    async with httpx.AsyncClient(timeout=15, auth=(s.jira_email, s.jira_api_token)) as c:
+    base = cfg["base_url"].rstrip("/")
+    async with httpx.AsyncClient(timeout=15, auth=(cfg["email"], cfg["api_token"])) as c:
         r = await c.get(f"{base}/rest/api/3/search/jql", params={
             "jql": jql, "maxResults": limit, "fields": "summary,status,resolution,resolutiondate,comment,description"})
         if r.status_code >= 400:

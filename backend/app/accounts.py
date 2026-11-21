@@ -24,6 +24,7 @@ from pydantic import BaseModel
 
 from .config import get_settings
 from .db import get_db
+from .integrations import connections
 from .packs import docs
 
 router = APIRouter(tags=["accounts"])
@@ -215,7 +216,8 @@ async def _out(st: dict) -> dict:
     return {**{k: v for k, v in st.items() if k != "_id"}, "workspace": st["_id"], "sessions": sessions,
             "products": await _products(st["_id"]),
             "connections": {"voice": s["agora"] and s["murf"], "ai": s["claude"], "slack": s["slack"],
-                            "jira": s["jira"], "email": s["gmail"], "github_app": s["github"]}}
+                            "jira": s["jira"], "email": s["gmail"], "github_app": s["github"]},
+            "tools": await connections.status(st["_id"])}       # Jira, Sentry, Grafana, Teams: theirs or the team's
 
 
 async def _products(workspace: str) -> list[dict]:
@@ -394,6 +396,34 @@ async def connect_github(body: RepoIn, x_auth_token: str | None = Header(None)):
     if pack and pack.get("owner") == claims["w"]:
         await db.packs.update_one({"_id": st["pack_id"]}, {"$set": {"github_repo": info["repo"]}})
     return await _save(claims, {"github": info})
+
+
+class ToolIn(BaseModel):
+    values: dict[str, str]
+
+
+@router.post("/api/onboarding/tools/{tool}")
+async def connect_tool(tool: str, body: ToolIn, x_auth_token: str | None = Header(None)):
+    """Connect this workspace's own Jira / Sentry / Grafana / Teams: checked live against the tool, then saved
+    (token encrypted). The tool's own refusal comes back as a 400 and nothing is saved."""
+    claims = await _claims(x_auth_token)
+    await _state(claims)
+    if tool not in connections.TOOLS:
+        raise HTTPException(404, "Unknown tool")
+    try:
+        await connections.connect(claims["w"], tool, body.values, claims["u"])
+    except connections.Refused as e:
+        raise HTTPException(400, str(e))
+    return await _out(await _state(claims))
+
+
+@router.delete("/api/onboarding/tools/{tool}")
+async def disconnect_tool(tool: str, x_auth_token: str | None = Header(None)):
+    claims = await _claims(x_auth_token)
+    if tool not in connections.TOOLS:
+        raise HTTPException(404, "Unknown tool")
+    await connections.remove(claims["w"], tool)
+    return await _out(await _state(claims))
 
 
 @router.delete("/api/onboarding/github")

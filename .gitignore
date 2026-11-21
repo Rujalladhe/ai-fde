@@ -1,4 +1,5 @@
 .env
+.connections.key
 .env.*
 !.env.example
 apikyes

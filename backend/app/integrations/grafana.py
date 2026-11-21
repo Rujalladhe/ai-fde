@@ -11,6 +11,7 @@ import time
 import httpx
 
 from ..config import get_settings
+from . import connections
 from .common import not_connected
 
 
@@ -19,25 +20,28 @@ def connected() -> bool:
     return bool(s.grafana_url and s.grafana_token and s.grafana_loki_uid)
 
 
-def logql(account: str, app: str = "invoiceflow", contains: str = "") -> str:
-    q = f'{{app="{app}"}}'
+def logql(account: str, app: str = "invoiceflow", contains: str = "", selector: str = "") -> str:
+    """selector: the workspace's own log stream ({app="their-app"}); default: the demo product's."""
+    q = selector or f'{{app="{app}"}}'
     for needle in (account, contains):
         if needle:
             q += f' |= "{needle.replace(chr(34), "")}"'
     return q
 
 
-async def account_logs(account: str, minutes: int = 60, contains: str = "", limit: int = 30) -> dict:
-    s = get_settings()
-    q = logql(account, contains=contains)
-    if not connected():
+async def account_logs(account: str, minutes: int = 60, contains: str = "", limit: int = 30,
+                       sid: str | None = None) -> dict:
+    """sid: the call, so its workspace's own Grafana (and log stream) is used when it connected one."""
+    cfg = await connections.config("grafana", sid)
+    q = logql(account, contains=contains, selector=(cfg or {}).get("selector") or "")
+    if not cfg:
         return not_connected("grafana", {"logql": q})
     end = time.time_ns()
     start = end - minutes * 60 * 1_000_000_000
-    url = f"{s.grafana_url.rstrip('/')}/api/datasources/proxy/uid/{s.grafana_loki_uid}/loki/api/v1/query_range"
+    url = f"{cfg['url'].rstrip('/')}/api/datasources/proxy/uid/{cfg['loki_uid']}/loki/api/v1/query_range"
     async with httpx.AsyncClient(timeout=12) as c:
         r = await c.get(url, params={"query": q, "start": start, "end": end, "limit": limit, "direction": "backward"},
-                        headers={"Authorization": f"Bearer {s.grafana_token}"})
+                        headers={"Authorization": f"Bearer {cfg['token']}"})
     if r.status_code >= 400:
         return {"ok": False, "error": f"Grafana {r.status_code}: {r.text[:200]}"}
     lines = []

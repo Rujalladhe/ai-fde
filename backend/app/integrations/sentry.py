@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 import httpx
 
 from ..config import get_settings
+from . import connections
 from .common import not_connected
 
 
@@ -21,16 +22,17 @@ def connected() -> bool:
     return bool(s.sentry_auth_token and s.sentry_org and s.sentry_project)
 
 
-async def account_errors(account: str, hours: int = 24, query: str = "") -> dict:
-    """Unresolved issues tagged with this account (plus optional free text), newest first."""
-    s = get_settings()
+async def account_errors(account: str, hours: int = 24, query: str = "", sid: str | None = None) -> dict:
+    """Unresolved issues tagged with this account (plus optional free text), newest first.
+    sid: the call, so its workspace's own Sentry is used when it connected one (connections.config)."""
     q = " ".join(x for x in (f"account:{account}" if account else "", "is:unresolved", query) if x)
-    if not connected():
+    cfg = await connections.config("sentry", sid)
+    if not cfg:
         return not_connected("sentry", {"query": q})
-    url = f"{s.sentry_api_url.rstrip('/')}/api/0/projects/{s.sentry_org}/{s.sentry_project}/issues/"
+    url = f"{cfg['api_url'].rstrip('/')}/api/0/projects/{cfg['org']}/{cfg['project']}/issues/"
     async with httpx.AsyncClient(timeout=12) as c:
         r = await c.get(url, params={"query": q, "statsPeriod": f"{min(hours, 24 * 14)}h", "limit": 5},
-                        headers={"Authorization": f"Bearer {s.sentry_auth_token}"})
+                        headers={"Authorization": f"Bearer {cfg['auth_token']}"})
     if r.status_code >= 400:
         return {"ok": False, "error": f"Sentry {r.status_code}: {r.text[:200]}"}
     issues = [{"title": i.get("title"), "culprit": i.get("culprit"), "count": i.get("count"),

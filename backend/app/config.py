@@ -123,6 +123,9 @@ class Settings(BaseSettings):
     gmail_address: str = ""
     gmail_app_password: str = ""
     teams_webhook_url: str = ""
+    # Encrypts the tokens of the tools a workspace connects itself (integrations/connections.py). Empty: a key is made
+    # once in .connections.key (next to .env, git-ignored).
+    connections_key: str = ""
     # Phone escalation: the AGORA agent calls the specialist (Agora Platform API, telephony transport).
     # Twilio is only the SIP carrier; its keys are used by scripts/setup_phone.py to build the trunk.
     agora_phone_number_id: str = ""  # number_id of the number imported into Agora (written by setup_phone.py)

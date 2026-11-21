@@ -80,15 +80,15 @@ def build(run: dict):
         return {"cases": hits, "_detail": f"{len(hits)} similar case(s)" if hits else "Nothing similar yet"}
 
     async def find_jira(st: InvState):
-        res = await jira.search_issues(st["problem"])
+        res = await jira.search_issues(st["problem"], sid=st["session_id"])
         return {"jira": res, "_detail": _n(res, "issues")}
 
     async def find_sentry(st: InvState):
-        res = await sentry.account_errors(st["account"])
+        res = await sentry.account_errors(st["account"], sid=st["session_id"])
         return {"sentry": res, "_detail": _n(res, "issues")}
 
     async def find_logs(st: InvState):
-        res = await grafana.account_logs(st["account"])
+        res = await grafana.account_logs(st["account"], sid=st["session_id"])
         return {"grafana": res, "_detail": _n(res, "lines")}
 
     async def analyst(st: InvState):

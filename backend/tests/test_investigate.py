@@ -53,7 +53,7 @@ async def test_analyst_uses_claude_when_available(monkeypatch):
         return investigate.Verdict(found=True, source="Jira ticket KAN-7", cause="sender typo", confidence="high",
                                    say="We fixed this before in KAN-7: the sender domain has a typo.")
 
-    async def fake_jira(text, limit=5):
+    async def fake_jira(text, limit=5, sid=None):
         return {"ok": True, "issues": [{"key": "KAN-7", "summary": "Invoices failing", "status": "Done",
                                         "resolution": "Fixed", "last_comments": [{"by": "Rujal", "text": "Sender typo"}]}]}
     monkeypatch.setattr(llm, "ask", fake_ask)

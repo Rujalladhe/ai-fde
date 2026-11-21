@@ -16,7 +16,8 @@ type Sess = { sid: string; kind: "demo" | "ticket"; guide_id: string | null; pac
   product_url: string; created_at: number; status: "ready" | "live" | "ended" | "done" };
 type State = { workspace: string; user: string; step: number; pack_id: string; name: string; ticket: string; language: string;
   github: Repo | null; docs: { id: string; title: string; chunks: number; pack_id: string }[]; sessions: Sess[];
-  products: Product[]; connections: Record<string, boolean> };
+  products: Product[]; connections: Record<string, boolean>; tools?: Record<string, ToolStatus> };
+type ToolStatus = { connected: boolean; source?: "workspace" | "server"; label?: string; checked_at?: number; last_used?: number };
 
 const STEPS: { title: string; hint: string; icon: IconName }[] = [
   { title: "Product", hint: "What we're onboarding", icon: "popout" },
@@ -350,47 +351,110 @@ const TOOLS: { key: string; name: string; what: string; icon: IconName }[] = [
   { key: "voice", name: "Voice", what: "Agora + Murf: the AI talks and listens in the meeting", icon: "mic" },
   { key: "ai", name: "AI reasoning", what: "Claude: reads your screen and works out the fix", icon: "sparkle" },
   { key: "slack", name: "Slack", what: "Asks an expert when it's unsure", icon: "chat" },
-  { key: "jira", name: "Jira", what: "Opens a ticket for anything it can't fix", icon: "flag" },
   { key: "email", name: "Email", what: "Sends you the call's report", icon: "send" },
 ];
 
-/** UI-only connectors (no backend): Grafana, Sentry, Microsoft Teams. State is kept in this browser. */
-const FAKE_TOOLS = [
-  { key: "grafana", name: "Grafana", what: "Dashboards and alerts, so the AI can see what's red", color: "#F46800", mark: "G" },
-  { key: "sentry", name: "Sentry", what: "Recent errors and crashes for the product", color: "#362D59", mark: "S" },
-  { key: "teams", name: "Microsoft Teams", what: "Post call summaries and hand-offs to a channel", color: "#5059C9", mark: "T" },
+/** The workspace's own tools. Connect checks the values against the tool's real API first (a wrong token or project
+ *  comes back with the tool's own answer) and shows what it answered; the token is encrypted on the server and never
+ *  comes back here. A call uses them; without them it goes on as before (backend: integrations/connections.py). */
+type Field = { key: string; label: string; placeholder: string; secret?: boolean; optional?: boolean };
+const MY_TOOLS: { key: string; name: string; what: string; color: string; mark: string; help: string; helpUrl: string;
+                  fields: Field[] }[] = [
+  { key: "jira", name: "Jira", what: "Finds past tickets about the problem; opens one when it can't fix it",
+    color: "#0C66E4", mark: "J", help: "Create an API token", helpUrl: "https://id.atlassian.com/manage-profile/security/api-tokens",
+    fields: [
+      { key: "base_url", label: "Jira site", placeholder: "your-team.atlassian.net" },
+      { key: "email", label: "Your Atlassian email", placeholder: "you@company.com" },
+      { key: "api_token", label: "API token", placeholder: "ATATT…", secret: true },
+      { key: "project_key", label: "Project key", placeholder: "KAN" },
+    ] },
+  { key: "sentry", name: "Sentry", what: "Reads this customer's recent errors before asking a person",
+    color: "#362D59", mark: "S", help: "Create an auth token (project:read, event:read)",
+    helpUrl: "https://sentry.io/settings/account/api/auth-tokens/",
+    fields: [
+      { key: "org", label: "Organization slug", placeholder: "acme" },
+      { key: "project", label: "Project slug", placeholder: "web" },
+      { key: "auth_token", label: "Auth token", placeholder: "sntryu_…", secret: true },
+      { key: "api_url", label: "Region", placeholder: "https://sentry.io (or de.sentry.io)", optional: true },
+    ] },
+  { key: "grafana", name: "Grafana", what: "Searches this customer's recent log lines (Loki)",
+    color: "#F46800", mark: "G", help: "Create a service account token (Viewer role)",
+    helpUrl: "https://grafana.com/docs/grafana/latest/administration/service-accounts/",
+    fields: [
+      { key: "url", label: "Grafana Cloud address", placeholder: "your-stack.grafana.net" },
+      { key: "token", label: "Service account token", placeholder: "glsa_…", secret: true },
+      { key: "loki_uid", label: "Loki data source UID", placeholder: "grafanacloud-logs" },
+      { key: "selector", label: "Log stream", placeholder: '{app="my-app"}', optional: true },
+    ] },
+  { key: "teams", name: "Microsoft Teams", what: "Posts questions and hand-offs to your channel",
+    color: "#5059C9", mark: "T", help: "In Teams: Workflows, “When a Teams webhook request is received”",
+    helpUrl: "https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook",
+    fields: [{ key: "webhook_url", label: "Workflow URL", placeholder: "https://….logic.azure.com/workflows/…", secret: true }] },
 ];
 
-function FakeConnectors() {
-  const read = (): Record<string, boolean> => { try { return JSON.parse(localStorage.getItem("ob-fake-connectors") || "{}"); } catch { return {}; } };
-  const [on, setOn] = useState<Record<string, boolean>>(read);
+function MyTools({ st, setSt }: { st: State; setSt: (s: State) => void }) {
+  const [open, setOpen] = useState("");
+  const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
-  const write = (v: Record<string, boolean>) => { setOn(v); try { localStorage.setItem("ob-fake-connectors", JSON.stringify(v)); } catch {} };
-  function toggle(k: string) {
-    if (on[k]) { write({ ...on, [k]: false }); return; }
-    setBusy(k);
-    setTimeout(() => { setBusy(""); write({ ...read(), [k]: true }); }, 1200);
+  const [error, setError] = useState("");
+
+  function start(key: string) { setOpen(key); setValues({}); setError(""); }
+  async function connect(key: string) {
+    setBusy(key); setError("");
+    try { setSt(await api<State>(`/api/onboarding/tools/${key}`, { method: "POST", json: { values } })); setOpen(""); setValues({}); }
+    catch (e: any) { setError(e.message); } finally { setBusy(""); }
   }
+  async function disconnect(key: string) {
+    try { setSt(await api<State>(`/api/onboarding/tools/${key}`, { method: "DELETE" })); } catch {}
+  }
+
   return (
     <>
-      <div className="ob-section-head"><h3>Connect more tools</h3></div>
+      <div className="ob-section-head"><h3>Connect your tools</h3></div>
+      <p className="ob-meta ob-tools-note">Optional. Before asking a person, the AI checks these for this customer. Each one is
+        checked live when you connect it; tokens are encrypted and never shown again. Without them the AI works as usual.</p>
       <ul className="ob-tools">
-        {FAKE_TOOLS.map((t) => (
-          <li key={t.key}>
-            <span className="ob-tool-icon" style={{ background: t.color, color: "#fff", fontWeight: 700, borderRadius: 6 }}>{t.mark}</span>
-            <span className="ob-list-main"><b>{t.name}</b><small>{t.what}</small></span>
-            {on[t.key] ? (
-              <>
-                <span className="ob-status is-on"><Icon name="check" size={14} />Connected</span>
-                <button className="ob-btn ob-text ob-danger" onClick={() => toggle(t.key)}>Disconnect</button>
-              </>
-            ) : (
-              <button className="ob-btn ob-dark" disabled={busy === t.key} onClick={() => toggle(t.key)}>
-                {busy === t.key ? <span className="ob-spinner" /> : null}Connect
-              </button>
-            )}
-          </li>
-        ))}
+        {MY_TOOLS.map((t) => {
+          const s = st.tools?.[t.key] || { connected: false };
+          const isOpen = open === t.key;
+          return (
+            <li key={t.key} className={isOpen ? "is-open" : ""}>
+              <span className="ob-tool-icon" style={{ background: t.color, color: "#fff", fontWeight: 700 }}>{t.mark}</span>
+              <span className="ob-list-main">
+                <b>{t.name}</b>
+                <small>{s.connected
+                  ? (s.source === "server" ? "Set up by your team" : <>{s.label}{s.last_used ? ` · used in a call ${ago(s.last_used)}` : s.checked_at ? ` · checked ${ago(s.checked_at)}` : ""}</>)
+                  : t.what}</small>
+              </span>
+              {s.connected ? (
+                <>
+                  <span className="ob-status is-on"><Icon name="check" size={14} />Connected</span>
+                  {s.source === "workspace" && <button className="ob-btn ob-text ob-danger" onClick={() => disconnect(t.key)}>Disconnect</button>}
+                </>
+              ) : !isOpen && <button className="ob-btn ob-dark" onClick={() => start(t.key)}>Connect</button>}
+              {isOpen && (
+                <form className="ob-tool-form" onSubmit={(e) => { e.preventDefault(); connect(t.key); }}>
+                  {t.fields.map((f) => (
+                    <label key={f.key} className="ob-field">
+                      <span>{f.label}{f.optional && <i> (optional)</i>}</span>
+                      <input type={f.secret ? "password" : "text"} value={values[f.key] || ""} placeholder={f.placeholder}
+                             required={!f.optional} autoComplete="off" spellCheck={false} autoCapitalize="none"
+                             onChange={(e) => setValues({ ...values, [f.key]: e.target.value })} />
+                    </label>
+                  ))}
+                  <p className="ob-meta ob-tool-help"><a href={t.helpUrl} target="_blank" rel="noreferrer">{t.help}</a></p>
+                  {error && <p className="ob-error ob-tool-help" role="alert"><Icon name="error" size={18} />{error}</p>}
+                  <div className="ob-tool-actions">
+                    <button type="button" className="ob-btn ob-text" onClick={() => setOpen("")}>Cancel</button>
+                    <button className="ob-btn ob-dark" disabled={busy === t.key}>
+                      {busy === t.key ? <span className="ob-spinner" /> : null}{busy === t.key ? `Checking with ${t.name}…` : "Check and connect"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </>
   );
@@ -443,7 +507,7 @@ function StepConnect({ st, setSt, product, back, next }: { st: State; setSt: (s:
         )}
       </div>
 
-      <FakeConnectors />
+      <MyTools st={st} setSt={setSt} />
 
       <div className="ob-section-head"><h3>Already set up in your workspace</h3></div>
       <ul className="ob-tools">

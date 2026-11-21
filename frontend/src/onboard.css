@@ -324,3 +324,12 @@ img.ob-mark { background: #fff; border: 1px solid var(--ob-line); padding: 4px; 
   .ob *, .ob { animation-duration: .01ms !important; transition: none !important; }
   .ob-spinner { animation-duration: .8s !important; }
 }
+
+/* 3. connect: the workspace's own tools (MyTools) */
+.ob-tools-note { margin: -4px 0 12px; }
+.ob-tools li.is-open { grid-column: 1 / -1; flex-wrap: wrap; align-items: flex-start; }
+.ob-tool-form { flex-basis: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-top: 6px; }
+.ob-tool-help { grid-column: 1 / -1; }
+.ob-tool-help a { color: var(--ob-accent); }
+.ob-tool-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; }
+@media (max-width: 720px) { .ob-tool-form { grid-template-columns: 1fr; } }

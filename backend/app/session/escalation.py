@@ -6,7 +6,7 @@ import time
 
 from ..config import get_settings
 from ..db import get_db
-from ..integrations import gmail, jira, slack, teams
+from ..integrations import connections, gmail, jira, slack, teams
 from ..vision import ocr
 from ..ws import fire
 from . import state, voice
@@ -35,11 +35,11 @@ def _pick_expert(pack: dict, topic: str) -> dict:
     return experts[0] if experts else {"topic": "general", "name": "the team", "channel": "slack", "handle": ""}
 
 
-async def _send(channel: str, handle: str, title: str, text: str, link: str) -> dict:
+async def _send(channel: str, handle: str, title: str, text: str, link: str, sid: str | None = None) -> dict:
     if channel == "gmail":
         return await gmail.send(handle, title, f"{text}\n\nAnswer here: {link}")
     if channel == "teams":
-        return await teams.post(title, text, link)
+        return await teams.post(title, text, link, sid=sid)
     mention = f"<@{handle}> " if handle else ""
     return await slack.post(f"{mention}❓ {text}")      # Slack: just the question (answer in the thread or channel)
 
@@ -55,7 +55,7 @@ async def ask_expert(sid: str, question: str, topic: str) -> dict:
         text = question
     else:
         text = f"Customer: {sess['customer_name']}\nQuestion: {question}"
-    sent = await _send(expert["channel"], expert.get("handle", ""), title, text, link)
+    sent = await _send(expert["channel"], expert.get("handle", ""), title, text, link, sid=sid)
     doc = {"_id": qid, "session_id": sid, "question": question, "topic": topic, "expert": expert,
            "status": "open", "answer": None, "sent": sent, "slack_ts": sent.get("ts"), "created_at": time.time()}
     await get_db().expert_questions.insert_one(doc)
@@ -225,7 +225,7 @@ async def create_ticket(sid: str, summary: str, reason: str) -> dict:
     frame = await ocr.latest_frame(sid)
     desc = _ticket_text(sess, pack, guide, reason)
     res = await jira.create_issue(f"[{pack.get('name', '')}] {summary}", desc, pack.get("jira_assignee_email", ""),
-                                  frame["jpeg"] if frame else None)
+                                  frame["jpeg"] if frame else None, sid=sid)
     ticket = {**res, "summary": summary, "local_id": f"LOCAL-{sid.upper()}", "created_at": time.time()}
     if not res.get("ok"):
         ticket["description"] = desc
@@ -255,8 +255,8 @@ async def call_human(sid: str, reason: str) -> dict:
     short = reason if len(reason) <= 160 else reason[:157] + "..."
     who = f"<@{human['slack_id']}> " if human.get("slack_id") else ""
     results = {"slack": await slack.post(f"{who}🙋 {sess['customer_name']} needs a person on a live {pack.get('name', '')} call: {short}")}
-    if get_settings().integrations()["teams"]:
-        results["teams"] = await teams.post(title, text, link)
+    if await connections.config("teams", sid):
+        results["teams"] = await teams.post(title, text, link, sid=sid)
     if human.get("email") and get_settings().integrations()["gmail"]:
         results["gmail"] = await gmail.send(human["email"], title, f"{text}\nJoin: {link}")
     await state.update(sid, {"mode": "handoff", "handoff_started": time.time()})

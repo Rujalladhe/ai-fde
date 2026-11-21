@@ -48,7 +48,9 @@ cd frontend && npm install
   a fresh workspace, so two people trying the link never see each other's ticket.
 - **Five steps:** Product (Agora Console, InvoiceFlow, Murf, or "Add your own SaaS"), Docs (PDF/Markdown/text upload or
   pasted text, into the product's knowledge base the AI searches), Connect (a GitHub repo, checked live; the AI's code
-  search in their calls uses it, plus what the workspace already has: voice, Claude, Slack, Jira, email), Ticket (read
+  search in their calls uses it. Their own Jira, Sentry, Grafana and Microsoft Teams: each is checked against the tool's
+  real API before it's saved, tokens are encrypted and never sent back, addresses must be the tool's own cloud; their
+  calls use them, and without them a call goes on as before; code: `backend/app/integrations/connections.py`), Ticket (read
   before the call), Sessions.
 - **Sessions:** each section is its own meeting. **Product demo** (Agora Outbound Campaigns) or **Solve my ticket**.
   "Your meeting is ready" says what to open and share, then **Join meeting** opens the meeting's "Ready to join?" lobby
