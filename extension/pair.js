@@ -2,12 +2,24 @@
 // The meeting page announces its session with window.postMessage (works even when the app changes pages
 // without a reload). We also watch the URL as a fallback.
 (() => {
-  let paired = null;
+  let paired = null, pairedWith = "";
+
+  // On the public link (a trycloudflare address) the server lets in only the team key or a signed-in visitor's
+  // token: take what the meeting page itself uses, so the extension's socket gets in too (63bb2bd1 never paired).
+  // The address first: on a first visit this script can run before the page has saved ?key= to its storage.
+  function credentials() {
+    const q = new URLSearchParams(location.search);
+    let key = q.get("key") || "", auth = q.get("auth") || "";
+    try { key = key || localStorage.getItem("teamKey") || ""; auth = auth || localStorage.getItem("ia.auth") || ""; } catch {}
+    return { key, auth };
+  }
 
   function pair(sid) {
-    if (!sid || sid === paired) return reply(sid);
-    paired = sid;
-    chrome.storage.local.set({ session: { sid, origin: location.origin, ts: Date.now() } });
+    if (!sid) return reply(sid);
+    const { key, auth } = credentials();
+    if (sid === paired && pairedWith === key + " " + auth) return reply(sid);
+    paired = sid; pairedWith = key + " " + auth;   // same meeting, sign-in arrived later: store it, so it reconnects
+    chrome.storage.local.set({ session: { sid, origin: location.origin, key, auth, ts: Date.now() } });
     reply(sid);
   }
 

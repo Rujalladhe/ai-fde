@@ -32,7 +32,9 @@ function connect(session) {
   clearInterval(pingTimer);
   current = session;
   if (!session) { badge(""); return; }
-  const url = session.origin.replace(/^http/, "ws") + "/ws/sessions/" + session.sid + "?client=extension";
+  const url = session.origin.replace(/^http/, "ws") + "/ws/sessions/" + session.sid + "?client=extension" +
+    (session.key ? "&key=" + encodeURIComponent(session.key) : "") +
+    (session.auth ? "&auth=" + encodeURIComponent(session.auth) : "");
   chrome.action.setTitle({ title: "ImplementAI Pointer: meeting " + session.sid });
   ws = new WebSocket(url);
   ws.onopen = () => {
@@ -251,6 +253,8 @@ chrome.storage.onChanged.addListener((changes) => {
   const next = changes.session && changes.session.newValue;
   if (next && (!current || current.sid !== next.sid)) {
     lastPoint = null; lastMode = null; recording = false; unmarkTab(); connect(next);
+  } else if (next && (current.key !== next.key || current.auth !== next.auth)) {
+    connect(next);                       // same meeting, now with the key the public link needs
   }
 });
 wake();
