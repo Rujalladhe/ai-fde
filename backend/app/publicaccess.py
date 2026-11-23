@@ -27,7 +27,9 @@ def is_public(headers) -> bool:
 
 def team_key_ok(supplied: str | None) -> bool:
     key = get_settings().team_key
-    return bool(key) and bool(supplied) and hmac.compare_digest(key, supplied)
+    # Bytes, not str: compare_digest raises on non-ASCII text, and a link copied with "…" in it made every
+    # On-call socket a 500 instead of a refusal.
+    return bool(key) and bool(supplied) and hmac.compare_digest(key.encode(), supplied.encode())
 
 
 def allowed(headers, path: str, query_key: str | None) -> bool:

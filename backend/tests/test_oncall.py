@@ -25,6 +25,7 @@ def test_public_access_rules(monkeypatch):
     assert not allowed({**via_cf, "x-team-key": "wrong"}, "/api/packs", None)
     assert allowed({**via_cf, "x-team-key": "k123"}, "/api/packs", None)       # phone with team key: yes
     assert allowed(via_cf, "/ws/oncall/invoiceflow", "k123")
+    assert not allowed(via_cf, "/ws/oncall/agora-console", "…")               # link copied shortened: refused, not a 500
     assert not allowed({"host": "abc.trycloudflare.com"}, "/api/packs", None)
 
 
